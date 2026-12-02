@@ -1,0 +1,102 @@
+"""Точка входа Telegram-бота: логи с ротацией, Long Polling, воркер очереди.
+
+Запуск: python -m bot.main (или start_bot.bat с автоперезапуском).
+Секреты (TG_BOT_TOKEN, ключи Qwen) никогда не пишутся в логи.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+from logging.handlers import RotatingFileHandler
+
+from dotenv import load_dotenv
+
+from bot.config import BotConfigError, load_bot_config
+from core import paths
+from core.downloader import _system_proxy
+from utils.system_check import PROJECT_ROOT, SystemCheckError, check_system
+
+
+def _setup_logging() -> None:
+    logs = PROJECT_ROOT / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file_handler = RotatingFileHandler(
+        logs / "bot.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    file_handler.setFormatter(formatter)
+    console = logging.StreamHandler()
+    console.setFormatter(formatter)
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(file_handler)
+    root.addHandler(console)
+
+
+async def _amain() -> None:
+    from aiogram import Bot, Dispatcher
+    from aiogram.client.session.aiohttp import AiohttpSession
+
+    from bot.handlers import router
+    from bot.middlewares import AccessMiddleware
+    from bot.worker import Worker
+
+    cfg = load_bot_config()
+    sysinfo = check_system()
+    # Длинный таймаут сессии: отправка видео до 48 МБ на мобильном аплинке.
+    # Прокси обязателен: прямой TLS к api.telegram.org из РФ висит/обрывается,
+    # как и у YouTube; aiohttp сам системный прокси Windows не читает.
+    proxy = _system_proxy()
+    if proxy:
+        logging.getLogger("bot").info("Telegram через прокси: %s", proxy)
+        session = AiohttpSession(timeout=300, proxy=proxy)
+    else:
+        session = AiohttpSession(timeout=300)
+    bot = Bot(token=cfg.token, session=session)
+    dp = Dispatcher()
+    access = AccessMiddleware(cfg.allowed_ids)
+    dp.message.outer_middleware(access)
+    dp.callback_query.outer_middleware(access)
+    dp.include_router(router)
+    worker = Worker(bot, cfg, sysinfo)
+    dp["worker"] = worker
+    dp["bot_cfg"] = cfg
+    dp["sysinfo"] = sysinfo
+    logging.getLogger("bot").info(
+        "Бот запущен: разрешённых пользователей %d, баннеры %s, лимит %d МБ",
+        len(cfg.allowed_ids), cfg.banners_dir, cfg.max_upload_mb)
+    worker_task = asyncio.create_task(worker.run())
+    try:
+        await dp.start_polling(bot)
+    finally:
+        worker_task.cancel()
+        await bot.session.close()
+
+
+def main() -> None:
+    # Консоль Windows может быть cp1252: русские логи не должны ронять бота.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    # override=True: .env главнее унаследованных пустых TG_*-заглушек окружения.
+    load_dotenv(PROJECT_ROOT / ".env", override=True)
+    _setup_logging()
+    try:
+        paths.configure()
+    except paths.StorageError as exc:
+        print(f"Бот не запущен: хранилище недоступно: {exc}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        asyncio.run(_amain())
+    except BotConfigError as exc:
+        print(f"Бот не запущен: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except SystemCheckError as exc:
+        print(f"Бот не запущен: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

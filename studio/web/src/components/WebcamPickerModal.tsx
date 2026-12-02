@@ -1,0 +1,302 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Crosshair, Loader2, SkipForward, Wand2, X } from "lucide-react";
+import { api } from "../api";
+
+interface Props {
+  open: boolean;
+  source: string;
+  projectId?: string;
+  initialRegion: [number, number, number, number];
+  initialFrameUrl: string | null;
+  onClose: () => void;
+  onApply: (region: [number, number, number, number], frameUrl: string | null) => void;
+}
+
+const CORNER_PRESETS: Array<{ label: string; region: [number, number, number, number] }> = [
+  { label: "↖ Лево верх", region: [0.01, 0.01, 0.30, 0.33] },
+  { label: "↗ Право верх", region: [0.69, 0.01, 0.30, 0.33] },
+  { label: "↙ Лево низ", region: [0.01, 0.66, 0.30, 0.33] },
+  { label: "↘ Право низ", region: [0.69, 0.66, 0.30, 0.33] },
+];
+
+export const WebcamPickerModal: React.FC<Props> = ({
+  open,
+  source,
+  projectId,
+  initialRegion,
+  initialFrameUrl,
+  onClose,
+  onApply,
+}) => {
+  const [frameUrl, setFrameUrl] = useState<string | null>(initialFrameUrl);
+  const [region, setRegion] = useState<[number, number, number, number]>(initialRegion);
+  const [baseTime, setBaseTime] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+
+  const boxRef = useRef<HTMLDivElement>(null);
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setRegion(initialRegion);
+    setFrameUrl(initialFrameUrl);
+    setBaseTime(null);
+    setError("");
+    if (initialFrameUrl) {
+      setStatus("Зажмите левую кнопку мыши и обведите вебку (или нажмите «Авто-вебка»).");
+      return;
+    }
+    if (!source.trim()) {
+      setError("Сначала укажите видеофайл или ссылку.");
+      return;
+    }
+    setLoading(true);
+    setStatus("Получаю стоп-кадр видео…");
+    api
+      .grabWebcamFrame(source.trim(), undefined, projectId)
+      .then((res) => {
+        setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
+        setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
+      })
+      .catch((e: Error) => {
+        setError(e.message);
+        setStatus("");
+      })
+      .finally(() => setLoading(false));
+  }, [open, source, projectId, initialFrameUrl, initialRegion]);
+
+  if (!open) return null;
+
+  const relPoint = (clientX: number, clientY: number) => {
+    const el = boxRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
+    const y = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    return { x, y };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!frameUrl || loading) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = relPoint(e.clientX, e.clientY);
+    dragOriginRef.current = pt;
+    setRegion([pt.x, pt.y, 0.02, 0.02]);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    if (!origin) return;
+    const pt = relPoint(e.clientX, e.clientY);
+    const x0 = Math.min(origin.x, pt.x);
+    const y0 = Math.min(origin.y, pt.y);
+    const x1 = Math.max(origin.x, pt.x);
+    const y1 = Math.max(origin.y, pt.y);
+    setRegion([
+      Number(x0.toFixed(4)),
+      Number(y0.toFixed(4)),
+      Number(Math.max(0.02, x1 - x0).toFixed(4)),
+      Number(Math.max(0.02, y1 - y0).toFixed(4)),
+    ]);
+  };
+
+  const handlePointerUp = () => {
+    const origin = dragOriginRef.current;
+    if (!origin) return;
+    dragOriginRef.current = null;
+    setRegion(([cx, cy, cw, ch]) => {
+      if (cw < 0.04 || ch < 0.04) {
+        // Одиночный клик без протяжки — центрируем стандартную рамку вокруг точки
+        const w = 0.28;
+        const h = 0.32;
+        const nx = Math.max(0, Math.min(1 - w, cx - w / 2));
+        const ny = Math.max(0, Math.min(1 - h, cy - h / 2));
+        return [Number(nx.toFixed(4)), Number(ny.toFixed(4)), w, h];
+      }
+      return [cx, cy, cw, ch];
+    });
+    setStatus("Область вебки выделена. Нажмите «Применить вебку».");
+  };
+
+  const handleNextFrame = async () => {
+    if (!source.trim()) return;
+    const nextT = baseTime == null ? 300 : baseTime + 300;
+    setBaseTime(nextT);
+    setLoading(true);
+    setError("");
+    setStatus(`Получаю кадр на ${Math.round(nextT / 60)}-й минуте…`);
+    try {
+      const res = await api.grabWebcamFrame(source.trim(), nextT, projectId);
+      setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
+      setStatus(`Кадр на ${Math.round(nextT / 60)}-й мин. Выделите вебку или нажмите «Авто-вебка».`);
+    } catch (e) {
+      setError((e as Error).message);
+      setStatus("");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAutoDetect = async () => {
+    if (!source.trim()) return;
+    setLoading(true);
+    setError("");
+    setStatus("Ищу вебку на кадрах (OpenCV)…");
+    try {
+      const res = await api.autoDetectWebcam(source.trim(), baseTime ?? undefined, projectId);
+      if (res.frame_url) {
+        setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
+      }
+      if (res.found && res.bbox) {
+        setRegion(res.bbox);
+        const srcTxt = res.source === "local" ? "OpenCV" : "Qwen-VL";
+        setStatus(`Вебка найдена (${srcTxt}): ${res.bbox.map((v) => v.toFixed(2)).join(", ")}`);
+      } else {
+        setStatus("Не найдена автоматически — нажмите «Другой кадр» или обведите мышью.");
+      }
+    } catch (e) {
+      setError((e as Error).message);
+      setStatus("");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-4xl rounded-2xl border border-[#2A3045] bg-[#13161F] shadow-2xl flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-[#232838] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Crosshair className="w-4 h-4 text-violet-400" />
+            <span className="text-sm font-semibold text-white">Выделить вебку на кадре</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333] transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Toolbar */}
+        <div className="px-4 py-2.5 border-b border-[#232838]/70 bg-[#10131C] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleAutoDetect}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white transition"
+            >
+              {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+              Авто-вебка
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleNextFrame}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              Другой кадр (+5 мин)
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {CORNER_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setRegion(p.region);
+                  setStatus(`Выбран угол: ${p.label}`);
+                }}
+                className="px-2 py-1 rounded-md text-[11px] bg-[#161A26] hover:bg-[#212638] border border-[#262C40] text-slate-300 transition"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Interactive Frame */}
+        <div className="p-4 bg-[#0B0D12] flex flex-col items-center justify-center min-h-[340px]">
+          {frameUrl ? (
+            <div
+              ref={boxRef}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              className="relative inline-block max-w-full max-h-[58vh] select-none cursor-crosshair rounded-lg overflow-hidden border border-[#2A3045]"
+            >
+              <img
+                src={frameUrl}
+                alt="Стоп-кадр видео"
+                draggable={false}
+                className="block max-w-full max-h-[58vh] w-auto h-auto pointer-events-none"
+              />
+              {/* Selected Webcam Box */}
+              <div
+                className="pointer-events-none absolute border-2 border-emerald-400 bg-emerald-400/15 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
+                style={{
+                  left: `${region[0] * 100}%`,
+                  top: `${region[1] * 100}%`,
+                  width: `${region[2] * 100}%`,
+                  height: `${region[3] * 100}%`,
+                }}
+              >
+                <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-emerald-500 text-[#07130C] text-[10px] font-bold whitespace-nowrap">
+                  Вебка ({Math.round(region[2] * 100)}%×{Math.round(region[3] * 100)}%)
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-2 text-slate-400 text-xs py-12">
+              {loading ? (
+                <>
+                  <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
+                  <span>Захватываю кадр…</span>
+                </>
+              ) : (
+                <span>{error || "Кадр не загружен"}</span>
+              )}
+            </div>
+          )}
+
+          <div className="mt-3 w-full flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className={error ? "text-red-400" : "text-slate-300"}>
+              {error || status || "Зажмите левую кнопку мыши и растяните рамку вокруг вебки."}
+            </span>
+            <span className="font-mono text-[11px] text-slate-400">
+              x={region[0].toFixed(2)} y={region[1].toFixed(2)} w={region[2].toFixed(2)} h={region[3].toFixed(2)}
+            </span>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="px-4 py-3 border-t border-[#232838] bg-[#13161F] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
+          >
+            Отмена
+          </button>
+          <button
+            type="button"
+            disabled={!frameUrl}
+            onClick={() => onApply(region, frameUrl)}
+            className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition"
+          >
+            <Check className="w-3.5 h-3.5" />
+            Применить вебку
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

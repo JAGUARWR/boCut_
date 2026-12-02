@@ -1,0 +1,140 @@
+"""Конфиг бота: TG_* из .env и последние настройки пользователя (1 тап)."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from utils.system_check import PROJECT_ROOT
+
+LAST_SETTINGS_PATH = PROJECT_ROOT / "bot_last_settings.json"
+PRESETS_PATH = PROJECT_ROOT / "presets_webcams.json"
+
+DEFAULT_SETTINGS = {
+    "source_mode": "video",        # video | stream
+    "mode": "local",               # режим поиска моментов как в десктопе
+    "hybrid": True,
+    "crop_mode": "center",         # center | blur | split
+    "cam_top": True,
+    "cam_pct": 35,
+    "region": [0.69, 0.66, 0.30, 0.33],
+    "preset": "",
+    "separator": False,
+    "sep_color": "white",
+    "banner": "demo_banner.png",   # демо-баннер по умолчанию (assets/banners)
+    "key_mode": "off",             # off | green | black - удаление фона баннера
+    "banner_mode": "loop",         # loop | timed (вставка с озвучкой 10-20 с)
+    "banner_duck": 0.2,            # громкость фона во время озвучки баннера
+    "banner_position": "top",
+    "banner_offset": 320,
+    "banner_scale": 60,
+    "clips": 5,
+    "subs": "Караоке",             # Караоке + ИИ | Караоке | Фразы | Выкл
+}
+
+
+class BotConfigError(RuntimeError):
+    pass
+
+
+@dataclass
+class BotConfig:
+    token: str
+    allowed_ids: set[int]
+    banners_dir: Path
+    auto_clean: bool
+    max_upload_mb: int
+
+
+def load_bot_config() -> BotConfig:
+    token = (os.environ.get("TG_BOT_TOKEN") or "").strip()
+    if not token:
+        raise BotConfigError("TG_BOT_TOKEN не задан в .env - получите токен у @BotFather.")
+    raw = (os.environ.get("TG_ALLOWED_USER_IDS") or "").strip()
+    if not raw:
+        raise BotConfigError(
+            "TG_ALLOWED_USER_IDS пуст - бот не стартует: укажите свой Telegram user_id в .env.")
+    try:
+        allowed = {int(part.strip()) for part in raw.split(",") if part.strip()}
+    except ValueError:
+        raise BotConfigError("TG_ALLOWED_USER_IDS: ожидаются целые user_id через запятую.")
+    if not allowed:
+        raise BotConfigError("TG_ALLOWED_USER_IDS не содержит ни одного user_id.")
+    banners = Path((os.environ.get("TG_BANNERS_DIR") or "assets/banners").strip())
+    if not banners.is_absolute():
+        banners = PROJECT_ROOT / banners
+    auto_clean = (os.environ.get("TG_AUTO_CLEAN_TEMP") or "true").strip().lower() in (
+        "1", "true", "yes", "on")
+    try:
+        max_mb = int((os.environ.get("TG_MAX_UPLOAD_MB") or "48").strip())
+    except ValueError:
+        max_mb = 48
+    return BotConfig(token=token, allowed_ids=allowed, banners_dir=banners,
+                     auto_clean=auto_clean, max_upload_mb=max(1, max_mb))
+
+
+def load_last_settings() -> dict:
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        data = json.loads(LAST_SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return settings
+    if isinstance(data, dict):
+        for key in DEFAULT_SETTINGS:
+            if key in data:
+                settings[key] = data[key]
+    return settings
+
+
+def save_last_settings(settings: dict) -> None:
+    payload = {key: settings.get(key, default) for key, default in DEFAULT_SETTINGS.items()}
+    LAST_SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                                  encoding="utf-8")
+
+
+def fix_missing_banner(settings: dict, banners_dir: Path, available: list[str]) -> None:
+    """Сохранённый баннер мог быть удалён/переименован - подставляем основной."""
+    name = settings.get("banner", "")
+    if name and (banners_dir / name).is_file():
+        return
+    default = DEFAULT_SETTINGS["banner"]
+    if default and (banners_dir / default).is_file():
+        settings["banner"] = default
+    elif available:
+        settings["banner"] = available[0]
+    else:
+        settings["banner"] = ""
+        return
+    # Оформление относилось к старому баннеру - берём дефолты нового.
+    for key in ("key_mode", "banner_mode", "banner_position",
+                "banner_offset", "banner_scale"):
+        settings[key] = DEFAULT_SETTINGS[key]
+
+
+def list_banners(cfg: BotConfig) -> list[str]:
+    if not cfg.banners_dir.is_dir():
+        return []
+    return sorted(p.name for p in cfg.banners_dir.iterdir()
+                  if p.is_file() and p.suffix.lower() in (".png", ".gif", ".webm", ".mp4", ".mov"))
+
+
+def list_presets() -> list[str]:
+    try:
+        data = json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    return sorted(name for name, item in data.items()
+                  if isinstance(item, dict) and isinstance(item.get("region"), list)
+                  and len(item["region"]) == 4)
+
+
+def preset_region(name: str) -> list[float] | None:
+    try:
+        data = json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
+        region = data[name]["region"]
+        return [float(v) for v in region]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None

@@ -1,0 +1,12 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2c3347 #0d0f14;
+}
+
+input[type="range"] {
+  accent-color: #7c3aed;
+}

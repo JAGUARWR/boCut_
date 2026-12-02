@@ -1,0 +1,37 @@
+# Локальные секреты и пользовательские настройки
+.env
+config.local.json
+bot_last_settings.json
+presets_webcams.json
+hardware_probe.json
+
+# Данные, кэши и временные файлы
+data/
+logs/
+temp/
+output/
+models_cache/
+tools/
+dist/
+build/vendor/
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+*.mp4
+*.mkv
+*.wav
+*.db
+*.db-wal
+*.db-shm
+
+# Studio web build/deps
+studio/web/node_modules/
+studio/web/dist/
+*.tsbuildinfo
+
+# Личные баннеры (кроме демо-баннера и служебных файлов)
+assets/banners/*
+!assets/banners/demo_banner.png
+!assets/banners/.gitkeep
+!assets/banners/README.md

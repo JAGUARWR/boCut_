@@ -1,0 +1,27 @@
+customtkinter>=5.2.0
+yt-dlp[default]>=2024.4.9
+faster-whisper>=1.0.0
+# av>=15 несовместим с faster-whisper (убран параметр metadata_errors в av.open),
+# у av 14.4.0 нет wheel под Windows/Python 3.12 - проверенная версия:
+av==14.0.0
+openai>=1.0.0
+python-dotenv>=1.0.0
+# numpy нужен локальному скорингу для кривой громкости (ffmpeg s16le -> RMS);
+# без него скоринг работает только по тексту, звуковые факторы обнуляются.
+numpy>=1.26.0
+# opencv-python: детекция лиц YuNet для умного кропа; без него режим
+# "Умный кроп (лица)" откатывается на размытый фон.
+opencv-python>=4.8.0
+# Telegram-бот удалённого управления нарезкой (Long Polling).
+aiogram>=3.13.0
+# Прокси-коннектор для aiogram: прямой TLS к api.telegram.org из РФ не ходит.
+aiohttp-socks>=0.8.0
+# Pillow: рамка авто-вебки поверх стоп-кадра для отправки в Telegram.
+Pillow>=10.0.0
+# Диагностика CPU/RAM/приоритета для автоподбора профиля нагрузки:
+psutil>=5.9.0
+# Studio backend + native desktop wrapper
+fastapi>=0.115.0
+uvicorn>=0.30.0
+pywebview>=5.0
+python-multipart>=0.0.9
