@@ -9,10 +9,11 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from core import banner_timing, paths, processor, splitter, transcriber, webcam_detect
+from core import ai, banner_timing, paths, processor, publisher, splitter, transcriber, webcam_detect
 from core.downloader import DownloadCancelled
 from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer, SplitSettings, render_clips, split_heights
@@ -78,6 +79,8 @@ def _build_clip_ass(
             float(w["start"]) + time_offset,
             float(w["end"]) + time_offset,
             str(w["word"]),
+            hidden=bool(w.get("hidden")),
+            censored=bool(w.get("censored")),
         )
         for w in (words_data or [])
         if str(w.get("word") or "").strip()
@@ -166,6 +169,8 @@ class JobManager:
         self._cancel_events: dict[str, threading.Event] = {}
         self._renderers: dict[str, Renderer] = {}
         self._logs: dict[str, deque[str]] = {}
+        self._batch_jobs: dict[str, dict[str, Any]] = {}
+        self._batch_cancels: dict[str, threading.Event] = {}
         self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="studio-proj")
         self._worker.start()
 
@@ -259,15 +264,24 @@ class JobManager:
                 self.db.update_project(project_id, **fields)
 
             def on_plan_ready(video_path: Path, metas: list[dict], words: list, segments: list, clip_sources: list[Path] | None) -> None:
-                self.db.update_project(project_id, source_media_path=str(video_path))
+                full_transcript = [
+                    {"word": w.text, "start": round(w.start, 3), "end": round(w.end, 3)}
+                    for w in words
+                ]
+                self.db.update_project(
+                    project_id,
+                    source_media_path=str(video_path),
+                    transcript=full_transcript,
+                )
                 items: list[dict] = []
                 for i, meta in enumerate(metas):
                     s_orig = float(meta["start"])
                     e_orig = float(meta["end"])
+                    # Храним слова с запасом ±10 с для последующего расширения границ в редакторе
                     clip_words = [
                         {"word": w.text, "start": round(w.start, 3), "end": round(w.end, 3)}
                         for w in words
-                        if w.start < e_orig and w.end > s_orig
+                        if w.start < e_orig + 10.0 and w.end > s_orig - 10.0
                     ]
                     seg = segments[i]
                     src_media = str(clip_sources[i]) if clip_sources else str(video_path)
@@ -333,9 +347,14 @@ class JobManager:
             self._append_log(project_id, "Задача отменена.")
             self.db.update_project(project_id, status="cancelled", stage="Отменено")
         except Exception as exc:
+            from core import downloader as _dl
+
             log.exception("Ошибка нарезки проекта %s", project_id)
             self._append_log(project_id, f"Ошибка: {exc}")
-            self.db.update_project(project_id, status="error", stage="Ошибка", error_text=str(exc)[:600])
+            err_msg = str(exc)[:600]
+            if isinstance(exc, _dl.YouTubeBotCheckError) or getattr(exc, "code", "") == "youtube_auth_required":
+                err_msg = f"[youtube_auth_required] {err_msg}"
+            self.db.update_project(project_id, status="error", stage="Ошибка", error_text=err_msg)
         finally:
             with self._lock:
                 self._renderers.pop(project_id, None)
@@ -380,7 +399,20 @@ class JobManager:
                 self.db.update_clip(clip_id, overrides=cur_ov)
             rel_start = float(clip["rel_start_sec"])
             rel_end = float(clip["rel_end_sec"])
-            time_offset = rel_start - float(clip["start_sec"])
+            clip_start_orig = float(clip["start_sec"])
+            clip_end_orig = float(clip["end_sec"])
+            time_offset = rel_start - clip_start_orig
+            clip_dur = max(0.2, rel_end - rel_start)
+            censor_intervals = [
+                (
+                    max(0.0, float(w["start"]) - clip_start_orig),
+                    min(clip_dur, float(w["end"]) - clip_start_orig),
+                )
+                for w in (clip.get("words") or [])
+                if w.get("censored")
+                and float(w["end"]) > clip_start_orig
+                and float(w["start"]) < clip_end_orig
+            ]
 
             work_dir = paths.TEMP_DIR / "studio_rerender" / f"{clip_id}_{secrets.token_hex(3)}"
             work_dir.mkdir(parents=True, exist_ok=True)
@@ -397,10 +429,13 @@ class JobManager:
                 if job_cfg.banner is not None and job_cfg.banner_mode == "timed":
                     dur, _ = processor.probe_banner_media(sysinfo.ffprobe, job_cfg.banner.path)
                     local_words = [
-                        (float(w["start"]) - float(clip["start_sec"]), float(w["end"]) - float(clip["start_sec"]))
+                        (float(w["start"]) - clip_start_orig, float(w["end"]) - clip_start_orig)
                         for w in (clip.get("words") or [])
+                        if not w.get("hidden")
+                        and float(w["end"]) > clip_start_orig
+                        and float(w["start"]) < clip_end_orig
                     ]
-                    win, _ = banner_timing.compute_timed_banner_window(rel_end - rel_start, dur, local_words)
+                    win, _ = banner_timing.compute_timed_banner_window(clip_dur, dur, local_words)
                     timed_plans = [win]
 
                 rendered = render_clips(
@@ -421,6 +456,7 @@ class JobManager:
                     ffmpeg_threads=job_cfg.ffmpeg_threads,
                     ffmpeg_preset=job_cfg.ffmpeg_preset,
                     below_normal=job_cfg.below_normal,
+                    censor_intervals_list=[censor_intervals] if censor_intervals else None,
                 )
                 out_dir = paths.OUTPUT_DIR / "studio_projects" / proj["id"]
                 out_dir.mkdir(parents=True, exist_ok=True)
@@ -495,6 +531,16 @@ class JobManager:
                 words_data, rel_start, rel_end, work_dir / "sub.ass", job_cfg, time_offset=time_offset
             )
             timed_plans = [(0.5, min(rel_end - rel_start, 4.5))] if (job_cfg.banner and job_cfg.banner_mode == "timed") else None
+            preview_cens = [
+                (
+                    max(0.0, float(w["start"]) + time_offset - rel_start),
+                    min(rel_end - rel_start, float(w["end"]) + time_offset - rel_start),
+                )
+                for w in (words_data or [])
+                if w.get("censored")
+                and (float(w["end"]) + time_offset) > rel_start
+                and (float(w["start"]) + time_offset) < rel_end
+            ]
             rendered = render_clips(
                 sysinfo.ffmpeg,
                 src_media,
@@ -513,6 +559,7 @@ class JobManager:
                 ffmpeg_threads=job_cfg.ffmpeg_threads,
                 ffmpeg_preset=job_cfg.ffmpeg_preset,
                 below_normal=job_cfg.below_normal,
+                censor_intervals_list=[preview_cens] if preview_cens else None,
             )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
             final = preview_dir / filename
@@ -525,3 +572,213 @@ class JobManager:
             }
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
+
+    # --------------------------------------------------------- batch reels
+    def start_batch_reels(
+        self,
+        items: list[dict[str, Any]],
+        account_id: str | None = None,
+        caption_mode: str = "template",
+        hashtags_template: str = "#reels #видео",
+        force: bool = False,
+        pause_sec: float = 1.5,
+    ) -> dict[str, Any]:
+        job_id = secrets.token_hex(6)
+        ev = threading.Event()
+        job_items = [
+            {
+                "clip_id": str(it["clip_id"]),
+                "scheduled_at": str(it.get("scheduled_at") or ""),
+                "caption": str(it.get("caption") or ""),
+                "status": "pending",
+                "error": "",
+                "post_id": "",
+            }
+            for it in items
+        ]
+        state = {
+            "job_id": job_id,
+            "status": "running",
+            "total": len(job_items),
+            "done": 0,
+            "failed": 0,
+            "skipped": 0,
+            "current_clip_id": None,
+            "account_id": account_id or "",
+            "items": job_items,
+        }
+        with self._lock:
+            self._batch_jobs[job_id] = state
+            self._batch_cancels[job_id] = ev
+
+        threading.Thread(
+            target=self._run_batch_reels,
+            args=(job_id, account_id, caption_mode, hashtags_template, force, float(pause_sec)),
+            daemon=True,
+            name=f"batch-reels-{job_id}",
+        ).start()
+        return self.get_batch_status(job_id) or state
+
+    def get_batch_status(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            st = self._batch_jobs.get(job_id)
+            if not st:
+                return None
+            return {
+                **st,
+                "items": [dict(x) for x in st["items"]],
+            }
+
+    def cancel_batch_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            ev = self._batch_cancels.get(job_id)
+            st = self._batch_jobs.get(job_id)
+        if ev is not None:
+            ev.set()
+        if st is None:
+            return None
+        return self.get_batch_status(job_id)
+
+    @staticmethod
+    def _already_scheduled_reels(clip: dict) -> bool:
+        for rec in clip.get("published") or []:
+            if (
+                "instagram" in (rec.get("platforms") or [])
+                and rec.get("status") != "error"
+            ):
+                return True
+        return False
+
+    def _build_batch_caption(
+        self,
+        clip: dict,
+        explicit_caption: str,
+        caption_mode: str,
+        hashtags_template: str,
+    ) -> str:
+        if explicit_caption.strip():
+            return explicit_caption.strip()
+        title = str(clip.get("title") or f"Клип #{int(clip.get('index_num', 0)) + 1}").strip()
+        tags = (hashtags_template or "").strip()
+        if caption_mode == "ai":
+            cfg = ai.load_config()
+            if ai.has_key(cfg):
+                transcript = " ".join(str(w.get("word") or "") for w in (clip.get("words") or []))
+                return ai.generate_social_caption(title, transcript, cfg=cfg)
+        if caption_mode == "title":
+            return title or tags or "#reels"
+        return f"{title}\n{tags}".strip() if (title and tags) else (title or tags or "#reels")
+
+    def _run_batch_reels(
+        self,
+        job_id: str,
+        account_id: str | None,
+        caption_mode: str,
+        hashtags_template: str,
+        force: bool,
+        pause_sec: float,
+    ) -> None:
+        with self._lock:
+            ev = self._batch_cancels[job_id]
+            state = self._batch_jobs[job_id]
+            total = len(state["items"])
+
+        resolved_account = (account_id or "").strip()
+        if not resolved_account:
+            try:
+                ig = publisher.instagram_accounts()
+                if ig:
+                    resolved_account = str(ig[0].get("_id") or ig[0].get("id") or "")
+            except Exception as exc:
+                log.warning("Не удалось получить Instagram-аккаунт для батча %s: %s", job_id, exc)
+
+        cancelled = False
+        for idx in range(total):
+            if ev.is_set():
+                cancelled = True
+                break
+            with self._lock:
+                it = state["items"][idx]
+                clip_id = it["clip_id"]
+                sched_raw = it["scheduled_at"]
+                explicit_cap = it["caption"]
+                state["current_clip_id"] = clip_id
+                it["status"] = "uploading"
+
+            clip = self.db.get_clip(clip_id)
+            if not clip or not clip.get("mp4_path") or not Path(clip["mp4_path"]).is_file():
+                with self._lock:
+                    state["items"][idx]["status"] = "error"
+                    state["items"][idx]["error"] = "Файл клипа не найден"
+                    state["failed"] += 1
+                continue
+
+            if not force and self._already_scheduled_reels(clip):
+                with self._lock:
+                    state["items"][idx]["status"] = "skipped"
+                    state["skipped"] += 1
+                continue
+
+            if not resolved_account:
+                with self._lock:
+                    state["items"][idx]["status"] = "error"
+                    state["items"][idx]["error"] = "Не выбран Instagram-аккаунт в Zernio"
+                    state["failed"] += 1
+                continue
+
+            try:
+                sched_dt = publisher.parse_schedule_at(sched_raw)
+                caption = self._build_batch_caption(clip, explicit_cap, caption_mode, hashtags_template)
+                res = publisher.publish_clip(
+                    Path(clip["mp4_path"]),
+                    [resolved_account],
+                    caption,
+                    schedule_at=sched_dt,
+                )
+                post_id = str(res.get("_id") or res.get("id") or "")
+                sched_iso = (
+                    sched_dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+                    if sched_dt
+                    else None
+                )
+                history = list(clip.get("published") or [])
+                history.append({
+                    "platforms": ["instagram"],
+                    "account_id": resolved_account,
+                    "scheduled_at": sched_iso,
+                    "post_id": post_id,
+                    "caption": caption,
+                    "status": "scheduled" if sched_iso else "published",
+                    "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                })
+                self.db.update_clip(clip_id, published=history)
+                with self._lock:
+                    state["items"][idx]["status"] = "scheduled"
+                    state["items"][idx]["post_id"] = post_id
+                    state["done"] += 1
+            except Exception as exc:
+                err_txt = str(exc)[:300]
+                history = list(clip.get("published") or [])
+                history.append({
+                    "platforms": ["instagram"],
+                    "account_id": resolved_account,
+                    "scheduled_at": sched_raw or None,
+                    "post_id": "",
+                    "status": "error",
+                    "error": err_txt,
+                    "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                })
+                self.db.update_clip(clip_id, published=history)
+                with self._lock:
+                    state["items"][idx]["status"] = "error"
+                    state["items"][idx]["error"] = err_txt
+                    state["failed"] += 1
+
+            if idx < total - 1 and pause_sec > 0:
+                if ev.wait(pause_sec):
+                    cancelled = True
+                    break
+
+        with self._lock:
+            state["current_clip_id"] = None
+            state["status"] = "cancelled" if (cancelled or ev.is_set()) else "done"

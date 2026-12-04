@@ -10,9 +10,10 @@ import math
 from pathlib import Path
 from typing import Callable
 
-from utils.system_check import PROJECT_ROOT, _find_binary, run_hidden
+from core import runtime
+from utils.system_check import _find_binary, run_hidden
 
-_MODEL = PROJECT_ROOT / "assets" / "models" / "yunet.onnx"
+_MODEL = runtime.models_dir() / "yunet.onnx"
 
 
 def _probe_dims(source: Path) -> tuple[int, int, float]:
@@ -33,9 +34,12 @@ def _probe_dims(source: Path) -> tuple[int, int, float]:
 def _make_detector():
     import cv2
 
-    if _MODEL.exists():
+    model_path = runtime.models_dir() / "yunet.onnx"
+    if not model_path.exists():
+        model_path = _MODEL
+    if model_path.exists():
         try:
-            return "yunet", cv2.FaceDetectorYN.create(str(_MODEL), "", (320, 320), 0.6, 0.3, 5000)
+            return "yunet", cv2.FaceDetectorYN.create(str(model_path), "", (320, 320), 0.6, 0.3, 5000)
         except Exception:
             pass
     return "haar", None

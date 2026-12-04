@@ -7,7 +7,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from utils.system_check import PROJECT_ROOT
+from core import runtime
 
 _KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
@@ -24,7 +24,7 @@ def _format_value(value: str) -> str:
 
 def load_env_map(env_path: Path | None = None) -> dict[str, str]:
     """Читает пары ключ-значение из .env (пустой словарь, если файла нет)."""
-    path = env_path or (PROJECT_ROOT / ".env")
+    path = env_path or runtime.env_path()
     if not path.is_file():
         return {}
     return {k: (v or "") for k, v in dotenv_values(path).items() if k}
@@ -37,11 +37,15 @@ def update_env_file(
     sync_environ: bool = True,
 ) -> Path:
     """Обновляет указанные ключи в .env, сохраняя комментарии и прочие переменные."""
-    target = env_path or (PROJECT_ROOT / ".env")
+    target = env_path or runtime.env_path()
     if target.is_file():
         lines = target.read_text(encoding="utf-8").splitlines()
     else:
-        template = example_path or target.with_name(".env.example")
+        template = example_path or (
+            target.with_name(".env.example")
+            if target.with_name(".env.example").is_file()
+            else runtime.app_dir() / ".env.example"
+        )
         lines = template.read_text(encoding="utf-8").splitlines() if template.is_file() else []
 
     normalized = {k: str(v).replace("\r", " ").replace("\n", " ").strip() for k, v in updates.items()}

@@ -13,13 +13,13 @@ from logging.handlers import RotatingFileHandler
 from dotenv import load_dotenv
 
 from bot.config import BotConfigError, load_bot_config
-from core import paths
+from core import paths, runtime
 from core.downloader import _system_proxy
-from utils.system_check import PROJECT_ROOT, SystemCheckError, check_system
+from utils.system_check import SystemCheckError, check_system
 
 
 def _setup_logging() -> None:
-    logs = PROJECT_ROOT / "logs"
+    logs = runtime.logs_dir()
     logs.mkdir(parents=True, exist_ok=True)
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     file_handler = RotatingFileHandler(
@@ -74,12 +74,14 @@ async def _amain() -> None:
 
 
 def main() -> None:
+    runtime.ensure_stdio()
     # Консоль Windows может быть cp1252: русские логи не должны ронять бота.
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if stream is not None and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     # override=True: .env главнее унаследованных пустых TG_*-заглушек окружения.
-    load_dotenv(PROJECT_ROOT / ".env", override=True)
+    runtime.ensure_user_data_ready()
+    load_dotenv(runtime.env_path(), override=True)
     _setup_logging()
     try:
         paths.configure()

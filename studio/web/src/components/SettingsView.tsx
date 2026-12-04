@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Cpu, FolderUp, Play, RefreshCw, Save, Square } from "lucide-react";
+import { CheckCircle2, ChevronDown, Cpu, Eye, EyeOff, FolderUp, KeyRound, LogOut, Play, RefreshCw, Save, Send, Square } from "lucide-react";
 import { api, nativePickFile, nativePickFolder } from "../api";
-import type { HealthInfo, StudioSettings } from "../types";
+import type { HealthInfo, StudioSettings, ZernioAccount } from "../types";
 
 interface Props {
   health: HealthInfo | null;
@@ -25,8 +25,13 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [savedMsg, setSavedMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
   const [ytLoading, setYtLoading] = useState(false);
+  const [ytAuthBusy, setYtAuthBusy] = useState(false);
   const [ytMsg, setYtMsg] = useState("");
   const [botBusy, setBotBusy] = useState(false);
+  const [showZernioKey, setShowZernioKey] = useState(false);
+  const [zernioBusy, setZernioBusy] = useState(false);
+  const [zernioAccounts, setZernioAccounts] = useState<ZernioAccount[]>([]);
+  const [zernioStatusMsg, setZernioStatusMsg] = useState("");
 
   const load = async () => {
     try {
@@ -65,6 +70,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         DASHSCOPE_VL_MODEL: form.DASHSCOPE_VL_MODEL,
         TG_BOT_TOKEN: form.TG_BOT_TOKEN,
         TG_ALLOWED_USER_IDS: form.TG_ALLOWED_USER_IDS,
+        ZERNIO_API_KEY: form.ZERNIO_API_KEY,
         STORAGE_ROOT: form.STORAGE_ROOT,
         OUTPUT_DIR: form.OUTPUT_DIR,
         YTDLP_COOKIES_BROWSER: form.YTDLP_COOKIES_BROWSER,
@@ -125,6 +131,35 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
     }
   };
 
+  const handleCheckZernio = async () => {
+    setZernioBusy(true);
+    setZernioStatusMsg("");
+    try {
+      // Save key if the user pasted a fresh value before verifying
+      if (form.ZERNIO_API_KEY && !form.ZERNIO_API_KEY.includes("*")) {
+        const saved = await api.saveSettings({ ZERNIO_API_KEY: form.ZERNIO_API_KEY });
+        setForm(saved.settings);
+      }
+      const res = await api.getPublishAccounts(true);
+      const igList = (res.accounts || []).filter((a) => a.platform === "instagram");
+      setZernioAccounts(igList);
+      await onHealthRefresh(false);
+      if (igList.length > 0) {
+        setZernioStatusMsg(
+          `Подключено: ${igList.map((a) => `@${a.username || a.display_name}`).join(", ")}`
+        );
+      } else {
+        setZernioStatusMsg(
+          res.error || "Ключ проверен, но Instagram-аккаунты пока не подключены в Zernio."
+        );
+      }
+    } catch (e) {
+      setZernioStatusMsg((e as Error).message);
+    } finally {
+      setZernioBusy(false);
+    }
+  };
+
   const hw = health?.hardware;
 
   return (
@@ -158,7 +193,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 ok: health.ffmpeg_ok,
               },
               { label: "JS-рантайм", val: health.js_runtime ? health.js_runtime.toUpperCase() : "Нет", ok: Boolean(health.js_runtime) },
-              { label: "Zernio CLI", val: health.zernio_ok ? "Готов" : "Не найден", ok: health.zernio_ok },
+              { label: "Zernio (Reels)", val: health.zernio_ok ? "Готов" : "Не настроен", ok: health.zernio_ok },
             ].map((s) => (
               <div key={s.label} className="rounded-xl border border-[#232838] bg-[#151821] p-3">
                 <div className="text-[11px] text-slate-400">{s.label}</div>
@@ -309,64 +344,223 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           </div>
         </section>
 
-        {/* YouTube / yt-dlp */}
+        {/* Instagram Reels / Zernio */}
         <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">YouTube / yt-dlp</h2>
-            {health?.ytdlp_version && (
-              <span className="text-[11px] text-slate-400">версия: {health.ytdlp_version}</span>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Send className="w-4 h-4 text-fuchsia-400" />
+              Автопостинг Instagram Reels (Zernio)
+            </h2>
+            <span
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                zernioAccounts.length > 0
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                  : health?.zernio_ok
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                  : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+              }`}
+            >
+              {zernioAccounts.length > 0
+                ? `Подключён ${zernioAccounts.map((a) => `@${a.username || a.display_name}`).join(", ")}`
+                : health?.zernio_ok
+                ? "Ключ активен"
+                : "Не настроен"}
+            </span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Куки из браузера</label>
-              <select
-                value={form.YTDLP_COOKIES_BROWSER || ""}
-                onChange={(e) => updateField("YTDLP_COOKIES_BROWSER", e.target.value)}
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
-              >
-                <option value="">Выкл</option>
-                <option value="firefox">firefox</option>
-                <option value="edge">edge</option>
-                <option value="chrome">chrome</option>
-                <option value="brave">brave</option>
-                <option value="opera">opera</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Файл cookies.txt</label>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <div className="md:col-span-2">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                ZERNIO_API_KEY{" "}
+                {form.ZERNIO_API_KEY_SET && <span className="text-emerald-400">· задан</span>}
+              </label>
               <div className="flex gap-1.5">
                 <input
-                  type="text"
-                  value={form.YTDLP_COOKIES_FILE}
-                  onChange={(e) => updateField("YTDLP_COOKIES_FILE", e.target.value)}
-                  placeholder="Путь к cookies.txt"
-                  className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                  type={showZernioKey ? "text" : "password"}
+                  value={form.ZERNIO_API_KEY || ""}
+                  onChange={(e) => updateField("ZERNIO_API_KEY", e.target.value)}
+                  placeholder="Вставьте API-ключ Zernio (zk_…)"
+                  className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-fuchsia-500"
                 />
                 <button
                   type="button"
-                  onClick={async () => {
-                    const p = await nativePickFile("Выберите cookies.txt");
-                    if (p) updateField("YTDLP_COOKIES_FILE", p);
-                  }}
-                  className="px-2.5 rounded-lg bg-[#1C2130] border border-[#232838] text-xs text-slate-200"
+                  onClick={() => setShowZernioKey((v) => !v)}
+                  className="px-2.5 rounded-lg bg-[#0D0F14] border border-[#232838] text-slate-400 hover:text-white"
+                  title={showZernioKey ? "Скрыть ключ" : "Показать ключ"}
                 >
-                  <FolderUp className="w-3.5 h-3.5" />
+                  {showZernioKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
               </div>
             </div>
-          </div>
-          <div className="flex items-center gap-3">
             <button
               type="button"
-              disabled={ytLoading}
-              onClick={handleUpdateYtdlp}
-              className="px-3 py-1.5 rounded-xl bg-[#1C2130] hover:bg-violet-600/25 border border-[#232838] text-xs text-slate-200 disabled:opacity-50"
+              disabled={zernioBusy}
+              onClick={handleCheckZernio}
+              className="px-3.5 py-2 rounded-lg bg-fuchsia-600/20 hover:bg-fuchsia-600/35 border border-fuchsia-500/40 text-xs font-medium text-fuchsia-200 flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
-              {ytLoading ? "Обновление…" : "Обновить yt-dlp"}
+              <RefreshCw className={`w-3.5 h-3.5 ${zernioBusy ? "animate-spin" : ""}`} />
+              Проверить подключение
             </button>
+          </div>
+
+          {zernioStatusMsg && (
+            <p
+              className={`text-[11px] ${
+                zernioAccounts.length > 0 ? "text-emerald-400" : "text-amber-300"
+              }`}
+            >
+              {zernioStatusMsg}
+            </p>
+          )}
+
+          <div className="rounded-lg bg-[#0D0F14] border border-[#232838] p-3 text-[11px] text-slate-400 space-y-1">
+            <div className="text-slate-300 font-medium">Как подключить за 2 минуты:</div>
+            <div>1. Зарегистрируйтесь на zernio.com и создайте API-ключ в разделе API Keys.</div>
+            <div>2. В личном кабинете Zernio подключите ваш Instagram (Business или Creator).</div>
+            <div>3. Вставьте ключ выше и нажмите «Проверить подключение» — Node.js не требуется.</div>
+            <div className="text-slate-500 pt-1">
+              💡 YouTube Shorts и TikTok лучше загружать вручную — так алгоритмы дают лучший охват.
+            </div>
+          </div>
+        </section>
+
+        {/* YouTube */}
+        <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-sm font-semibold text-white">YouTube</h2>
+              <span
+                className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
+                  health?.youtube_auth_ok
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                    : "bg-slate-800/60 border-[#2A3045] text-slate-400"
+                }`}
+              >
+                {health?.youtube_auth_ok ? "✅ YouTube подключён" : "Не подключён"}
+              </span>
+            </div>
+            {health?.ytdlp_version && (
+              <span className="text-[11px] text-slate-400">yt-dlp: {health.ytdlp_version}</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={ytAuthBusy}
+              onClick={async () => {
+                setYtAuthBusy(true);
+                setYtMsg("");
+                try {
+                  const res = await api.youtubeLogin();
+                  await load();
+                  await onHealthRefresh(false);
+                  setYtMsg(`✅ Вход в YouTube выполнен (сохранено куки: ${res.cookies_count})`);
+                } catch (e) {
+                  setYtMsg((e as Error).message);
+                } finally {
+                  setYtAuthBusy(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0D0F14] font-semibold text-xs flex items-center gap-2 transition disabled:opacity-50"
+            >
+              <KeyRound className="w-4 h-4" />
+              {ytAuthBusy
+                ? "Окно входа открыто…"
+                : health?.youtube_auth_ok
+                ? "🔑 Перевойти в YouTube"
+                : "🔑 Войти в YouTube"}
+            </button>
+
+            {health?.youtube_auth_ok && (
+              <button
+                type="button"
+                disabled={ytAuthBusy}
+                onClick={async () => {
+                  setYtAuthBusy(true);
+                  setYtMsg("");
+                  try {
+                    await api.youtubeLogout();
+                    await load();
+                    await onHealthRefresh(false);
+                    setYtMsg("Сессия YouTube очищена");
+                  } catch (e) {
+                    setYtMsg((e as Error).message);
+                  } finally {
+                    setYtAuthBusy(false);
+                  }
+                }}
+                className="px-3 py-2 rounded-xl bg-[#0D0F14] hover:bg-[#1A1F2E] border border-[#232838] text-xs text-slate-300 flex items-center gap-1.5 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Выйти
+              </button>
+            )}
+
             {ytMsg && <span className="text-xs text-slate-300">{ytMsg}</span>}
           </div>
+
+          <p className="text-[11px] text-slate-400">
+            Обычно YouTube скачивается автоматически. Если появилась проверка на бота — нажмите «Войти в YouTube» один раз.
+          </p>
+
+          <details className="rounded-xl bg-[#0D0F14] border border-[#232838] p-3">
+            <summary className="cursor-pointer text-xs font-medium text-slate-300 flex items-center justify-between select-none">
+              <span>Расширенные настройки (вручную)</span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+            </summary>
+            <div className="pt-3 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Куки из браузера</label>
+                  <select
+                    value={form.YTDLP_COOKIES_BROWSER || ""}
+                    onChange={(e) => updateField("YTDLP_COOKIES_BROWSER", e.target.value)}
+                    className="w-full bg-[#151821] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                  >
+                    <option value="">Выкл</option>
+                    <option value="firefox">firefox</option>
+                    <option value="edge">edge</option>
+                    <option value="chrome">chrome</option>
+                    <option value="brave">brave</option>
+                    <option value="opera">opera</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Файл cookies.txt</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={form.YTDLP_COOKIES_FILE}
+                      onChange={(e) => updateField("YTDLP_COOKIES_FILE", e.target.value)}
+                      placeholder="Путь к cookies.txt"
+                      className="flex-1 bg-[#151821] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const p = await nativePickFile("Выберите cookies.txt");
+                        if (p) updateField("YTDLP_COOKIES_FILE", p);
+                      }}
+                      className="px-2.5 rounded-lg bg-[#1C2130] border border-[#232838] text-xs text-slate-200"
+                    >
+                      <FolderUp className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={ytLoading}
+                  onClick={handleUpdateYtdlp}
+                  className="px-3 py-1.5 rounded-xl bg-[#1C2130] hover:bg-violet-600/25 border border-[#232838] text-xs text-slate-200 disabled:opacity-50"
+                >
+                  {ytLoading ? "Обновление…" : "Обновить yt-dlp"}
+                </button>
+              </div>
+            </div>
+          </details>
         </section>
 
         {/* Telegram Bot */}

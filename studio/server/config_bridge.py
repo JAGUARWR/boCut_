@@ -5,11 +5,10 @@ import os
 from pathlib import Path
 from typing import Any
 
-from core import ai, hardware, paths
+from core import ai, hardware, paths, runtime
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
 from utils import env_file
-from utils.system_check import PROJECT_ROOT
 
 
 def default_studio_config() -> dict:
@@ -65,9 +64,7 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
 
 
 def banners_dir() -> Path:
-    raw = (os.environ.get("TG_BANNERS_DIR") or "assets/banners").strip()
-    p = Path(raw)
-    return p if p.is_absolute() else (PROJECT_ROOT / p)
+    return runtime.banners_dir()
 
 
 def resolve_banner_path(banner_file: str) -> Path | None:
@@ -206,7 +203,7 @@ def build_job_config(
 
 
 # ----------------------------------------------------------- .env настройки
-_SECRET_KEYS = ("DASHSCOPE_API_KEY", "TG_BOT_TOKEN")
+_SECRET_KEYS = ("DASHSCOPE_API_KEY", "TG_BOT_TOKEN", "ZERNIO_API_KEY")
 _PLAIN_KEYS = (
     "DASHSCOPE_BASE_URL",
     "DASHSCOPE_MODEL",
@@ -218,6 +215,7 @@ _PLAIN_KEYS = (
     "YTDLP_COOKIES_BROWSER",
     "YTDLP_COOKIES_FILE",
     "PERFORMANCE_MODE",
+    "ONBOARDING_DONE",
 )
 
 
@@ -276,6 +274,10 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
 
     if updates:
         env_file.update_env_file(updates, env_path=env_path)
+        if "ZERNIO_API_KEY" in updates:
+            from core import publisher
+            with publisher._cache_lock:
+                publisher._accounts_cache = None
         try:
             paths.configure()
         except paths.StorageError:

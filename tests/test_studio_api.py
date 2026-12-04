@@ -251,7 +251,7 @@ class TestStudioApi(unittest.TestCase):
             media_resp = self.client.get(data["frame_url"])
             self.assertEqual(media_resp.status_code, 200)
 
-    def test_publish_youtube_instagram_and_schedule(self):
+    def test_publish_instagram_reels_and_schedule(self):
         from datetime import datetime, timedelta, timezone
 
         vid = self.tmp / "clip_ready.mp4"
@@ -275,26 +275,28 @@ class TestStudioApi(unittest.TestCase):
         past_dt = (datetime.now(timezone.utc) - timedelta(hours=1)).replace(microsecond=0)
 
         with (
+            mock.patch.object(studio_app.publisher, "instagram_accounts", return_value=[fake_accounts[0]]),
             mock.patch.object(studio_app.publisher, "list_accounts", return_value=fake_accounts),
-            mock.patch.object(studio_app.publisher, "account_ids_for", return_value={"instagram": ["acc_ig"], "youtube": ["acc_yt"]}),
             mock.patch.object(studio_app.publisher, "publish_clip", return_value={"_id": "post_99"}) as m_pub,
         ):
             acc_resp = self.client.get("/api/publish/accounts")
             self.assertEqual(acc_resp.status_code, 200)
-            self.assertEqual(acc_resp.json()["platforms"], ["instagram", "youtube"])
+            self.assertEqual(acc_resp.json()["platforms"], ["instagram"])
+            self.assertEqual([a["id"] for a in acc_resp.json()["accounts"]], ["acc_ig"])
 
             bad_resp = self.client.post(f"/api/clips/{clip_id}/publish", json={
-                "platforms": ["youtube"],
+                "platforms": ["instagram"],
                 "title": "Прошедшее время",
-                "caption": "#shorts",
+                "caption": "#reels",
                 "schedule_at": past_dt.isoformat(),
             })
             self.assertEqual(bad_resp.status_code, 400)
 
             pub_resp = self.client.post(f"/api/clips/{clip_id}/publish", json={
-                "platforms": ["youtube", "instagram"],
-                "title": "Shorts Title",
-                "caption": "Смотреть до конца #shorts #reels",
+                "platforms": ["instagram"],
+                "account_id": "acc_ig",
+                "title": "Reels Title",
+                "caption": "Смотреть до конца #reels",
                 "schedule_at": future_dt.isoformat(),
             })
             self.assertEqual(pub_resp.status_code, 200)
@@ -302,8 +304,9 @@ class TestStudioApi(unittest.TestCase):
             self.assertTrue(body["ok"])
             self.assertIsNotNone(body["scheduled_at"])
             self.assertEqual(len(body["clip"]["published"]), 1)
-            self.assertEqual(body["clip"]["published"][0]["platforms"], ["youtube", "instagram"])
-            self.assertEqual(m_pub.call_args.kwargs["title"], "Shorts Title")
+            self.assertEqual(body["clip"]["published"][0]["platforms"], ["instagram"])
+            self.assertEqual(body["clip"]["published"][0]["account_id"], "acc_ig")
+            self.assertEqual(m_pub.call_args.args[1], ["acc_ig"])
             self.assertIsNotNone(m_pub.call_args.kwargs["schedule_at"])
 
     def test_clip_count_up_to_100_plus_and_ai_chunking(self):
@@ -331,6 +334,30 @@ class TestStudioApi(unittest.TestCase):
             picked = ai.select_highlights(cands, 80, {"api_key": "k", "base_url": ai.DEFAULT_BASE_URL, "model": "m"})
         self.assertGreater(m_chat.call_count, 1)
         self.assertEqual(len(picked), 80)
+
+    def test_youtube_login_logout_and_webcam_auth_required(self):
+        from studio import desktop as desktop_mod
+        from core import youtube_auth
+
+        with mock.patch("studio.server.app.webcam_detect.grab_probe_frames", side_effect=downloader.YouTubeAuthRequiredError()):
+            bad = self.client.post("/api/webcam/frame", json={"source": "https://youtu.be/abc"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.json().get("code"), "youtube_auth_required")
+
+        with mock.patch.object(desktop_mod, "launch_youtube_login_process", return_value={"ok": True, "logged_in": True, "cookies_count": 12}):
+            ok_resp = self.client.post("/api/youtube/login")
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertTrue(ok_resp.json()["logged_in"])
+        self.assertEqual(ok_resp.json()["cookies_count"], 12)
+
+        with mock.patch.object(desktop_mod, "launch_youtube_login_process", return_value={"ok": False, "logged_in": False, "cookies_count": 0}):
+            cancel_resp = self.client.post("/api/youtube/login")
+        self.assertEqual(cancel_resp.status_code, 400)
+
+        with mock.patch.object(youtube_auth, "logout_youtube") as m_logout:
+            out_resp = self.client.post("/api/youtube/logout")
+        self.assertEqual(out_resp.status_code, 200)
+        m_logout.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Crosshair, Loader2, SkipForward, Wand2, X } from "lucide-react";
-import { api } from "../api";
+import { Check, Crosshair, KeyRound, Loader2, SkipForward, Wand2, X } from "lucide-react";
+import { api, isYoutubeAuthError } from "../api";
 
 interface Props {
   open: boolean;
@@ -10,6 +10,7 @@ interface Props {
   initialFrameUrl: string | null;
   onClose: () => void;
   onApply: (region: [number, number, number, number], frameUrl: string | null) => void;
+  onYoutubeLoggedIn?: () => void;
 }
 
 const CORNER_PRESETS: Array<{ label: string; region: [number, number, number, number] }> = [
@@ -27,11 +28,14 @@ export const WebcamPickerModal: React.FC<Props> = ({
   initialFrameUrl,
   onClose,
   onApply,
+  onYoutubeLoggedIn,
 }) => {
   const [frameUrl, setFrameUrl] = useState<string | null>(initialFrameUrl);
   const [region, setRegion] = useState<[number, number, number, number]>(initialRegion);
   const [baseTime, setBaseTime] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
+  const [ytAuthLoading, setYtAuthLoading] = useState(false);
+  const [ytNeedAuth, setYtNeedAuth] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
 
@@ -53,6 +57,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
       return;
     }
     setLoading(true);
+    setYtNeedAuth(false);
     setStatus("Получаю стоп-кадр видео…");
     api
       .grabWebcamFrame(source.trim(), undefined, projectId)
@@ -61,6 +66,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
         setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
       })
       .catch((e: Error) => {
+        setYtNeedAuth(isYoutubeAuthError(e));
         setError(e.message);
         setStatus("");
       })
@@ -127,15 +133,40 @@ export const WebcamPickerModal: React.FC<Props> = ({
     setBaseTime(nextT);
     setLoading(true);
     setError("");
+    setYtNeedAuth(false);
     setStatus(`Получаю кадр на ${Math.round(nextT / 60)}-й минуте…`);
     try {
       const res = await api.grabWebcamFrame(source.trim(), nextT, projectId);
       setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
       setStatus(`Кадр на ${Math.round(nextT / 60)}-й мин. Выделите вебку или нажмите «Авто-вебка».`);
     } catch (e) {
+      setYtNeedAuth(isYoutubeAuthError(e));
       setError((e as Error).message);
       setStatus("");
     } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleYoutubeLoginAndRetry = async () => {
+    setYtAuthLoading(true);
+    setError("");
+    setStatus("Открыто окно входа в YouTube…");
+    try {
+      await api.youtubeLogin();
+      onYoutubeLoggedIn?.();
+      setYtNeedAuth(false);
+      setLoading(true);
+      setStatus("Вход выполнен! Захватываю стоп-кадр видео…");
+      const res = await api.grabWebcamFrame(source.trim(), baseTime ?? undefined, projectId);
+      setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
+      setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
+    } catch (e) {
+      setYtNeedAuth(isYoutubeAuthError(e));
+      setError((e as Error).message);
+      setStatus("");
+    } finally {
+      setYtAuthLoading(false);
       setLoading(false);
     }
   };
@@ -144,6 +175,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
     if (!source.trim()) return;
     setLoading(true);
     setError("");
+    setYtNeedAuth(false);
     setStatus("Ищу вебку на кадрах (OpenCV)…");
     try {
       const res = await api.autoDetectWebcam(source.trim(), baseTime ?? undefined, projectId);
@@ -158,6 +190,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
         setStatus("Не найдена автоматически — нажмите «Другой кадр» или обведите мышью.");
       }
     } catch (e) {
+      setYtNeedAuth(isYoutubeAuthError(e));
       setError((e as Error).message);
       setStatus("");
     } finally {
@@ -255,12 +288,26 @@ export const WebcamPickerModal: React.FC<Props> = ({
               </div>
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-2 text-slate-400 text-xs py-12">
-              {loading ? (
+            <div className="flex flex-col items-center gap-3 text-slate-400 text-xs py-10 max-w-md text-center">
+              {loading || ytAuthLoading ? (
                 <>
                   <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
-                  <span>Захватываю кадр…</span>
+                  <span>{status || "Захватываю кадр…"}</span>
                 </>
+              ) : ytNeedAuth || isYoutubeAuthError(error) ? (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 space-y-3 text-left">
+                  <div className="text-xs font-medium text-amber-200 leading-relaxed">
+                    YouTube запросил проверку на бота. Войдите один раз — дальше приложение будет подтягивать всё само.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleYoutubeLoginAndRetry}
+                    className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0D0F14] font-semibold text-xs flex items-center justify-center gap-2 transition"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    🔑 Войти в YouTube
+                  </button>
+                </div>
               ) : (
                 <span>{error || "Кадр не загружен"}</span>
               )}

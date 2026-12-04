@@ -167,11 +167,11 @@ class Worker:
             clip_id = clips_store.register_clip(path, meta.get("title") or "",
                                                 social, meta.get("text", ""))
             try:
-                ids_map = await asyncio.to_thread(
-                    publisher.account_ids_for, ["instagram", "youtube", "tiktok"])
-                platforms = {p for p, ids in ids_map.items() if ids}
+                ig_accounts = await asyncio.to_thread(publisher.instagram_accounts)
+                platforms = {"instagram"} if ig_accounts else set()
             except Exception as exc:
                 log.warning("Аккаунты Zernio недоступны: %s", exc)
+                ig_accounts = []
                 platforms = set()
             caption = f"{social}\n{info}"[:1024]
             msg = await self.bot.send_video(
@@ -182,7 +182,7 @@ class Worker:
                 width=1080,
                 height=1920,
                 duration=int(meta.get("duration") or 0),
-                reply_markup=(kb.clip_keyboard(clip_id, platforms)
+                reply_markup=(kb.clip_keyboard(clip_id, platforms, ig_accounts=ig_accounts)
                               if platforms else None),
             )
             clips_store.update_clip(clip_id, tg_chat_id=job.chat_id,

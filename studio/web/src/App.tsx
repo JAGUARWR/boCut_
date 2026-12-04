@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api, nativePickVideo, nativeRevealFile } from "./api";
+import { BatchReelsModal } from "./components/BatchReelsModal";
+import { ClipEditorModal } from "./components/ClipEditorModal";
 import { ClipsGrid } from "./components/ClipsGrid";
+import { OnboardingModal } from "./components/OnboardingModal";
 import { ProjectsView } from "./components/ProjectsView";
 import { PublishModal } from "./components/PublishModal";
 import { SettingsView } from "./components/SettingsView";
@@ -68,6 +71,9 @@ export default function App() {
   const [webcamPickerOpen, setWebcamPickerOpen] = useState(false);
   const [publishTarget, setPublishTarget] = useState<Clip | null>(null);
   const [publishNotice, setPublishNotice] = useState("");
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+  const [editorClipId, setEditorClipId] = useState<string | null>(null);
   const [testRendering, setTestRendering] = useState(false);
   const [testRenderError, setTestRenderError] = useState("");
 
@@ -164,6 +170,7 @@ export default function App() {
       setClips(res.clips);
       setProjectLogs([]);
       setSelectedClipId(null);
+      setSelectedBatchIds([]);
       setPreviewUrl(null);
       refreshProjects();
     } catch (e) {
@@ -259,6 +266,43 @@ export default function App() {
     setPublishTarget(clip);
   };
 
+  const toggleBatchSelect = (clipId: string) => {
+    setSelectedBatchIds((prev) =>
+      prev.includes(clipId) ? prev.filter((id) => id !== clipId) : [...prev, clipId]
+    );
+  };
+
+  const selectUnpublishedBatch = () => {
+    const ids = clips
+      .filter(
+        (c) =>
+          c.status === "ready" &&
+          !(c.published || []).some(
+            (r) => (r.platforms || []).includes("instagram") && !r.error
+          )
+      )
+      .map((c) => c.id);
+    setSelectedBatchIds(ids);
+  };
+
+  const batchClips = useMemo(() => {
+    const ready = clips.filter((c) => c.status === "ready");
+    if (selectedBatchIds.length === 0) return ready;
+    const picked = new Set(selectedBatchIds);
+    return ready.filter((c) => picked.has(c.id));
+  }, [clips, selectedBatchIds]);
+
+  const refreshActiveProject = async () => {
+    if (!activeProject) return;
+    try {
+      const res = await api.getProject(activeProject.id);
+      setActiveProject(res.project);
+      setClips(res.clips);
+    } catch {
+      /* ignore */
+    }
+  };
+
   const handleOpenProject = async (projectId: string) => {
     try {
       const res = await api.getProject(projectId);
@@ -268,6 +312,7 @@ export default function App() {
       setConfig({ ...FALLBACK_CONFIG, ...res.project.config });
       setSource(res.project.source_url_or_path);
       setSelectedClipId(res.clips.find((c) => c.status === "ready")?.id || null);
+      setSelectedBatchIds([]);
       setPreviewUrl(null);
       setTab("studio");
     } catch (e) {
@@ -320,9 +365,24 @@ export default function App() {
             onStartProject={handleStartProject}
             onCancelProject={handleCancelProject}
             onRerenderClip={handleRerenderClip}
+            onEditClip={(c) => {
+              setSelectedClipId(c.id);
+              setEditorClipId(c.id);
+            }}
             onRevealClip={nativeRevealFile}
             onPublishClip={handlePublishClip}
+            selectedBatchIds={selectedBatchIds}
+            onToggleBatchSelect={toggleBatchSelect}
+            onSelectUnpublishedBatch={selectUnpublishedBatch}
+            onClearBatchSelect={() => setSelectedBatchIds([])}
+            onOpenBatchReels={() => {
+              setPublishNotice("");
+              setBatchOpen(true);
+            }}
             zernioOk={Boolean(health?.zernio_ok)}
+            onYoutubeLoggedIn={() => {
+              void refreshHealth(false);
+            }}
             errorMsg={errorMsg}
           />
           <WysiwygPreview
@@ -365,6 +425,9 @@ export default function App() {
         initialRegion={config.webcam_region}
         initialFrameUrl={webcamFrameUrl}
         onClose={() => setWebcamPickerOpen(false)}
+        onYoutubeLoggedIn={() => {
+          void refreshHealth(false);
+        }}
         onApply={(region, frameUrl) => {
           patchConfig({ webcam_region: region, webcam_locked: true });
           if (frameUrl) setWebcamFrameUrl(frameUrl);
@@ -376,12 +439,49 @@ export default function App() {
       <PublishModal
         clip={publishTarget}
         onClose={() => setPublishTarget(null)}
+        onOpenSettings={() => setTab("settings")}
         onPublished={(updatedClip, summary) => {
           if (updatedClip) {
             setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
           }
           setPublishNotice(summary);
           setPublishTarget(null);
+        }}
+      />
+
+      <BatchReelsModal
+        open={batchOpen}
+        clips={batchClips}
+        onClose={() => setBatchOpen(false)}
+        onOpenSettings={() => {
+          setBatchOpen(false);
+          setTab("settings");
+        }}
+        onUpdated={(summary) => {
+          void refreshActiveProject();
+          if (summary) setPublishNotice(summary);
+        }}
+      />
+
+      <ClipEditorModal
+        clipId={editorClipId}
+        globalConfig={config}
+        onClose={() => setEditorClipId(null)}
+        onSaved={(updatedClip, rerendering) => {
+          setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
+          setSelectedClipId(updatedClip.id);
+          if (rerendering) {
+            setPreviewUrl(null);
+          }
+        }}
+      />
+
+      <OnboardingModal
+        open={Boolean(health?.needs_onboarding)}
+        health={health}
+        onCompleted={async () => {
+          await refreshHealth(false);
+          api.assets().then((a) => setAssets(a)).catch(() => {});
         }}
       />
 

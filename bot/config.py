@@ -6,10 +6,10 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from utils.system_check import PROJECT_ROOT
+from core import runtime
 
-LAST_SETTINGS_PATH = PROJECT_ROOT / "bot_last_settings.json"
-PRESETS_PATH = PROJECT_ROOT / "presets_webcams.json"
+LAST_SETTINGS_PATH = runtime.bot_last_settings_path()
+PRESETS_PATH = runtime.presets_path()
 
 DEFAULT_SETTINGS = {
     "source_mode": "video",        # video | stream
@@ -61,9 +61,13 @@ def load_bot_config() -> BotConfig:
         raise BotConfigError("TG_ALLOWED_USER_IDS: ожидаются целые user_id через запятую.")
     if not allowed:
         raise BotConfigError("TG_ALLOWED_USER_IDS не содержит ни одного user_id.")
-    banners = Path((os.environ.get("TG_BANNERS_DIR") or "assets/banners").strip())
-    if not banners.is_absolute():
-        banners = PROJECT_ROOT / banners
+    banners_raw = (os.environ.get("TG_BANNERS_DIR") or "").strip()
+    if banners_raw:
+        banners = Path(banners_raw)
+        if not banners.is_absolute():
+            banners = runtime.app_dir() / banners
+    else:
+        banners = runtime.banners_dir()
     auto_clean = (os.environ.get("TG_AUTO_CLEAN_TEMP") or "true").strip().lower() in (
         "1", "true", "yes", "on")
     try:

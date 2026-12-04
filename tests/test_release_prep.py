@@ -1,7 +1,9 @@
 """Тесты подготовки к релизу: .env-обновление, шрифты субтитров, ассеты и чистые импорты."""
 from __future__ import annotations
 
+import ast
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import pipeline, transcriber  # noqa: E402
+from core import pipeline, runtime, transcriber  # noqa: E402
 from utils import env_file  # noqa: E402
 from utils.system_check import PROJECT_ROOT  # noqa: E402
 
@@ -94,6 +96,58 @@ class TestSubtitleFontAndAssets(unittest.TestCase):
             s = line.strip()
             if s and not s.startswith("#") and "=" in s:
                 self.assertEqual(s.split("=", 1)[1], "", f"В .env.example непустое значение: {line}")
+
+
+class TestSubprocessNoConsole(unittest.TestCase):
+    def test_subprocess_hidden_kwargs_windows_flags(self):
+        with mock.patch.object(runtime.sys, "platform", "win32"):
+            kw_norm = runtime.subprocess_hidden_kwargs(below_normal=False)
+            self.assertEqual(kw_norm["creationflags"], subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(kw_norm["startupinfo"].wShowWindow, subprocess.SW_HIDE)
+            self.assertTrue(kw_norm["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW)
+
+            kw_low = runtime.subprocess_hidden_kwargs(below_normal=True)
+            expected = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+            self.assertEqual(kw_low["creationflags"], expected)
+            self.assertEqual(kw_low["startupinfo"].wShowWindow, subprocess.SW_HIDE)
+
+        with mock.patch.object(runtime.sys, "platform", "linux"):
+            self.assertEqual(runtime.subprocess_hidden_kwargs(below_normal=True), {})
+
+    def test_all_subprocess_calls_in_core_studio_utils_hide_console(self):
+        scan_dirs = (PROJECT_ROOT / "core", PROJECT_ROOT / "studio", PROJECT_ROOT / "utils")
+        violations: list[str] = []
+        for folder in scan_dirs:
+            for py_path in folder.rglob("*.py"):
+                src = py_path.read_text(encoding="utf-8")
+                tree = ast.parse(src, filename=str(py_path))
+                for node in ast.walk(tree):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    func = node.func
+                    if not (
+                        isinstance(func, ast.Attribute)
+                        and isinstance(func.value, ast.Name)
+                        and func.value.id == "subprocess"
+                        and func.attr in ("run", "Popen", "check_output", "check_call", "call")
+                    ):
+                        continue
+                    # Разрешённые способы: **subprocess_hidden_kwargs(...) или creationflags=...
+                    has_hidden_unpack = any(
+                        kw.arg is None and "subprocess_hidden_kwargs" in (ast.unparse(kw.value) or "")
+                        for kw in node.keywords
+                    )
+                    has_creationflags = any(kw.arg == "creationflags" for kw in node.keywords)
+                    # Допускаем pass-through **opts в run_hidden, где subprocess_hidden_kwargs подмешивается строкой выше
+                    has_opts_unpack = py_path.name == "system_check.py" and any(kw.arg is None for kw in node.keywords)
+                    # Для POSIX-ветки xdg-open разрешаем явный вызов вне Windows
+                    line_txt = src.splitlines()[node.lineno - 1]
+                    if "xdg-open" in line_txt:
+                        continue
+                    if not (has_hidden_unpack or has_creationflags or has_opts_unpack):
+                        violations.append(f"{py_path.relative_to(PROJECT_ROOT)}:{node.lineno}: {line_txt.strip()}")
+
+        self.assertEqual(violations, [], f"Найдены вызовы subprocess без скрытия консоли:\n" + "\n".join(violations))
 
 
 if __name__ == "__main__":

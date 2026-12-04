@@ -97,19 +97,26 @@ def cancel_keyboard() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def clip_keyboard(clip_id: str, platforms: set[str]) -> InlineKeyboardMarkup:
+def clip_keyboard(
+    clip_id: str,
+    platforms: set[str],
+    ig_accounts: list[dict] | None = None,
+) -> InlineKeyboardMarkup:
+    """Клавиатура публикации готового клипа строго в Instagram Reels (+ отложка/подпись)."""
     b = InlineKeyboardBuilder()
-    if "instagram" in platforms:
+    rows: list[int] = []
+    if ig_accounts and len(ig_accounts) > 1:
+        for idx, acc in enumerate(ig_accounts[:4]):
+            uname = str(acc.get("username") or acc.get("displayName") or f"IG #{idx + 1}")
+            b.button(text=f"📸 @{uname[:18]}", callback_data=cb(f"puba:{idx}", clip_id))
+        rows.append(min(2, len(ig_accounts[:4])))
+    elif "instagram" in platforms or ig_accounts:
         b.button(text="📸 В Reels", callback_data=cb("pub:ig", clip_id))
-    if "youtube" in platforms:
-        b.button(text="▶️ В Shorts", callback_data=cb("pub:yt", clip_id))
-    if "tiktok" in platforms:
-        b.button(text="🎵 В TikTok", callback_data=cb("pub:tt", clip_id))
-    if len(platforms & {"instagram", "youtube", "tiktok"}) >= 2:
-        b.button(text="🚀 Везде", callback_data=cb("pub:all", clip_id))
+        rows.append(1)
     b.button(text="🕒 Отложка", callback_data=cb("sch", clip_id))
     b.button(text="✏️ Подпись", callback_data=cb("cap", clip_id))
-    b.adjust(2, 1, 2)
+    rows.append(2)
+    b.adjust(*rows)
     return b.as_markup()
 
 

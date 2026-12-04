@@ -19,9 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from core import banner_timing, reframe
+from core import banner_timing, reframe, runtime
 from core.splitter import Segment, format_ts
-from utils.system_check import BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, run_hidden
+from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
 
@@ -331,6 +331,45 @@ def build_audio_filter(measured: dict | None, duration: float) -> str:
     return text + f",afade=t=in:st=0:d=0.03,afade=t=out:st={fade_out:.3f}:d=0.05"
 
 
+def normalize_censor_intervals(
+    intervals: list[tuple[float, float]] | None,
+    duration: float,
+    max_count: int = 25,
+    merge_gap: float = 0.15,
+) -> list[tuple[float, float]]:
+    """Нормализует интервалы запикивания и при >25 интервалах укрупняет близкие."""
+    if not intervals or duration <= 0:
+        return []
+    cleaned: list[list[float]] = []
+    for raw_s, raw_e in intervals:
+        s = max(0.0, float(raw_s))
+        e = min(float(duration), float(raw_e))
+        if e - s >= 0.02:
+            cleaned.append([round(s, 3), round(e, 3)])
+    if not cleaned:
+        return []
+    cleaned.sort(key=lambda x: (x[0], x[1]))
+
+    def _merge_with_gap(items: list[list[float]], gap: float) -> list[list[float]]:
+        out = [items[0][:]]
+        for s, e in items[1:]:
+            if s <= out[-1][1] + gap:
+                out[-1][1] = max(out[-1][1], e)
+            else:
+                out.append([s, e])
+        return out
+
+    merged = _merge_with_gap(cleaned, 0.02)
+    if len(merged) > max_count:
+        merged = _merge_with_gap(merged, merge_gap)
+    while len(merged) > max_count:
+        # Если даже после merge_gap > 25 — сливаем пару с минимальным зазором.
+        best_idx = min(range(len(merged) - 1), key=lambda i: merged[i + 1][0] - merged[i][1])
+        merged[best_idx][1] = max(merged[best_idx][1], merged[best_idx + 1][1])
+        merged.pop(best_idx + 1)
+    return [(round(s, 3), round(e, 3)) for s, e in merged]
+
+
 def build_command(
     ffmpeg: str,
     input_path,
@@ -350,6 +389,7 @@ def build_command(
     banner_audio_volume: float = 1.0,
     ffmpeg_threads: int = 0,
     ffmpeg_preset: str | None = None,
+    censor_intervals: list[tuple[float, float]] | None = None,
 ) -> list[str]:
     args = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats",
@@ -366,14 +406,34 @@ def build_command(
     graph = build_filter_complex(crop_mode, banner, subtitles, fonts_dir,
                                  crop_path, split, timed_plan)
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio
-    if mix_audio:
-        # Основной звук (после loudnorm) приглушается на окне вставки,
-        # озвучка баннера задерживается на старт и мешается без normalize.
+    cens_list = normalize_censor_intervals(censor_intervals, segment.duration)
+    has_censor = bool(cens_list)
+    if has_censor:
         main_af = audio_filter or build_audio_filter(None, segment.duration)
+        mute_chain = ",".join(
+            f"volume=enable='between(t,{s:.3f},{e:.3f})':volume=0" for s, e in cens_list
+        )
+        beep_expr = "+".join(f"between(t,{s:.3f},{e:.3f})" for s, e in cens_list)
+        cens_out = "[a_cens]" if mix_audio else "[a_out]"
+        graph += (
+            f";[0:a]{main_af},{mute_chain}[a_muted]"
+            f";sine=frequency=1000:duration={segment.duration:.3f},"
+            f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume=0.22,volume='if({beep_expr},1,0)':eval=frame[a_beep]"
+            f";[a_muted][a_beep]amix=inputs=2:duration=first:normalize=0{cens_out}"
+        )
+    if mix_audio:
+        # Основной звук (после loudnorm и возможного запикивания) приглушается на окне вставки,
+        # озвучка баннера задерживается на старт и мешается без normalize.
         start_s, end_s = timed_plan
         start_ms = int(round(start_s * 1000))
+        if has_censor:
+            duck_src = f"[a_cens]{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
+        else:
+            main_af = audio_filter or build_audio_filter(None, segment.duration)
+            duck_src = f"[0:a]{main_af},{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
         graph += (
-            f";[0:a]{main_af},{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
+            f";{duck_src}"
             f";[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
             f"volume={banner_audio_volume:.3f},loudnorm=I=-14:TP=-1.5:LRA=11,"
             f"adelay=delays={start_ms}:all=1[a_del]"
@@ -384,7 +444,7 @@ def build_command(
         "-filter_complex", graph,
         "-map", "[vout]",
     ]
-    if mix_audio:
+    if mix_audio or has_censor:
         args += ["-map", "[a_out]"]
     else:
         args += ["-map", "0:a?"]  # звук необязателен (может отсутствовать)
@@ -400,7 +460,7 @@ def build_command(
     if ffmpeg_threads > 0:
         args += ["-threads", str(ffmpeg_threads)]
     args += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
-    if audio_filter and not mix_audio:
+    if audio_filter and not mix_audio and not has_censor:
         args += ["-af", audio_filter]
     args += [
         "-pix_fmt", "yuv420p",
@@ -438,9 +498,6 @@ class Renderer:
         cancel_event=None,
         below_normal: bool = False,
     ) -> None:
-        flags = CREATE_NO_WINDOW
-        if below_normal and sys.platform == "win32":
-            flags |= BELOW_NORMAL_PRIORITY_CLASS
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -448,7 +505,7 @@ class Renderer:
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=flags,
+            **runtime.subprocess_hidden_kwargs(below_normal=below_normal),
         )
         with self._lock:
             self._procs.add(proc)
@@ -527,6 +584,7 @@ def render_clips(
     ffmpeg_threads: int = 0,
     ffmpeg_preset: str | None = None,
     below_normal: bool = False,
+    censor_intervals_list: list[list[tuple[float, float]]] | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -602,6 +660,7 @@ def render_clips(
                 progress(min((done + f) / total, 1.0))
 
         def _attempt_render(enc_name: str, preset_name: str | None) -> None:
+            cens_i = censor_intervals_list[index] if censor_intervals_list else None
             cmd = build_command(
                 ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
                 subtitles=subtitle_paths[index] if subtitle_paths else None,
@@ -609,6 +668,7 @@ def render_clips(
                 split=split, timed_plan=plan_i, banner_has_audio=banner_has_audio,
                 duck_volume=duck_volume, banner_audio_volume=banner_audio_volume,
                 ffmpeg_threads=ffmpeg_threads, ffmpeg_preset=preset_name,
+                censor_intervals=cens_i,
             )
             try:
                 renderer.render_clip(

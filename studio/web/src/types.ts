@@ -55,13 +55,32 @@ export interface ClipWord {
   word: string;
   start: number;
   end: number;
+  hidden?: boolean;
+  censored?: boolean;
+}
+
+export interface ClipEditorData {
+  clip: Clip;
+  start_sec: number;
+  end_sec: number;
+  min_start: number;
+  max_end: number;
+  frag_offset: number;
+  words: ClipWord[];
+  overrides: Partial<StudioConfig>;
+  video_url: string | null;
+  source_video_url: string | null;
 }
 
 export interface PublishRecord {
   platforms: string[];
+  account_id?: string | null;
   scheduled_at: string | null;
   post_id: string;
   title?: string;
+  caption?: string;
+  status?: string;
+  error?: string;
   created_at: string;
 }
 
@@ -70,6 +89,32 @@ export interface ZernioAccount {
   platform: string;
   username: string;
   display_name: string;
+}
+
+export interface SchedulePreviewItem {
+  clip_id: string;
+  scheduled_at: string;
+}
+
+export interface BatchReelsItemStatus {
+  clip_id: string;
+  scheduled_at: string | null;
+  caption: string;
+  status: "pending" | "uploading" | "scheduled" | "done" | "skipped" | "error" | "failed";
+  error?: string | null;
+  post_id?: string | null;
+}
+
+export interface BatchReelsJob {
+  job_id: string;
+  status: "running" | "done" | "cancelled";
+  total: number;
+  done: number;
+  failed: number;
+  skipped: number;
+  current_clip_id: string | null;
+  account_id: string | null;
+  items: BatchReelsItemStatus[];
 }
 
 export interface Clip {
@@ -132,8 +177,29 @@ export interface HardwareInfo {
   plan: HardwarePlan;
 }
 
+export interface StorageDriveInfo {
+  drive: string;
+  suggested_path: string;
+  free_gb: number;
+  total_gb: number;
+  is_system: boolean;
+  recommended: boolean;
+}
+
 export interface HealthInfo {
   ok: boolean;
+  app_version?: string;
+  frozen?: boolean;
+  needs_onboarding?: boolean;
+  youtube_auth_ok?: boolean;
+  youtube_auth?: {
+    youtube_auth_ok: boolean;
+    method: string;
+    browser: string;
+    cookies_file: string;
+    cookies_count: number;
+    installed_browsers: string[];
+  };
   ffmpeg_ok: boolean;
   ffmpeg_path: string;
   ffmpeg_error: string;
@@ -144,6 +210,7 @@ export interface HealthInfo {
   js_runtime: string | null;
   ytdlp_version: string;
   zernio_ok: boolean;
+  zernio_key_set?: boolean;
   ai_ready: boolean;
   bot_running: boolean;
   storage_root: string;
@@ -175,6 +242,8 @@ export interface StudioSettings {
   TG_BOT_TOKEN_SET: boolean;
   TG_ALLOWED_USER_IDS: string;
   TG_BANNERS_DIR: string;
+  ZERNIO_API_KEY: string;
+  ZERNIO_API_KEY_SET: boolean;
   STORAGE_ROOT: string;
   OUTPUT_DIR: string;
   YTDLP_COOKIES_BROWSER: string;

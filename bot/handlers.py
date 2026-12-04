@@ -29,11 +29,11 @@ router = Router()
 URL_RE = re.compile(r"https?://\S+")
 # user_id -> clip_id: ждём следующим сообщением свой текст подписи
 CAPTION_EDIT: dict[int, str] = {}
-PLATFORM_NAMES = {
-    "instagram": "Instagram Reels",
-    "youtube": "YouTube Shorts",
-    "tiktok": "TikTok",
-}
+PLATFORM_NAMES = {"instagram": "Instagram Reels"}
+REELS_ONLY_NOTE = (
+    "ℹ️ Автопостинг работает только для Instagram Reels. "
+    "В YouTube Shorts и TikTok загружайте готовые файлы вручную для максимальных охватов."
+)
 
 
 @dataclass
@@ -298,15 +298,14 @@ async def on_url(message: Message, worker: Worker, bot_cfg: BotConfig, sysinfo) 
 # ------------------------------------------------------------------ автопостинг
 async def _platforms_available() -> set[str]:
     try:
-        ids_map = await asyncio.to_thread(
-            publisher.account_ids_for, ["instagram", "youtube", "tiktok"])
-        return {p for p, ids in ids_map.items() if ids}
+        ig = await asyncio.to_thread(publisher.instagram_accounts)
+        return {"instagram"} if ig else set()
     except Exception:
         return set()
 
 
 async def _do_publish(callback: CallbackQuery, clip_id: str, platforms: list[str],
-                      schedule_at, force: bool) -> None:
+                      schedule_at, force: bool, account_id: str | None = None) -> None:
     entry = clips_store.get_clip(clip_id)
     if entry is None:
         await callback.answer("Клип не найден в реестре (запись старше 7 дней?).",
@@ -318,22 +317,19 @@ async def _do_publish(callback: CallbackQuery, clip_id: str, platforms: list[str
         return
     already = [p for p in platforms if clips_store.is_published(clip_id, p)]
     if already and not force:
-        names = ", ".join(PLATFORM_NAMES.get(p, p) for p in already)
-        suffix = (
-            "all"
-            if len(platforms) > 1
-            else ("ig" if platforms[0] == "instagram" else ("yt" if platforms[0] == "youtube" else "tt"))
-        )
         await callback.message.answer(
-            f"Уже публиковалось: {names}. Повторить?",
-            reply_markup=kb.yes_no_keyboard(f"pubf:{suffix}:{clip_id}", f"back:{clip_id}"))
+            "Уже публиковалось в Instagram Reels. Повторить?",
+            reply_markup=kb.yes_no_keyboard(f"pubf:ig:{clip_id}", f"back:{clip_id}"))
         return
-    ids_map = await asyncio.to_thread(publisher.account_ids_for, platforms)
-    ids = [i for p in platforms for i in ids_map.get(p, [])]
+    if account_id:
+        ids = [account_id]
+    else:
+        ids_map = await asyncio.to_thread(publisher.account_ids_for, ["instagram"])
+        ids = ids_map.get("instagram", [])[:1]
     if not ids:
-        await callback.message.answer("❌ Нет подключённых аккаунтов нужных платформ.")
+        await callback.message.answer("❌ Нет подключённого Instagram-аккаунта в Zernio.")
         return
-    status = await callback.message.answer("⏳ Загружаю оригинал в Zernio...")
+    status = await callback.message.answer("⏳ Загружаю оригинал в Zernio (Reels)...")
     try:
         result = await asyncio.to_thread(
             publisher.publish_clip,
@@ -341,7 +337,6 @@ async def _do_publish(callback: CallbackQuery, clip_id: str, platforms: list[str
             ids,
             entry["caption"],
             schedule_at,
-            title=entry.get("title") or "",
         )
     except publisher.SessionExpiredError as exc:
         await status.edit_text(f"🔑 {exc}")
@@ -350,31 +345,31 @@ async def _do_publish(callback: CallbackQuery, clip_id: str, platforms: list[str
         await status.edit_text(f"❌ Публикация не удалась: {exc}")
         return
     post_id = str(result.get("_id") or result.get("id") or "")
-    for p in platforms:
-        clips_store.mark_published(clip_id, p, post_id)
-    names = ", ".join(PLATFORM_NAMES.get(p, p) for p in platforms)
+    clips_store.mark_published(clip_id, "instagram", post_id)
     if schedule_at is not None:
         when = schedule_at.astimezone().strftime("%d.%m %H:%M")
-        await status.edit_text(f"🗓 Запланировано на {when} ({names})")
+        await status.edit_text(f"🗓 Запланировано в Instagram Reels на {when}\n\n{REELS_ONLY_NOTE}")
     else:
-        await status.edit_text(f"✅ Опубликовано в {names}")
+        await status.edit_text(f"✅ Опубликовано в Instagram Reels\n\n{REELS_ONLY_NOTE}")
 
 
 async def _clip_callback(callback: CallbackQuery, parts: list[str]) -> bool:
     key = parts[0]
     if key == "accrefresh":
         try:
-            accounts = await asyncio.to_thread(publisher.list_accounts, True)
-            lines = ["📡 Аккаунты Zernio (обновлено):"]
+            accounts = await asyncio.to_thread(publisher.instagram_accounts, True)
+            lines = ["📡 Instagram Reels аккаунты Zernio (обновлено):"]
             for acc in accounts:
-                lines.append(f"{acc.get('platform')}: @{acc.get('username')}")
+                lines.append(f"instagram: @{acc.get('username')}")
+            if not accounts:
+                lines.append("Нет активных Instagram-аккаунтов.")
             await callback.message.edit_text("\n".join(lines),
                                              reply_markup=kb.accounts_keyboard())
         except Exception as exc:
             await callback.message.answer(f"❌ Zernio недоступен: {exc}")
         await callback.answer()
         return True
-    if key not in ("pub", "pubf", "sch", "sch1", "sch3", "sch6", "sch12",
+    if key not in ("pub", "pubf", "puba", "sch", "sch1", "sch3", "sch6", "sch12",
                  "cap", "regen", "own", "back"):
         return False
     clip_id = parts[-1]
@@ -383,22 +378,19 @@ async def _clip_callback(callback: CallbackQuery, parts: list[str]) -> bool:
         await callback.answer("Клип не найден в реестре.", show_alert=True)
         return True
     if key in ("pub", "pubf"):
-        suffix = parts[1]
-        if suffix == "all":
-            avail = await _platforms_available()
-            platforms = [p for p in ("instagram", "youtube", "tiktok") if p in avail] or ["instagram", "youtube"]
-        elif suffix == "ig":
-            platforms = ["instagram"]
-        elif suffix == "yt":
-            platforms = ["youtube"]
-        else:
-            platforms = ["tiktok"]
         await callback.answer()
-        await _do_publish(callback, clip_id, platforms, None, force=key == "pubf")
+        await _do_publish(callback, clip_id, ["instagram"], None, force=key == "pubf")
+        return True
+    if key == "puba":
+        ig_accs = await asyncio.to_thread(publisher.instagram_accounts)
+        acc_idx = int(parts[1]) if len(parts) > 2 and parts[1].isdigit() else 0
+        acc_id = str(ig_accs[acc_idx]["_id"]) if acc_idx < len(ig_accs) else None
+        await callback.answer()
+        await _do_publish(callback, clip_id, ["instagram"], None, force=False, account_id=acc_id)
         return True
     if key == "sch":
         await callback.answer()
-        await callback.message.answer("🕒 Когда опубликовать?",
+        await callback.message.answer("🕒 Когда опубликовать в Instagram Reels?",
                                       reply_markup=kb.schedule_keyboard(clip_id))
         return True
     if key in ("sch1", "sch3", "sch6", "sch12"):
@@ -409,12 +401,11 @@ async def _clip_callback(callback: CallbackQuery, parts: list[str]) -> bool:
                                                      microsecond=0)
         else:
             when = now + timedelta(hours=int(key[3:]))
-        platforms = sorted(await _platforms_available())
-        if not platforms:
-            await callback.message.answer("❌ Нет подключённых аккаунтов Zernio.")
+        if not await _platforms_available():
+            await callback.message.answer("❌ Нет подключённых Instagram-аккаунтов Zernio.")
             return True
         await callback.answer()
-        await _do_publish(callback, clip_id, platforms, when, force=False)
+        await _do_publish(callback, clip_id, ["instagram"], when, force=False)
         return True
     if key == "cap":
         await callback.answer()
@@ -437,11 +428,12 @@ async def _clip_callback(callback: CallbackQuery, parts: list[str]) -> bool:
         return True
     if key == "back":
         platforms = await _platforms_available()
+        ig_accs = await asyncio.to_thread(publisher.instagram_accounts) if platforms else []
         await callback.answer()
         if entry is not None:
             await callback.message.answer(
-                f"🎬 {entry.get('title') or clip_id}",
-                reply_markup=kb.clip_keyboard(clip_id, platforms))
+                f"🎬 {entry.get('title') or clip_id}\n\n{REELS_ONLY_NOTE}",
+                reply_markup=kb.clip_keyboard(clip_id, platforms, ig_accounts=ig_accs))
         return True
     return False
 
@@ -457,8 +449,9 @@ async def on_plain_text(message: Message, worker: Worker) -> None:
         await message.answer("Клип не найден в реестре.")
         return
     platforms = await _platforms_available()
+    ig_accs = await asyncio.to_thread(publisher.instagram_accounts) if platforms else []
     await message.answer("✏️ Подпись обновлена.",
-                         reply_markup=kb.clip_keyboard(clip_id, platforms))
+                         reply_markup=kb.clip_keyboard(clip_id, platforms, ig_accounts=ig_accs))
 
 
 # ------------------------------------------------------------------ карточка

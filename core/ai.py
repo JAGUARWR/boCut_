@@ -18,11 +18,11 @@ import os
 from pathlib import Path
 from typing import Callable
 
+from core import runtime
 from core.processor import CancelledError
 from core.splitter import Segment, format_ts
-from utils.system_check import PROJECT_ROOT
 
-CONFIG_PATH = PROJECT_ROOT / "config.local.json"
+CONFIG_PATH = runtime.config_local_path()
 DEFAULT_BASE_URL = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
 DEFAULT_DASHSCOPE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "qwen3.8-flash"
@@ -558,19 +558,19 @@ def generate_social_caption(
     cfg: dict | None = None,
     log: Callable[[str], None] | None = None,
 ) -> str:
-    """Подпись для YouTube Shorts и Instagram Reels: 1-2 цепляющих предложения + 5-7 хештегов.
+    """Подпись для Instagram Reels: 1-2 цепляющих предложения + 5-7 хештегов.
 
     Язык подписи - язык видео (модель определяет по расшифровке).
     При ошибке API - fallback: заголовок + базовые хештеги.
     """
     log = log or (lambda _msg: None)
     cfg = cfg if cfg is not None else load_config()
-    fallback = f"{title}\n#shorts #reels #youtube #видео #рекомендации"
+    fallback = f"{title}\n#reels #тренды #видео #рекомендации"
     if not has_key(cfg):
         return fallback
     system = (
         "Ты SMM-копирайтер вертикальных видео. Пиши цепляющие подписи для "
-        "YouTube Shorts и Instagram Reels на языке видео (добавляй #shorts и #reels)."
+        "Instagram Reels на языке видео (добавляй релевантные #reels хештеги)."
     )
     user = (
         f"Заголовок клипа: {title}\nРасшифровка (фрагмент): {transcript[:1500]}\n"

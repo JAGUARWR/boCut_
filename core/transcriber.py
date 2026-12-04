@@ -21,6 +21,62 @@ class Word:
     start: float
     end: float
     text: str
+    hidden: bool = False
+    censored: bool = False
+
+
+# Встроенный словарь русских матерных корней без ложных срабатываний на «оскорблять»,
+# «ребёнок», «хлеб», «команда», «художник», «подстрахуй», «рубля» и т.п.
+_RU_MAT_PATTERNS = (
+    re.compile(
+        r"^(?:по|на|за|о|об|от|до|вы|при|раз|рас|пере|в|у|с|ни)?ху"
+        r"(?:й[а-яё]*|я[а-яё]*|ю[а-яё]*|ё[а-яё]*|е(?:в|ё|и|й|л|м|н|р|с|т|ш)[а-яё]*"
+        r"|и(?:л|м|т|ш|щ)[а-яё]*|ли[а-яё]{0,2}|ня[а-яё]*)$"
+    ),
+    re.compile(r"^[а-яё]*пизд[аеёиоуыюя][а-яё]*$"),
+    re.compile(
+        r"^(?:вы|в|до|за|из|ис|на|недо|о|об|от|пере|по|под|при|про|раз|рас|с|съ|у|"
+        r"долбо|мозго|козло|мудо)?"
+        r"(?:еб(?:а[лнст][а-яё]*|ё[бмнш][а-яё]*|у[йчт][а-яё]*|и[сщт][а-яё]*|"
+        r"ут[а-яё]*|ну[а-яё]*|он[а-яё]*|л(?:а[нв][а-яё]*|о|и)|к[аиу])|"
+        r"ёб(?:а[а-яё]*|н[а-яё]*|т[а-яё]*|у[а-яё]*|ы[а-яё]*|$)|"
+        r"(?:у|за|съ|въ|объ|разъ|подъ|вые|до|на|по|про)ёб[а-яё]*)$"
+    ),
+    re.compile(r"^(?:вы|от)?бля(?:$|ть$|д[а-яё]*|ц[а-яё]*|х[а-яё]*)$"),
+    re.compile(r"^(?:сук[аиу]|суч(?:к[аиу]|ар[аы]))$"),
+    re.compile(
+        r"^(?:пид[оа]?р[а-яё]*|пидр[а-яё]*|педик[а-яё]*|гондон[а-яё]*|"
+        r"гандон[а-яё]*|шлюх[аеиуо][а-яё]*|муд(?:ак[а-яё]*|ил[аоы][а-яё]*|озвон[а-яё]*))$"
+    ),
+)
+
+
+def is_profane_ru(text: str) -> bool:
+    """Проверяет отдельное слово на русский мат (без ложных срабатываний на обычные корни)."""
+    clean = re.sub(r"^[^a-zA-Zа-яА-ЯёЁ0-9]+|[^a-zA-Zа-яА-ЯёЁ0-9]+$", "", (text or "").lower())
+    if not clean:
+        return False
+    # Токены с дефисом проверяем по частям («блять-то», «по-ебаному»).
+    for part in clean.split("-"):
+        if not part:
+            continue
+        # Исключаем редкое слово «хулиган» (ловит шаблон хули*).
+        if part.startswith("хулиган"):
+            continue
+        if any(rx.match(part) for rx in _RU_MAT_PATTERNS):
+            return True
+    return False
+
+
+def auto_censor_words(words: list[dict]) -> list[dict]:
+    """Помечает слова с матерными корнями флагом censored=True."""
+    out: list[dict] = []
+    for w in words:
+        item = dict(w)
+        if is_profane_ru(str(item.get("word") or "")):
+            item["censored"] = True
+        out.append(item)
+    return out
 
 
 _MODELS: dict = {}
@@ -233,9 +289,15 @@ def merge_broken_tokens(words: list[Word]) -> list[Word]:
             continue
         if out and (text[0] in "-." or (out[-1].text[-1] in "-." and text[0].isdigit())):
             prev = out[-1]
-            out[-1] = Word(prev.start, w.end, prev.text + text)
+            out[-1] = Word(
+                prev.start,
+                w.end,
+                prev.text + text,
+                hidden=prev.hidden and w.hidden,
+                censored=prev.censored or w.censored,
+            )
         else:
-            out.append(Word(w.start, w.end, text))
+            out.append(Word(w.start, w.end, text, hidden=w.hidden, censored=w.censored))
     return out
 
 
@@ -254,7 +316,7 @@ def group_words(
     max_gap: float = 0.6,
 ) -> list[list[Word]]:
     """Короткие фразы для чтения на телефоне: до 4 слов, до ~3 сек, разрыв по паузе."""
-    words = merge_broken_tokens(words)
+    words = [w for w in merge_broken_tokens(words) if not w.hidden]
     phrases: list[list[Word]] = []
     current: list[Word] = []
     for word in words:
@@ -273,14 +335,18 @@ def group_words(
 
 def phrases_to_events(phrases: list[list[Word]]) -> list[tuple[float, float, str]]:
     """Фразы в события (начало, конец, текст) для ASS и ИИ-обработки."""
-    return [
-        (phrase[0].start, phrase[-1].end, " ".join(w.text for w in phrase))
-        for phrase in phrases
-    ]
+    events: list[tuple[float, float, str]] = []
+    for phrase in phrases:
+        visible = [w for w in phrase if not w.hidden]
+        if not visible:
+            continue
+        joined = " ".join("***" if w.censored else w.text for w in visible)
+        events.append((visible[0].start, visible[-1].end, joined))
+    return events
 
 
 def write_ass_events(
-    events: list[tuple[float, float, str]],
+    events: list,
     clip_start: float,
     clip_end: float,
     out_path,
@@ -301,7 +367,23 @@ def write_ass_events(
     lines = [_ASS_HEADER.format(margin_v=margin_v, font=font, size=size, extra_styles=extra_styles)]
     if hook_event:
         lines.append(hook_event)
-    for start, end, text in events:
+    for ev in events:
+        if isinstance(ev, dict):
+            if ev.get("hidden"):
+                continue
+            start = float(ev["start"])
+            end = float(ev["end"])
+            if "words" in ev and isinstance(ev["words"], list):
+                vis = [w for w in ev["words"] if not w.get("hidden")]
+                if not vis:
+                    continue
+                text = " ".join("***" if w.get("censored") else str(w.get("word") or w.get("text") or "") for w in vis)
+            else:
+                text = "***" if ev.get("censored") else str(ev.get("text") or ev.get("word") or "")
+        else:
+            start, end, text = ev[0], ev[1], str(ev[2])
+        if not text.strip():
+            continue
         if end > clip_start and start < clip_end:
             shifted_start = max(start, clip_start) - clip_start
             shifted_end = min(end, clip_end) - clip_start
@@ -385,16 +467,21 @@ def build_karaoke_cues(
     Реплика висит ещё 0.6 с после речи (минимум 1.8 с) и не дольше следующей.
     Тайминги слов сдвинуты относительно начала клипа.
     """
-    words = merge_broken_tokens(words)
+    words = [w for w in merge_broken_tokens(words) if not w.hidden]
     local = []
     for w in words:
         if w.end <= clip_start or w.start >= clip_end:
             continue
         s = max(0.0, w.start - clip_start)
         e = max(min(w.end, clip_end) - clip_start, s + 0.05)
-        token = w.text.strip()
+        token = "***" if w.censored else w.text.strip()
         if token:
-            local.append({"word": token, "start": s, "end": e})
+            local.append({
+                "word": token,
+                "start": s,
+                "end": e,
+                "censored": bool(w.censored),
+            })
     local.sort(key=lambda x: x["start"])
 
     cues: list[list[dict]] = []
@@ -457,11 +544,17 @@ def write_ass_karaoke(
     if hook_event:
         lines.append(hook_event)
     for cue in cues:
-        tokens = [(w["word"].upper() if uppercase else w["word"])
-                  .replace("{", "(").replace("}", ")") for w in cue["words"]]
+        visible_words = [w for w in cue.get("words", []) if not w.get("hidden")]
+        if not visible_words:
+            continue
+        tokens = [
+            ("***" if w.get("censored") else (w["word"].upper() if uppercase else w["word"]))
+            .replace("{", "(").replace("}", ")")
+            for w in visible_words
+        ]
         karaoke: list[int] = []
-        for wi, w in enumerate(cue["words"]):
-            nxt = cue["words"][wi + 1]["start"] if wi + 1 < len(cue["words"]) else cue["end"]
+        for wi, w in enumerate(visible_words):
+            nxt = visible_words[wi + 1]["start"] if wi + 1 < len(visible_words) else cue["end"]
             karaoke.append(max(0, round(min(nxt, cue["end"]) * 100) - round(w["start"] * 100)))
         groups = [list(range(len(tokens)))]
         total = sum(len(t) + 1 for t in tokens) - 1

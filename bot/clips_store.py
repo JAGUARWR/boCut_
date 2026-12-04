@@ -11,9 +11,9 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from utils.system_check import PROJECT_ROOT
+from core import runtime
 
-REGISTRY_PATH = PROJECT_ROOT / "data" / "clips_registry.json"
+REGISTRY_PATH = runtime.clips_registry_path()
 MAX_AGE_DAYS = 7
 _LOCK = threading.Lock()
 

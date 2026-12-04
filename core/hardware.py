@@ -11,8 +11,8 @@ import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from core import paths
-from utils.system_check import CREATE_NO_WINDOW, _find_binary
+from core import paths, runtime
+from utils.system_check import _find_binary
 
 try:
     import psutil  # type: ignore
@@ -97,8 +97,8 @@ def _run_quiet(args: list[str], timeout: float = 10.0) -> subprocess.CompletedPr
         text=True,
         encoding="utf-8",
         errors="replace",
-        creationflags=CREATE_NO_WINDOW,
         timeout=timeout,
+        **runtime.subprocess_hidden_kwargs(),
     )
 
 

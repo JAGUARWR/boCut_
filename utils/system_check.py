@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from core import runtime
+
+PROJECT_ROOT = runtime.app_dir()
 
 # Чтобы консольное окно ffmpeg не мигало на Windows при запуске из GUI.
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -43,22 +45,12 @@ class SystemInfo:
 
 
 def _find_binary(name: str) -> str | None:
-    found = shutil.which(name)
-    if found:
-        return found
-    for rel in (
-        Path("tools") / f"{name}.exe",
-        Path("tools/bin") / f"{name}.exe",
-        Path("tools/ffmpeg/bin") / f"{name}.exe",
-    ):
-        candidate = PROJECT_ROOT / rel
-        if candidate.exists():
-            return str(candidate)
-    return None
+    return runtime.find_binary(name)
 
 
 def run_hidden(args: list[str], **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(args, creationflags=CREATE_NO_WINDOW, **kwargs)
+    opts = {**runtime.subprocess_hidden_kwargs(), **kwargs}
+    return subprocess.run(args, **opts)
 
 
 def detect_nvenc(ffmpeg: str) -> bool:

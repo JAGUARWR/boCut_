@@ -74,6 +74,7 @@ class StudioDB:
                     stage TEXT NOT NULL DEFAULT '',
                     progress REAL NOT NULL DEFAULT 0.0,
                     config_json TEXT NOT NULL DEFAULT '{}',
+                    transcript_json TEXT NOT NULL DEFAULT '[]',
                     error_text TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
@@ -114,6 +115,9 @@ class StudioDB:
                 );
                 """
             )
+            p_cols = {r["name"] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
+            if "transcript_json" not in p_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN transcript_json TEXT NOT NULL DEFAULT '[]'")
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(clips)").fetchall()}
             if "published_json" not in cols:
                 conn.execute("ALTER TABLE clips ADD COLUMN published_json TEXT NOT NULL DEFAULT '[]'")
@@ -228,6 +232,9 @@ class StudioDB:
             if k == "config":
                 sets.append("config_json = ?")
                 vals.append(_dumps(v))
+            elif k == "transcript":
+                sets.append("transcript_json = ?")
+                vals.append(_dumps(v))
             elif k in allowed:
                 sets.append(f"{k} = ?")
                 vals.append(v)
@@ -310,8 +317,19 @@ class StudioDB:
             ).fetchone()
         return self._row_to_clip(row) if row else None
 
+    def get_project_transcript(self, project_id: str) -> list[dict]:
+        with self._tx() as conn:
+            row = conn.execute("SELECT transcript_json FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not row:
+            return []
+        return _loads(row["transcript_json"], [])
+
     def update_clip(self, clip_id: str, **fields) -> dict | None:
-        allowed = {"title", "status", "mp4_path", "thumb_path", "error_text", "source_media_path"}
+        allowed = {
+            "title", "start_sec", "end_sec", "duration_sec",
+            "rel_start_sec", "rel_end_sec",
+            "status", "mp4_path", "thumb_path", "error_text", "source_media_path",
+        }
         json_map = {
             "tags": "tags_json",
             "words": "words_json",

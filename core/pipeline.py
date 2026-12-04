@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from core import ai, local_analyze, paths, splitter
+from core import ai, local_analyze, paths, runtime, splitter
 from core.downloader import download_audio, download_sections, download_video
 from core.processor import (BannerSettings, Renderer, SplitSettings, render_clips,
                              split_heights)
@@ -283,7 +283,7 @@ def run_job(
         if config.sub_style == "Караоке":
             karaoke_font = config.sub_font or "Montserrat ExtraBold"
             if karaoke_font == "Montserrat ExtraBold":
-                fonts_dir = PROJECT_ROOT / "assets" / "fonts"
+                fonts_dir = runtime.fonts_dir()
             subtitle_paths = []
             for i, s in enumerate(segments):
                 cues = build_karaoke_cues(words, s.start, s.end)
@@ -303,7 +303,7 @@ def run_job(
         else:
             phrases_font = config.sub_font or "Arial"
             if phrases_font == "Montserrat ExtraBold":
-                fonts_dir = PROJECT_ROOT / "assets" / "fonts"
+                fonts_dir = runtime.fonts_dir()
             if config.ai_subs_mode != "Выкл" and events:
                 texts = fix_texts([t for _, _, t in events])
                 events = [(s, e, t) for (s, e, _), t in zip(events, texts)]
@@ -319,7 +319,7 @@ def run_job(
         subs_dir = paths.TEMP_DIR / "subs"
         hook_font = config.sub_font or "Montserrat ExtraBold"
         if hook_font == "Montserrat ExtraBold":
-            fonts_dir = PROJECT_ROOT / "assets" / "fonts"
+            fonts_dir = runtime.fonts_dir()
         subtitle_paths = [
             write_ass_hook(s.duration, subs_dir / f"sub_{i + 1:03d}.ass",
                            hook=hook_cfg, font_name=hook_font)

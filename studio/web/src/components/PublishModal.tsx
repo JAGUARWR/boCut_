@@ -7,6 +7,7 @@ interface Props {
   clip: Clip | null;
   onClose: () => void;
   onPublished: (updatedClip: Clip | null, summary: string) => void;
+  onOpenSettings?: () => void;
 }
 
 function toLocalInputValue(d: Date): string {
@@ -27,18 +28,12 @@ function presetTomorrowHour(hour: number): string {
   return toLocalInputValue(d);
 }
 
-const PLATFORM_META: Array<{ id: string; label: string; badge: string }> = [
-  { id: "youtube", label: "YouTube Shorts", badge: "▶️" },
-  { id: "instagram", label: "Instagram Reels", badge: "📸" },
-];
-
-export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) => {
+export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOpenSettings }) => {
   const [accounts, setAccounts] = useState<ZernioAccount[]>([]);
   const [accountsErr, setAccountsErr] = useState("");
   const [loadingAccs, setLoadingAccs] = useState(false);
 
-  const [selected, setSelected] = useState<string[]>(["youtube", "instagram"]);
-  const [title, setTitle] = useState("");
+  const [accountId, setAccountId] = useState<string>("");
   const [caption, setCaption] = useState("");
   const [mode, setMode] = useState<"now" | "schedule">("now");
   const [scheduleInput, setScheduleInput] = useState(() => presetOffsetHours(3));
@@ -52,16 +47,14 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
     setAccountsErr("");
     try {
       const res = await api.getPublishAccounts(refresh);
-      setAccounts(res.accounts || []);
+      const igList = (res.accounts || []).filter((a) => a.platform === "instagram");
+      setAccounts(igList);
       if (!res.ok && res.error) {
         setAccountsErr(res.error);
-      } else if (res.platforms?.length) {
-        const available = PLATFORM_META.map((p) => p.id).filter((id) =>
-          res.platforms.includes(id)
+      } else if (igList.length > 0) {
+        setAccountId((prev) =>
+          prev && igList.some((a) => a.id === prev) ? prev : igList[0].id
         );
-        if (available.length > 0) {
-          setSelected(available);
-        }
       }
     } catch (e) {
       setAccountsErr((e as Error).message);
@@ -72,9 +65,8 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
 
   useEffect(() => {
     if (!clip) return;
-    const baseTitle = (clip.title || `Клип #${clip.index_num + 1}`).slice(0, 100);
-    setTitle(baseTitle);
-    setCaption(`${baseTitle}\n#shorts #reels`);
+    const baseTitle = (clip.title || `Клип #${clip.index_num + 1}`).slice(0, 120);
+    setCaption(`${baseTitle}\n#reels #тренды`);
     setMode("now");
     setScheduleInput(presetOffsetHours(3));
     setError("");
@@ -82,12 +74,6 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
   }, [clip]);
 
   if (!clip) return null;
-
-  const togglePlatform = (id: string) => {
-    setSelected((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  };
 
   const handleGenerateCaption = async () => {
     setGenLoading(true);
@@ -103,8 +89,8 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
   };
 
   const handleSubmit = async () => {
-    if (selected.length === 0) {
-      setError("Выберите хотя бы одну платформу (YouTube Shorts или Instagram Reels).");
+    if (accounts.length === 0) {
+      setError("Instagram-аккаунт не подключён в Zernio.");
       return;
     }
     let scheduleIso: string | null = null;
@@ -128,19 +114,19 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
     setSubmitting(true);
     setError("");
     try {
+      const selectedAcc = accounts.find((a) => a.id === accountId) || accounts[0];
       const res = await api.publishClip(clip.id, {
-        platforms: selected,
-        title: title.trim(),
+        platforms: ["instagram"],
+        account_id: selectedAcc?.id || null,
+        title: (clip.title || `Клип #${clip.index_num + 1}`).slice(0, 100),
         caption: caption.trim(),
         schedule_at: scheduleIso,
       });
-      const names = selected
-        .map((id) => PLATFORM_META.find((p) => p.id === id)?.label || id)
-        .join(", ");
+      const accTag = selectedAcc ? ` (@${selectedAcc.username || selectedAcc.display_name})` : "";
       const msg =
         mode === "schedule" && res.scheduled_at
-          ? `🗓 Запланировано на ${new Date(res.scheduled_at).toLocaleString()} (${names})`
-          : `✅ Опубликовано в ${names}`;
+          ? `🗓 Reels запланирован на ${new Date(res.scheduled_at).toLocaleString()}${accTag}`
+          : `✅ Опубликовано в Instagram Reels${accTag}`;
       onPublished(res.clip || null, msg);
     } catch (e) {
       setError((e as Error).message);
@@ -148,9 +134,6 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
       setSubmitting(false);
     }
   };
-
-  const accFor = (platform: string) =>
-    accounts.filter((a) => a.platform === platform);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -160,7 +143,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
           <div className="flex items-center gap-2">
             <Send className="w-4 h-4 text-emerald-400" />
             <span className="text-sm font-semibold text-white">
-              Публикация клипа #{clip.index_num + 1}
+              Публикация клипа #{clip.index_num + 1} в Instagram Reels
             </span>
           </div>
           <button
@@ -173,11 +156,11 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
         </div>
 
         <div className="p-4 space-y-3.5 max-h-[75vh] overflow-y-auto">
-          {/* Platforms */}
+          {/* Instagram Account */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="text-xs font-medium text-slate-300">
-                Платформы Zernio
+                📸 Instagram Reels (Zernio)
               </label>
               <button
                 type="button"
@@ -190,65 +173,59 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {PLATFORM_META.map((p) => {
-                const list = accFor(p.id);
-                const active = selected.includes(p.id);
-                const connected = list.length > 0;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => togglePlatform(p.id)}
-                    className={`p-2.5 rounded-xl border text-left transition ${
-                      active
-                        ? "bg-emerald-500/15 border-emerald-500/60 text-white"
-                        : "bg-[#0D0F14] border-[#232838] text-slate-400 hover:text-slate-200"
-                    }`}
+            {accounts.length > 0 ? (
+              <div className="space-y-1.5">
+                {accounts.length === 1 ? (
+                  <div className="p-2.5 rounded-xl border bg-emerald-500/15 border-emerald-500/50 text-white flex items-center justify-between text-xs">
+                    <span className="font-semibold">
+                      📸 @{accounts[0].username || accounts[0].display_name}
+                    </span>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  </div>
+                ) : (
+                  <select
+                    value={accountId}
+                    onChange={(e) => setAccountId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#0D0F14] border border-[#232838] focus:border-emerald-500 text-xs text-slate-100 outline-none"
                   >
-                    <div className="flex items-center justify-between text-xs font-semibold">
-                      <span>
-                        {p.badge} {p.label}
-                      </span>
-                      {active && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
-                    </div>
-                    <div className="text-[11px] mt-0.5 truncate text-slate-400">
-                      {connected
-                        ? list.map((a) => `@${a.username || a.display_name}`).join(", ")
-                        : "Не подключён в Zernio"}
-                    </div>
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        @{a.username || a.display_name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl border border-amber-500/35 bg-amber-950/20 text-xs text-amber-200 flex items-center justify-between gap-2">
+                <span>
+                  {accountsErr || "Instagram-аккаунт не подключён в Zernio. Добавьте ZERNIO_API_KEY в Настройках."}
+                </span>
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSettings();
+                    }}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-[11px] font-medium text-amber-100 transition"
+                  >
+                    Настройки Zernio
                   </button>
-                );
-              })}
-            </div>
-            {accountsErr && (
-              <p className="text-[11px] text-amber-400">{accountsErr}</p>
+                )}
+              </div>
             )}
-          </div>
 
-          {/* YouTube Shorts Title */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-xs">
-              <label className="font-medium text-slate-300">
-                Заголовок (для YouTube Shorts)
-              </label>
-              <span className="text-[11px] text-slate-500">{title.length}/100</span>
-            </div>
-            <input
-              type="text"
-              maxLength={100}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Цепляющий заголовок Shorts"
-              className="w-full px-3 py-2 rounded-xl bg-[#0D0F14] border border-[#232838] focus:border-violet-500 text-xs text-slate-100 outline-none"
-            />
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              💡 YouTube Shorts и TikTok лучше загружать вручную (напрямую через приложение/студию) — так алгоритмы дают максимальные просмотры.
+            </p>
           </div>
 
           {/* Caption */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
               <label className="text-xs font-medium text-slate-300">
-                Описание и хэштеги
+                Описание и хэштеги Reels
               </label>
               <button
                 type="button"
@@ -268,7 +245,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished }) =>
               rows={3}
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
-              placeholder="Текст подписи и #shorts #reels"
+              placeholder="Текст подписи и #reels #тренды"
               className="w-full px-3 py-2 rounded-xl bg-[#0D0F14] border border-[#232838] focus:border-violet-500 text-xs text-slate-100 outline-none resize-none"
             />
           </div>
