@@ -373,6 +373,20 @@ class JobManager:
         for key, pset in self._active_procs.items():
             if key[0] == project_id:
                 procs.extend(pset)
+        if str(project_id).startswith("rr:"):
+            real_pid = str(project_id).removeprefix("rr:")
+            bev = self._batch_rerender_cancels.get(real_pid)
+            if bev is not None:
+                evs.append(bev)
+            brend = self._batch_rerender_renderers.get(real_pid)
+            if brend is not None:
+                renderers.append(brend)
+        elif str(project_id).startswith("sr:"):
+            real_cid = str(project_id).removeprefix("sr:")
+            pair = self._single_rerender_targets.get(real_cid)
+            if pair is not None:
+                evs.append(pair[0])
+                renderers.append(pair[1])
         return evs, renderers, procs
 
     def _allocate_queued_item_locked(
@@ -417,7 +431,10 @@ class JobManager:
         evs: list[threading.Event] = []
         renderers: list[Renderer] = []
         procs: list[Any] = []
+        was_idle = False
+        tok = 0
         with self._cond:
+            was_idle = self._active_project_id is None and len(self._pending_queue) == 0
             active_key = self._active_token
             if active_key and active_key[0] == project_id:
                 active_ev = self._cancel_events.get(active_key)
@@ -436,6 +453,7 @@ class JobManager:
             )
             if existing_idx is not None:
                 item = self._pending_queue[existing_idx]
+                tok = item[1]
                 ev = self._cancel_events.get(item)
                 if ev is None or not ev.is_set():
                     if front and existing_idx != 0:
@@ -444,12 +462,27 @@ class JobManager:
                     snapshot = self._pending_ids_locked()
                     self._cond.notify_all()
                 else:
-                    _, snapshot = self._allocate_queued_item_locked(project_id, front=front)
+                    tok, snapshot = self._allocate_queued_item_locked(project_id, front=front)
             else:
-                _, snapshot = self._allocate_queued_item_locked(project_id, front=front)
+                tok, snapshot = self._allocate_queued_item_locked(project_id, front=front)
+            log.info(
+                "[queue] enqueue project_id=%s front=%s was_idle=%s active=%s pending=%d",
+                project_id, front, was_idle, self._active_project_id, len(self._pending_queue),
+            )
 
         self._kill_targets(evs, renderers, procs)
         self.db.sync_queue_orders(snapshot)
+        if was_idle:
+            deadline = time.monotonic() + 0.6
+            with self._cond:
+                while (
+                    self._active_project_id is None
+                    and any(pid == project_id and t == tok for pid, t in self._pending_queue)
+                ):
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._cond.wait(timeout=rem)
 
     def move_to_front(self, project_id: str) -> dict:
         self._ensure_worker_alive()
@@ -517,6 +550,7 @@ class JobManager:
 
         with self._cond:
             active_key = self._active_token
+            log.info("[queue] force_start project_id=%s prev_active=%s", project_id, active_key)
             if active_key and active_key[0] == project_id:
                 active_ev = self._cancel_events.get(active_key)
                 if (
@@ -541,7 +575,7 @@ class JobManager:
                 kill_procs.extend(procs)
 
             is_res = proj["status"] in ("interrupted", "cancelled", "error", "failed") or bool(proj.get("checkpoint"))
-            _, snapshot = self._allocate_queued_item_locked(
+            new_tok, snapshot = self._allocate_queued_item_locked(
                 project_id, front=True, is_resume=is_res
             )
 
@@ -555,7 +589,7 @@ class JobManager:
         self.db.sync_queue_orders(snapshot)
         self._kill_targets(kill_evs, kill_renderers, kill_procs)
 
-        if prev_token is not None and prev_token[0] != project_id:
+        if prev_token is not None and prev_token[0] != project_id and not str(prev_token[0]).startswith(("rr:", "sr:")):
             self.db.update_project(
                 prev_token[0],
                 status="interrupted",
@@ -569,24 +603,63 @@ class JobManager:
                 while self._active_token == prev_token:
                     rem = deadline - time.monotonic()
                     if rem <= 0:
+                        log.warning("[queue] prev_active %s did not yield in 3s — force-releasing slot", prev_token)
+                        self._run_tokens[prev_token[0]] = self._run_tokens.get(prev_token[0], 0) + 1
+                        self._active_project_id = None
+                        self._active_token = None
                         break
                     self._cond.wait(timeout=rem)
                 self._cond.notify_all()
+            self._ensure_worker_alive()
+
+        # Ждём до 0.6с, пока воркер подхватит задачу и переведёт в running
+        start_deadline = time.monotonic() + 0.6
+        with self._cond:
+            while (
+                self._active_project_id != project_id
+                and any(pid == project_id and t == new_tok for pid, t in self._pending_queue)
+            ):
+                rem = start_deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self._cond.wait(timeout=rem)
 
         updated = self.db.get_project(project_id) or proj
         return self.enrich_project(updated)
 
     def clear_queued_jobs(self) -> list[str]:
+        kill_evs: list[threading.Event] = []
+        kill_renderers: list[Renderer] = []
+        kill_procs: list[Any] = []
         with self._cond:
             active_id = self._active_project_id
-            cleared_ids = [pid for pid, _ in self._pending_queue if pid != active_id]
+            # Если воркер умер, сбрасываем зависший слот
+            if active_id is not None and (not hasattr(self, "_worker") or self._worker is None or not self._worker.is_alive()):
+                log.warning("[queue] clear_queue detected dead worker with active=%s — resetting slot", active_id)
+                evs, rends, procs = self._collect_project_targets_locked(active_id)
+                kill_evs.extend(evs)
+                kill_renderers.extend(rends)
+                kill_procs.extend(procs)
+                self._active_project_id = None
+                self._active_token = None
+                active_id = None
+
+            cleared_ids = [
+                pid for pid, _ in self._pending_queue
+                if pid != active_id and not str(pid).startswith(("rr:", "sr:"))
+            ]
             for key in self._pending_queue:
                 if key[0] != active_id:
                     ev = self._cancel_events.get(key)
                     if ev is not None:
                         ev.set()
+                    self._batch_rerender_payloads.pop(key, None)
+                    self._single_rerender_payloads.pop(key, None)
             self._pending_queue = [item for item in self._pending_queue if item[0] == active_id]
             self._cond.notify_all()
+
+        self._kill_targets(kill_evs, kill_renderers, kill_procs)
+        self._ensure_worker_alive()
 
         all_queued_db = [
             p["id"]
@@ -602,23 +675,54 @@ class JobManager:
                 queue_order=0,
             )
         self.db.sync_queue_orders([])
+        log.info("[queue] clear_queue active=%s cleared=%d", active_id, len(all_cleared))
         return all_cleared
 
     def get_queue_snapshot(self) -> dict[str, Any]:
         with self._cond:
+            if (
+                self._active_project_id is not None
+                and hasattr(self, "_worker")
+                and (self._worker is None or not self._worker.is_alive())
+            ):
+                log.warning("[queue] worker died while active=%s — resetting slot", self._active_project_id)
+                self._active_project_id = None
+                self._active_token = None
+                self._worker = self._start_worker_thread()
             active_id = self._active_project_id
-            pending_ids = [pid for pid, _ in self._pending_queue]
+            pending_ids = [pid for pid, _ in self._pending_queue if not str(pid).startswith(("rr:", "sr:"))]
 
         blocking_job: dict[str, Any] | None = None
         if active_id:
-            ap = self.db.get_project(active_id)
-            if ap and ap["status"] not in NON_BLOCKING_STATUSES:
+            s_active = str(active_id)
+            if s_active.startswith("rr:"):
+                real_pid = s_active.removeprefix("rr:")
+                ap = self.db.get_project(real_pid)
+                bstate = self._batch_rerender_jobs.get(real_pid) or {}
                 blocking_job = {
-                    "id": ap["id"],
-                    "title": ap["title"],
-                    "status": ap["status"],
-                    "progress": float(ap.get("progress") or 0.0),
+                    "id": real_pid,
+                    "title": f"Перерендер: {(ap or {}).get('title') or real_pid}",
+                    "status": "rendering",
+                    "progress": float(bstate.get("progress") or 0.0),
                 }
+            elif s_active.startswith("sr:"):
+                real_cid = s_active.removeprefix("sr:")
+                clip = self.db.get_clip(real_cid)
+                blocking_job = {
+                    "id": s_active,
+                    "title": f"Перерендер клипа #{(clip or {}).get('index_num', 0) + 1}",
+                    "status": "rendering",
+                    "progress": 0.5,
+                }
+            else:
+                ap = self.db.get_project(active_id)
+                if ap and ap["status"] not in NON_BLOCKING_STATUSES:
+                    blocking_job = {
+                        "id": ap["id"],
+                        "title": ap["title"],
+                        "status": ap["status"],
+                        "progress": float(ap.get("progress") or 0.0),
+                    }
 
         queued_jobs: list[dict[str, Any]] = []
         for idx, pid in enumerate(pending_ids, start=1):
@@ -746,6 +850,18 @@ class JobManager:
             self._cond.notify_all()
         self.db.sync_queue_orders(snapshot)
         self._kill_targets(evs, renderers, procs)
+        log.info("[queue] cancel project_id=%s", project_id)
+        deadline = time.monotonic() + 1.5
+        with self._cond:
+            while self._active_project_id == project_id:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    log.warning("[queue] cancelled project %s still held slot after 1.5s — releasing slot", project_id)
+                    self._active_project_id = None
+                    self._active_token = None
+                    self._cond.notify_all()
+                    break
+                self._cond.wait(timeout=rem)
         proj = self.db.get_project(project_id)
         if proj and proj["status"] not in NON_BLOCKING_STATUSES:
             self.db.update_project(project_id, status="cancelled", stage="Отменено", queue_order=0)
@@ -768,6 +884,7 @@ class JobManager:
                     snapshot = self._pending_ids_locked()
                     self._active_project_id = project_id
                     self._active_token = key
+                    log.info("[queue] dequeue & slot_acquired project_id=%s token=%s remaining=%d", project_id, run_token, len(self._pending_queue))
                     self._cond.notify_all()
                 self.db.sync_queue_orders(snapshot)
                 try:
@@ -781,13 +898,24 @@ class JobManager:
                         self._do_rerender_clip(real_cid, ev, renderer)
                     else:
                         self._run_project(project_id, run_token)
-                except Exception:
+                except Exception as exc:
                     log.exception("Сбой в очереди проектов (%s)", project_id)
+                    if batch_payload is None and single_payload is None:
+                        cur_p = self.db.get_project(project_id)
+                        if cur_p and cur_p.get("status") not in NON_BLOCKING_STATUSES:
+                            self.db.update_project(
+                                project_id,
+                                status="error",
+                                stage="Ошибка",
+                                error_text=str(exc)[:600],
+                                queue_order=0,
+                            )
                 finally:
                     with self._cond:
                         if self._active_token == (project_id, run_token):
                             self._active_project_id = None
                             self._active_token = None
+                        log.info("[queue] slot_released project_id=%s token=%s pending=%d", project_id, run_token, len(self._pending_queue))
                         self._cond.notify_all()
             except BaseException:
                 log.exception("Критическое исключение в цикле очереди studio-proj, продолжаю работу")

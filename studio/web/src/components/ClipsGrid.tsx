@@ -191,6 +191,7 @@ export const ClipsGrid: React.FC<Props> = ({
   const stageIdx = project && !isQueued ? activeStageIndex(project.stage, project.status) : -1;
   const displayPct = project ? (isQueued && !project.blocking_job ? 0 : Math.round((project.progress || 0) * 100)) : 0;
   const [showLogs, setShowLogs] = useState(false);
+  const [showStageHint, setShowStageHint] = useState(false);
   const [queueExpanded, setQueueExpanded] = useState(true);
   const [queueBusy, setQueueBusy] = useState(false);
   const [reportCopied, setReportCopied] = useState(false);
@@ -648,20 +649,50 @@ export const ClipsGrid: React.FC<Props> = ({
               })}
 
               {!isQueued && isActive && (dlMetrics.speed || dlMetrics.eta || dlMetrics.pct !== null || project.stage) && (
-                <span
-                  className="ml-auto text-[11px] text-[#71717A] truncate max-w-[280px] tabular-nums"
-                  title={project.stage}
-                >
-                  {stageIdx === 0 && (dlMetrics.pct !== null || dlMetrics.speed || dlMetrics.eta)
-                    ? [
-                        dlMetrics.pct !== null ? `${dlMetrics.pct}%` : null,
-                        dlMetrics.speed,
-                        dlMetrics.eta ? `ETA ${dlMetrics.eta}` : null,
-                      ].filter(Boolean).join(" · ")
-                    : project.stage}
-                </span>
+                <div className="ml-auto flex items-center gap-2 min-w-0">
+                  <span
+                    className="text-[11px] text-[#71717A] truncate max-w-[300px] tabular-nums"
+                    title={project.stage}
+                  >
+                    {stageIdx === 0 && (dlMetrics.pct !== null || dlMetrics.speed || dlMetrics.eta)
+                      ? [
+                          dlMetrics.pct !== null ? `${dlMetrics.pct}%` : null,
+                          dlMetrics.speed,
+                          dlMetrics.eta ? `ETA ${dlMetrics.eta}` : null,
+                        ].filter(Boolean).join(" · ")
+                      : project.stage}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowStageHint((v) => !v)}
+                    className="shrink-0 px-1.5 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[10px] text-[#A1A1AA] hover:text-[#F4F4F5]"
+                    title="Подробности текущего этапа"
+                  >
+                    {showStageHint ? "Скрыть" : "?"}
+                  </button>
+                </div>
               )}
             </div>
+
+            {!isQueued && isActive && showStageHint && (
+              <div className="rounded-lg bg-[#111113] border border-white/[0.07] px-3 py-2 text-[11px] text-[#A1A1AA] flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-[#E4E4E7] font-medium">
+                    Сейчас: {project.stage || STAGES[Math.max(0, stageIdx)]}
+                  </div>
+                  <div>
+                    При первом запуске на этапе «Речь» скачивается модель Whisper (~500 МБ–1.5 ГБ) — далее она берётся из кэша мгновенно.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLogs(true)}
+                  className="shrink-0 px-2.5 py-1 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[11px] text-[#F4F4F5]"
+                >
+                  Открыть лог
+                </button>
+              </div>
+            )}
 
             {/* Short error line when failed (log stays collapsed by default) */}
             {(project.status === "error" || project.status === "failed") && project.error_text && (
@@ -691,9 +722,9 @@ export const ClipsGrid: React.FC<Props> = ({
                       const blk = project.blocking_job;
                       if (blk) {
                         const blkPct = Math.round((blk.progress || 0) * 100);
-                        return `⏳ В очереди (#${pos} из ${tot}) — сейчас обрабатывается: «${blk.title}» (${blkPct}%)`;
+                        return `⏳ Ожидание слота (#${pos} из ${tot}): сейчас выполняется «${blk.title}» (${blkPct}%)`;
                       }
-                      return `⏳ В очереди (#${pos} из ${tot}) — запуск начнётся автоматически`;
+                      return `⏳ В очереди (#${pos} из ${tot}) — ожидание свободного слота воркера`;
                     })()}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">

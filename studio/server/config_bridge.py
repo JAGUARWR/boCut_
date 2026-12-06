@@ -34,6 +34,8 @@ def default_studio_config() -> dict:
         "movie_start_min": 0.0,
         "movie_start_part": 1,
         "movie_part_badge": True,
+        "render_workers": 1,                # 1 (стабильно) | 2 (мощный ПК; h264_amf всегда 1)
+        "max_clips": None,                  # None = все | число (например 10/20/50)
         "part_badge_enabled": True,
         "part_badge_y": 140,
         "part_badge_x_align": "center",
@@ -201,11 +203,30 @@ def build_job_config(
         ff_threads = 0
         ff_preset = None
         below_normal = False
-        render_workers = 2
+        render_workers = 1
         w_device = "cpu"
         w_compute = "int8"
         w_threads = 0
         ram_warning = ""
+
+    raw_rw = cfg.get("render_workers")
+    if raw_rw not in (None, "", 0):
+        try:
+            render_workers = max(1, min(2, int(raw_rw)))
+        except (TypeError, ValueError):
+            pass
+    if encoder == "h264_amf":
+        render_workers = 1
+
+    raw_max_clips = cfg.get("max_clips")
+    max_clips: int | None = None
+    if raw_max_clips not in (None, "", 0, "0"):
+        try:
+            parsed_mc = int(raw_max_clips)
+            if parsed_mc > 0:
+                max_clips = parsed_mc
+        except (TypeError, ValueError):
+            max_clips = None
 
     return JobConfig(
         src=src,
@@ -246,6 +267,7 @@ def build_job_config(
         ffmpeg_preset=ff_preset,
         below_normal=below_normal,
         render_workers=render_workers,
+        max_clips=max_clips,
         whisper_device=w_device,
         whisper_compute=w_compute,
         whisper_threads=w_threads,

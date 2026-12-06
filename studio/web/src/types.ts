@@ -72,6 +72,8 @@ export interface StudioConfig {
   hook_y: number;
   max_quality?: "720p" | "1080p" | "max";
   auto_vod_minutes?: number;
+  render_workers?: number;
+  max_clips?: number | null;
 }
 
 export interface BlockingJobInfo {

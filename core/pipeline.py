@@ -91,6 +91,7 @@ class JobConfig:
     movie_title: str = ""
     max_quality: str = "1080p"          # 720p | 1080p | max
     auto_vod_minutes: int = 25          # авто-переключение длинных видео (>N мин) в VOD-схему; 0 = выкл
+    max_clips: int | None = None        # ограничить количество клипов за один запуск (None = все)
     clips_dir: Path | None = None       # подпапка clips/ для готовых .mp4 (если None -> out_dir)
 
     @property
@@ -421,6 +422,14 @@ def run_job(
                     s.start, s.end, sents, duration))
                 for s in segments
             ]
+        if config.max_clips and int(config.max_clips) > 0 and len(segments) > int(config.max_clips):
+            limit = int(config.max_clips)
+            log(f"Ограничение партии: беру первые {limit} из {len(segments)} клипов")
+            segments = segments[:limit]
+            if titles:
+                titles = titles[:limit]
+            if badges:
+                badges = badges[:limit]
         _emit_cp(
             segments_ready=True,
             segments_plan=[

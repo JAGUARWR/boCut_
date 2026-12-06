@@ -65,6 +65,34 @@ def split_heights(cam_pct: int) -> tuple[int, int]:
     return h_cam, HEIGHT - h_cam
 
 
+def preflight_hardware_encoder(
+    ffmpeg: str,
+    encoder: str,
+    ffmpeg_preset: str | None = None,
+) -> bool:
+    """Быстрый 10-кадровый pre-flight тест аппаратного энкодера перед пакетным рендером."""
+    if not encoder or encoder == "libx264":
+        return True
+    cmd = [
+        ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=0.4",
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-frames:v", "10",
+        "-pix_fmt", "yuv420p",
+        "-c:v", encoder,
+    ]
+    if encoder == "h264_nvenc":
+        cmd += ["-preset", ffmpeg_preset or "p4"]
+    elif encoder == "h264_amf":
+        cmd += ["-quality", ffmpeg_preset or "balanced"]
+    cmd += ["-f", "null", "-"]
+    try:
+        proc = run_hidden(cmd, capture_output=True, text=True, timeout=12.0)
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
 def _probe_banner_codec(path: str, ffprobe: str | None = None) -> str:
     binary = ffprobe or shutil.which("ffprobe") or "ffprobe"
     try:
@@ -742,8 +770,11 @@ class Renderer:
                 self._register_process(proc)
             except Exception:
                 pass
-        last = time.monotonic()
+        start_t = time.monotonic()
+        last = start_t
+        first_frame_limit = 28.0
         limit = max(120.0, duration * 6.0)
+        got_first_frame = False
         stall: list[str] = []
 
         def watchdog() -> None:
@@ -751,7 +782,12 @@ class Renderer:
                 if cancel_event is not None and cancel_event.is_set():
                     runtime.kill_process_tree(proc)
                     return
-                if time.monotonic() - last > limit:
+                now = time.monotonic()
+                if not got_first_frame and (now - start_t > first_frame_limit):
+                    stall.append(f"нет первого кадра за {first_frame_limit:.0f} с")
+                    runtime.kill_process_tree(proc)
+                    return
+                if now - last > limit:
                     stall.append(f"нет прогресса больше {limit:.0f} с")
                     runtime.kill_process_tree(proc)
                     return
@@ -780,15 +816,23 @@ class Renderer:
                 line = raw_line.strip()
                 if line.startswith("out_time_us="):
                     last = time.monotonic()
-                    if progress:
-                        value = line.split("=", 1)[1]
-                        if value.isdigit():
-                            progress(min(int(value) / 1_000_000 / max(0.1, duration), 1.0))
+                    value = line.split("=", 1)[1]
+                    if value.isdigit() and int(value) > 0:
+                        got_first_frame = True
+                    if progress and value.isdigit():
+                        progress(min(int(value) / 1_000_000 / max(0.1, duration), 1.0))
+                elif line.startswith("frame="):
+                    last = time.monotonic()
+                    fval = line.split("=", 1)[1].strip()
+                    if fval.isdigit() and int(fval) > 0:
+                        got_first_frame = True
                 elif line and not line.startswith(progress_keys):
                     stderr_chunks.append(raw_line)
             proc.wait()
             stderr_text = "".join(stderr_chunks)
         finally:
+            if proc.poll() is None:
+                runtime.kill_process_tree(proc)
             with self._lock:
                 self._procs.discard(proc)
             if self._unregister_process is not None:
@@ -855,6 +899,7 @@ def render_clips(
     banner_mode="timed": однократная вставка по плану (timed_plans или расчёт
     по banner_words в шкале исходника); None-план = клип без баннера.
     """
+    run_preflight = renderer is None
     renderer = renderer or Renderer()
     log = log or (lambda _msg: None)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -895,10 +940,26 @@ def render_clips(
             cancel_event=cancel_event,
             log=log,
         )
+    active_encoder = encoder
+    active_preset = ffmpeg_preset
+    if active_encoder != "libx264" and len(segments) > 0 and run_preflight:
+        if not preflight_hardware_encoder(ffmpeg, active_encoder, active_preset):
+            log(f"Pre-flight тест {active_encoder} не прошёл — переключаю всю задачу на libx264")
+            active_encoder = "libx264"
+            active_preset = "veryfast"
+
+    # Для h264_amf строго 1 воркер (драйвер AMD вешается при 2+ потоках).
+    if active_encoder == "h264_amf":
+        eff_workers = 1
+    elif active_encoder in ("h264_qsv", "h264_nvenc"):
+        eff_workers = max(1, min(int(workers or 1), 2))
+    else:
+        eff_workers = max(1, min(int(workers or 1), 2))
+
     total = len(segments)
     results: dict[int, Path] = {}
     errors: list[str] = []
-    state = {"done": 0, "cancelled": False}
+    state = {"done": 0, "cancelled": False, "hw_failed": False}
     lock = threading.Lock()
 
     def work(index: int, segment: Segment) -> None:
@@ -995,18 +1056,23 @@ def render_clips(
                     tmp_sub_cleanup.unlink(missing_ok=True)
 
         try:
-            try:
-                _attempt_render(encoder, ffmpeg_preset)
-            except CancelledError:
-                raise
-            except Exception as hw_exc:
-                if encoder == "libx264":
+            with lock:
+                use_cpu_fallback = state["hw_failed"] or active_encoder == "libx264"
+            if use_cpu_fallback:
+                _attempt_render("libx264", active_preset if active_encoder == "libx264" else "veryfast")
+            else:
+                try:
+                    _attempt_render(active_encoder, active_preset)
+                except CancelledError:
                     raise
-                log(
-                    f"Клип {index + 1}: аппаратный энкодер {encoder} упал "
-                    f"({str(hw_exc).splitlines()[-1][:120]}), повтор на libx264…"
-                )
-                _attempt_render("libx264", None)
+                except Exception as hw_exc:
+                    with lock:
+                        state["hw_failed"] = True
+                    log(
+                        f"Клип {index + 1}: аппаратный энкодер {active_encoder} упал "
+                        f"({str(hw_exc).splitlines()[-1][:120]}), переключаю задачу на libx264…"
+                    )
+                    _attempt_render("libx264", "veryfast")
             finalize_clip(staged, out_path)
         except BaseException:
             staged.unlink(missing_ok=True)
@@ -1021,7 +1087,7 @@ def render_clips(
         if progress:
             progress(done / total)
 
-    with ThreadPoolExecutor(max_workers=max(1, min(workers, total))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(eff_workers, total))) as pool:
         futures = [pool.submit(work, i, s) for i, s in enumerate(segments)]
         for future in as_completed(futures):
             try:

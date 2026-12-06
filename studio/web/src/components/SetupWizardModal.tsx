@@ -753,6 +753,62 @@ export const SetupWizardModal: React.FC<Props> = ({
                       ))}
                     </div>
                   </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <div className="text-xs font-medium text-[#9CA3AF] mb-2">Лимит клипов за запуск</div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {([
+                          { v: null, label: "Все" },
+                          { v: 10, label: "10" },
+                          { v: 20, label: "20" },
+                          { v: 50, label: "50" },
+                        ] as const).map((opt) => {
+                          const cur = draft.max_clips ?? null;
+                          return (
+                            <button
+                              key={String(opt.v)}
+                              type="button"
+                              onClick={() => patch({ max_clips: opt.v })}
+                              className={`px-2 py-2 rounded-lg border text-xs font-medium ${
+                                cur === opt.v
+                                  ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                                  : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-xs font-medium text-[#9CA3AF] mb-2">Потоки рендера</div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {([
+                          { v: 1, label: "1 (стабильно)" },
+                          { v: 2, label: "2 (мощный ПК)" },
+                        ] as const).map((opt) => {
+                          const cur = draft.render_workers ?? 1;
+                          return (
+                            <button
+                              key={opt.v}
+                              type="button"
+                              onClick={() => patch({ render_workers: opt.v })}
+                              className={`px-2 py-2 rounded-lg border text-xs font-medium ${
+                                cur === opt.v
+                                  ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                                  : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

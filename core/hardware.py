@@ -372,7 +372,7 @@ def resolve_execution_plan(
         ff_preset = "p4" if encoder == "h264_nvenc" else ("veryfast" if encoder == "libx264" else None)
         ff_threads = max(2, cores // 2) if encoder == "libx264" else 0
         below_normal = True
-        workers = 1 if encoder == "libx264" or low_ram else 2
+        workers = 1
     elif norm_mode == "quiet":
         w_device = "cpu"
         w_compute = "int8"
@@ -393,7 +393,7 @@ def resolve_execution_plan(
         ff_preset = "p5" if encoder == "h264_nvenc" else ("fast" if encoder == "libx264" else None)
         ff_threads = 0
         below_normal = False
-        workers = 2
+        workers = 1 if encoder == "h264_amf" else (2 if encoder == "h264_nvenc" else 1)
     else:
         # auto
         encoder = best_enc
@@ -402,26 +402,26 @@ def resolve_execution_plan(
             ff_preset = "p4"
             ff_threads = 0
             below_normal = False
-            workers = 2
+            workers = 1
         elif "h264_nvenc" in hw.encoders:
             w_device, w_compute = "cpu", "int8"
             w_threads = max(2, int(round(cores * 0.6)))
             ff_preset = "p4"
             ff_threads = 0
             below_normal = cores <= 4 or low_ram
-            workers = 1 if low_ram else 2
+            workers = 1
         elif "h264_qsv" in hw.encoders or "h264_amf" in hw.encoders:
             w_device, w_compute = "cpu", "int8"
             w_threads = max(2, int(round(cores * 0.7)))
             ff_preset = None
             ff_threads = 0
             below_normal = cores <= 4 or low_ram
-            workers = 1 if low_ram else 2
+            workers = 1
         else:
             w_device, w_compute = "cpu", "int8"
             w_threads = max(2, int(round(cores * 0.75)))
             ff_preset = "veryfast"
-            ff_threads = 0
+            ff_threads = max(2, min(8, cores))
             below_normal = True
             workers = 1 if (cores <= 4 or low_ram) else 2
 

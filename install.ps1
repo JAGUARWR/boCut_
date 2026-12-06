@@ -47,8 +47,88 @@ if (-not (Test-IsAsciiPath $env:LOCALAPPDATA)) {
     $UseAsciiBase = $true
 }
 
+function Select-InstallBaseDir {
+    param([switch]$PreferAscii)
+    $drives = @()
+    try {
+        $drives = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop | Where-Object { $_.DeviceID })
+    } catch {
+        $drives = @()
+    }
+    if ($drives.Count -eq 0) {
+        $drives = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Za-z]:\\$' } | ForEach-Object {
+            [PSCustomObject]@{
+                DeviceID  = $_.Name + ":"
+                FreeSpace = [double]($_.Free)
+                Size      = [double]($_.Used + $_.Free)
+            }
+        })
+    }
+
+    while ($true) {
+        Write-Host ""
+        Write-Step "Выбор диска для установки boCut Studio"
+        $idx = 1
+        foreach ($d in $drives) {
+            $freeGb = [math]::Round(($d.FreeSpace / 1GB), 1)
+            $totGb  = [math]::Round(($d.Size / 1GB), 1)
+            $warn   = if ($freeGb -lt 10) { " [мало места < 10 ГБ]" } else { "" }
+            Write-Host ("  [{0}] {1}\  (Свободно: {2} ГБ из {3} ГБ){4}" -f $idx, $d.DeviceID, $freeGb, $totGb, $warn) -ForegroundColor White
+            $idx++
+        }
+        Write-Host "  [N] Указать свой путь вручную" -ForegroundColor Gray
+        $defaultIdx = 1
+        for ($j = 0; $j -lt $drives.Count; $j++) {
+            if (($drives[$j].FreeSpace / 1GB) -ge 10) { $defaultIdx = $j + 1; break }
+        }
+        $choice = Read-Host "Выберите диск [по умолчанию $defaultIdx]"
+        if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "$defaultIdx" }
+
+        $chosenBase = $null
+        $chosenFreeGb = $null
+        if ($choice -match '^[NnНн]$') {
+            $custom = Read-Host "Введите полный путь (например D:\boCut)"
+            if ([string]::IsNullOrWhiteSpace($custom)) { continue }
+            $chosenBase = $custom.Trim().TrimEnd('\')
+            if ($chosenBase -match '^[A-Za-z]:$') { $chosenBase = Join-Path ($chosenBase + "\") "boCut" }
+            $root = [System.IO.Path]::GetPathRoot($chosenBase)
+            $matchDrive = $drives | Where-Object { ($_.DeviceID + "\") -ieq $root } | Select-Object -First 1
+            if ($matchDrive) { $chosenFreeGb = [math]::Round(($matchDrive.FreeSpace / 1GB), 1) }
+        } elseif ($choice -match '^\d+$') {
+            $n = [int]$choice
+            if ($n -ge 1 -and $n -le $drives.Count) {
+                $sel = $drives[$n - 1]
+                $chosenBase = Join-Path ($sel.DeviceID + "\") "boCut"
+                $chosenFreeGb = [math]::Round(($sel.FreeSpace / 1GB), 1)
+            } else {
+                Write-Warn2 "Неверный номер: $choice"
+                continue
+            }
+        } else {
+            Write-Warn2 "Неверный ввод: $choice"
+            continue
+        }
+
+        if (-not (Test-IsAsciiPath $chosenBase)) {
+            Write-Warn2 "Путь содержит не-ASCII символы ($chosenBase). Возможны сбои Python/Whisper/FFmpeg."
+            $ackAscii = Read-Host "Продолжить с этим путём? [y/N]"
+            if ($ackAscii -notmatch '^[YyДд]$') { continue }
+        }
+        if ($null -ne $chosenFreeGb -and $chosenFreeGb -lt 10) {
+            Write-Warn2 "На диске свободно $chosenFreeGb ГБ (рекомендуется >= 10 ГБ для Python, ffmpeg, Whisper и кэша)."
+            $ackSpace = Read-Host "Всё равно установить сюда? [y/N]"
+            if ($ackSpace -notmatch '^[YyДд]$') { continue }
+        }
+        return $chosenBase
+    }
+}
+
 if (-not $InstallDir) {
-    if ($UseAsciiBase) {
+    if (-not $Update -and -not $Uninstall -and [Environment]::UserInteractive) {
+        $BaseDir = Select-InstallBaseDir -PreferAscii:$UseAsciiBase
+        $InstallDir = Join-Path $BaseDir "app"
+        if (-not $DataDir) { $DataDir = Join-Path $BaseDir "data" }
+    } elseif ($UseAsciiBase) {
         $BaseDir = if ($env:PUBLIC -and (Test-IsAsciiPath $env:PUBLIC)) { Join-Path $env:PUBLIC "boCut" } else { "C:\boCut" }
         try {
             New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
@@ -70,29 +150,76 @@ if (-not $DataDir) {
     }
 }
 
-$AsciiCacheDir = $null
-if ($UseAsciiBase -or -not (Test-IsAsciiPath $env:TEMP) -or -not (Test-IsAsciiPath $InstallDir)) {
-    $parentBase = Split-Path $InstallDir -Parent
-    $AsciiCacheDir = if (Test-IsAsciiPath $parentBase) { Join-Path $parentBase "cache" } else { "C:\Users\Public\boCut\cache" }
-    foreach ($sub in @("", "uv", "uv-python", "tmp", "hf")) {
-        $d = if ($sub) { Join-Path $AsciiCacheDir $sub } else { $AsciiCacheDir }
-        New-Item -ItemType Directory -Force -Path $d | Out-Null
-    }
-    $env:UV_CACHE_DIR = Join-Path $AsciiCacheDir "uv"
-    $env:UV_PYTHON_INSTALL_DIR = Join-Path $AsciiCacheDir "uv-python"
-    $env:TEMP = Join-Path $AsciiCacheDir "tmp"
-    $env:TMP = Join-Path $AsciiCacheDir "tmp"
-    $env:HF_HOME = Join-Path $AsciiCacheDir "hf"
-    $env:HF_HUB_CACHE = Join-Path $AsciiCacheDir "hf"
+$parentBase = Split-Path $InstallDir -Parent
+$CacheDir = if (Test-IsAsciiPath $parentBase) { Join-Path $parentBase "cache" } else { "C:\Users\Public\boCut\cache" }
+$AsciiCacheDir = $CacheDir
+foreach ($sub in @("", "uv", "uv-python", "tmp", "hf", "torch")) {
+    $d = if ($sub) { Join-Path $CacheDir $sub } else { $CacheDir }
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
+$env:UV_CACHE_DIR = Join-Path $CacheDir "uv"
+$env:UV_PYTHON_INSTALL_DIR = Join-Path $CacheDir "uv-python"
+$env:TEMP = Join-Path $CacheDir "tmp"
+$env:TMP = Join-Path $CacheDir "tmp"
+$env:HF_HOME = Join-Path $CacheDir "hf"
+$env:HF_HUB_CACHE = Join-Path $CacheDir "hf"
+$env:TORCH_HOME = Join-Path $CacheDir "torch"
 
-# Загрузка файла с повторами (сеть/прокси/raw.githubusercontent порой обрываются).
+# Загрузка файла с повторами и отображением прогресса (MB/s, ETA).
 function Invoke-DownloadRetry($Url, $OutFile, $Attempts = 5) {
     $lastErr = $null
+    $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
     for ($i = 1; $i -le $Attempts; $i++) {
         try {
-            Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 90
-            if ((Test-Path $OutFile) -and ((Get-Item $OutFile).Length -gt 0)) { return $true }
+            if ($curlCmd) {
+                & $curlCmd.Source --progress-bar -L -f --connect-timeout 20 --max-time 300 -o $OutFile $Url
+                if ($LASTEXITCODE -eq 0 -and (Test-Path $OutFile) -and ((Get-Item $OutFile).Length -gt 0)) {
+                    return $true
+                }
+                throw "curl exit code $LASTEXITCODE"
+            } else {
+                Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+                $client = New-Object System.Net.Http.HttpClient
+                $client.Timeout = [TimeSpan]::FromSeconds(300)
+                try {
+                    $resp = $client.GetAsync($Url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+                    $resp.EnsureSuccessStatusCode() | Out-Null
+                    $total = $resp.Content.Headers.ContentLength
+                    $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                    $fs = [System.IO.File]::Create($OutFile)
+                    try {
+                        $buf = New-Object byte[] 65536
+                        $readTotal = [int64]0
+                        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                        $lastPrint = 0.0
+                        while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
+                            $fs.Write($buf, 0, $n)
+                            $readTotal += $n
+                            $elapsed = $sw.Elapsed.TotalSeconds
+                            if ($elapsed - $lastPrint -ge 0.25) {
+                                $lastPrint = $elapsed
+                                $mb = [math]::Round($readTotal / 1MB, 1)
+                                $speed = if ($elapsed -gt 0.05) { [math]::Round(($readTotal / 1MB) / $elapsed, 2) } else { 0 }
+                                if ($total -and $total -gt 0) {
+                                    $totMb = [math]::Round($total / 1MB, 1)
+                                    $pct = [math]::Min(100, [int][math]::Round(($readTotal * 100.0) / $total))
+                                    $eta = if ($speed -gt 0.01) { [int][math]::Ceiling((($total - $readTotal) / 1MB) / $speed) } else { 0 }
+                                    Write-Host ("`r  Загрузка: {0}% ({1}/{2} МБ) · {3} МБ/с · ETA {4}с   " -f $pct, $mb, $totMb, $speed, $eta) -NoNewline
+                                } else {
+                                    Write-Host ("`r  Загрузка: {0} МБ · {1} МБ/с   " -f $mb, $speed) -NoNewline
+                                }
+                            }
+                        }
+                        Write-Host ""
+                    } finally {
+                        $fs.Dispose()
+                        $stream.Dispose()
+                    }
+                } finally {
+                    $client.Dispose()
+                }
+                if ((Test-Path $OutFile) -and ((Get-Item $OutFile).Length -gt 0)) { return $true }
+            }
         } catch {
             $lastErr = $_.Exception.Message
             Write-Warn2 "Загрузка не удалась (попытка $i/$Attempts): $lastErr"
@@ -490,14 +617,43 @@ $marker = @{
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_install.json"), $marker, $utf8NoBom)
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_data_dir"), $DataDir, $utf8NoBom)
 
+# Сохраняем пути кэша в DataDir\.env, чтобы модели и временные файлы не уходили на C:\
+$envFilePath = Join-Path $DataDir ".env"
+$envLines = if (Test-Path $envFilePath) { [System.IO.File]::ReadAllLines($envFilePath) } else { @() }
+$cacheVars = [ordered]@{
+    "HF_HOME"      = (Join-Path $CacheDir "hf")
+    "HF_HUB_CACHE" = (Join-Path $CacheDir "hf")
+    "TORCH_HOME"   = (Join-Path $CacheDir "torch")
+    "TEMP"         = (Join-Path $CacheDir "tmp")
+    "TMP"          = (Join-Path $CacheDir "tmp")
+}
+$newEnvLines = [System.Collections.Generic.List[string]]::new()
+foreach ($ln in $envLines) { $newEnvLines.Add($ln) }
+$addedCacheVar = $false
+foreach ($k in $cacheVars.Keys) {
+    $hasKey = $false
+    foreach ($ln in $envLines) {
+        if ($ln -match "^\s*$k\s*=") { $hasKey = $true; break }
+    }
+    if (-not $hasKey) {
+        $newEnvLines.Add("$k=$($cacheVars[$k])")
+        $addedCacheVar = $true
+    }
+}
+if ($addedCacheVar -or -not (Test-Path $envFilePath)) {
+    [System.IO.File]::WriteAllLines($envFilePath, $newEnvLines.ToArray(), $utf8NoBom)
+}
+
 # bocut.cmd (строго UTF-8 БЕЗ BOM)
 $cmdPath = Join-Path $InstallDir "bocut.cmd"
-$hfLine = ""
-if ($AsciiCacheDir -or -not (Test-IsAsciiPath $env:USERPROFILE)) {
-    $hfLine = "set `"HF_HOME=%~dp0..\cache\hf`"`r`nset `"HF_HUB_CACHE=%~dp0..\cache\hf`"`r`n"
-} else {
-    $hfLine = "if exist `"%~dp0..\cache`" (`r`n    set `"HF_HOME=%~dp0..\cache\hf`"`r`n    set `"HF_HUB_CACHE=%~dp0..\cache\hf`"`r`n)`r`n"
-}
+$hfLine = @"
+set "HF_HOME=$($cacheVars['HF_HOME'])"
+set "HF_HUB_CACHE=$($cacheVars['HF_HUB_CACHE'])"
+set "TORCH_HOME=$($cacheVars['TORCH_HOME'])"
+set "TEMP=$($cacheVars['TEMP'])"
+set "TMP=$($cacheVars['TMP'])"
+
+"@
 $cmdContent = @"
 @echo off
 setlocal

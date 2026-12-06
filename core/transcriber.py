@@ -318,23 +318,84 @@ def _short_error_reason(exc: Exception | None) -> str:
     return f"{kind}: {text[:160]}"
 
 
+def _make_hf_tqdm_class(
+    model_size: str,
+    progress: Callable[[str, float], None] | None,
+    log: Callable[[str], None] | None,
+    cancel_event=None,
+):
+    try:
+        from tqdm.auto import tqdm as _BaseTqdm
+    except Exception:
+        return None
+
+    state = {"last_emit": 0.0, "last_log": 0.0}
+
+    class _HFProgressTqdm(_BaseTqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("disable", True)
+            super().__init__(*args, **kwargs)
+            self._t0 = time.monotonic()
+            self._cur = float(getattr(self, "n", 0) or 0)
+
+        def update(self, n=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Скачивание модели отменено пользователем")
+            res = super().update(n)
+            self._cur += float(n or 0)
+            total = float(self.total or 0)
+            cur = max(float(self.n or 0), self._cur)
+            now = time.monotonic()
+            # Отслеживаем байтовые прогресс-бары (>10 КБ), чтобы не перебивать счётчик файлов
+            if total > 10240 and (now - state["last_emit"] >= 0.35 or cur >= total):
+                state["last_emit"] = now
+                elapsed = max(0.1, now - self._t0)
+                speed_bps = cur / elapsed
+                frac = min(1.0, max(0.0, cur / total))
+                cur_mb = cur / (1024 * 1024)
+                tot_mb = total / (1024 * 1024)
+                spd_mbs = speed_bps / (1024 * 1024)
+                eta_s = max(0.0, (total - cur) / max(1.0, speed_bps))
+                msg = (
+                    f"Скачивание модели {model_size}: {frac:.0%} · "
+                    f"{cur_mb:.0f} / {tot_mb:.0f} МБ · {spd_mbs:.1f} МБ/с · ETA {_fmt_mmss(eta_s)}"
+                )
+                if progress:
+                    progress(msg, frac)
+                if log and (now - state["last_log"] >= 5.0):
+                    state["last_log"] = now
+                    log(msg)
+            return res
+
+    return _HFProgressTqdm
+
+
 def _download_whisper_snapshot(
-    repo_id: str, cache_dir: Path, endpoint: str | None, proxy: str | None = None
+    repo_id: str,
+    cache_dir: Path,
+    endpoint: str | None,
+    proxy: str | None = None,
+    *,
+    model_size: str = "small",
+    progress: Callable[[str, float], None] | None = None,
+    log: Callable[[str], None] | None = None,
+    cancel_event=None,
 ) -> Path:
     import huggingface_hub
 
     _configure_hf_timeouts()
+    tqdm_cls = _make_hf_tqdm_class(model_size, progress, log, cancel_event=cancel_event)
+    dl_kwargs: dict = {
+        "cache_dir": str(cache_dir),
+        "allow_patterns": list(_WHISPER_ALLOW_PATTERNS),
+        "etag_timeout": 60,
+        "max_workers": 4,
+        "endpoint": endpoint,
+    }
+    if tqdm_cls is not None:
+        dl_kwargs["tqdm_class"] = tqdm_cls
     with _hf_download_env(endpoint, proxy):
-        local_path = Path(
-            huggingface_hub.snapshot_download(
-                repo_id,
-                cache_dir=str(cache_dir),
-                allow_patterns=list(_WHISPER_ALLOW_PATTERNS),
-                etag_timeout=60,
-                max_workers=4,
-                endpoint=endpoint,
-            )
-        )
+        local_path = Path(huggingface_hub.snapshot_download(repo_id, **dl_kwargs))
     if not _is_valid_model_dir(local_path):
         raise RuntimeError(f"Скачивание неполное — отсутствует полный model.bin в {local_path}")
     return local_path
@@ -357,20 +418,25 @@ def _load_whisper_model(
     compute_type: str,
     cpu_threads: int,
     log: Callable[[str], None],
+    progress: Callable[[str, float], None] | None = None,
+    cancel_event=None,
 ):
     cache_dir = Path(paths.MODELS_CACHE_DIR)
     cache_dir.mkdir(parents=True, exist_ok=True)
     _configure_hf_timeouts()
+    eff_threads = int(cpu_threads) if cpu_threads > 0 else max(2, min(8, os.cpu_count() or 4))
     base_kwargs: dict = {
         "device": device,
         "compute_type": compute_type,
         "download_root": str(cache_dir),
     }
-    if cpu_threads > 0 and device == "cpu":
-        base_kwargs["cpu_threads"] = int(cpu_threads)
+    if device == "cpu":
+        base_kwargs["cpu_threads"] = eff_threads
 
     direct = Path(model_size)
     if direct.is_dir() and _is_valid_model_dir(direct):
+        if progress:
+            progress(f"Загрузка модели в память ({device}/{compute_type})…", 0.01)
         return WhisperModel(str(direct), local_files_only=True, **base_kwargs)
 
     # Если полноценный снапшот с model.bin уже скачан — сразу открываем офлайн без лишних запросов
@@ -378,6 +444,8 @@ def _load_whisper_model(
     if cached is not None:
         try:
             log(f"Использую локальный кэш Whisper ({cached.parent.parent.name})…")
+            if progress:
+                progress(f"Загрузка модели в память ({device}/{compute_type})…", 0.01)
             return WhisperModel(str(cached), local_files_only=True, **base_kwargs)
         except Exception as cache_exc:
             if device == "cuda" and not _is_network_or_incomplete_error(cache_exc):
@@ -389,17 +457,32 @@ def _load_whisper_model(
     proxy = network.resolve_active_proxy()
     last_exc: Exception | None = None
     for label, endpoint, use_proxy in _whisper_download_strategies(proxy):
-        # Перед каждой попыткой проверяем целостность кэша: битая недокачанная
-        # папка игнорируется, полная — открывается офлайн без сети.
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("Скачивание модели отменено пользователем")
         cached = _find_valid_cached_snapshot(model_size, cache_dir)
         if cached is not None:
             try:
+                if progress:
+                    progress(f"Загрузка модели в память ({device}/{compute_type})…", 0.01)
                 return WhisperModel(str(cached), local_files_only=True, **base_kwargs)
             except Exception:
                 pass
-        log(f"Загрузка модели речи: {label}…")
+        log(f"Скачивание модели {model_size} ({label})…")
+        if progress:
+            progress(f"Скачивание модели {model_size} ({label})…", 0.0)
         try:
-            local_path = _download_whisper_snapshot(repo_id, cache_dir, endpoint, proxy=use_proxy)
+            local_path = _download_whisper_snapshot(
+                repo_id,
+                cache_dir,
+                endpoint,
+                proxy=use_proxy,
+                model_size=model_size,
+                progress=progress,
+                log=log,
+                cancel_event=cancel_event,
+            )
+            if progress:
+                progress(f"Загрузка модели в память ({device}/{compute_type})…", 0.01)
             return WhisperModel(str(local_path), local_files_only=True, **base_kwargs)
         except Exception as exc:
             last_exc = exc
@@ -433,15 +516,49 @@ def transcribe_words(
     cache_key = (model_size, device, compute_type, int(cpu_threads))
     active_device = device
 
-    def _run_with_model(mdl, dev_label: str) -> tuple[list[Word], object]:
+    def _extract_wav_once(src: Path) -> Path | None:
+        if src.suffix.lower() == ".wav" or not src.is_file():
+            return None
+        try:
+            from utils.system_check import check_system, run_hidden
+            ffmpeg_bin = check_system().ffmpeg
+            if not ffmpeg_bin:
+                return None
+            wav_dir = Path(paths.TEMP_DIR) / "whisper_wav"
+            wav_dir.mkdir(parents=True, exist_ok=True)
+            wav_path = wav_dir / f"w_{os.getpid()}_{int(time.time() * 1000)}.wav"
+            if progress:
+                progress("Извлечение лёгкой аудиодорожки 16кГц (WAV)…", 0.01)
+            proc = run_hidden(
+                [
+                    ffmpeg_bin, "-y", "-nostdin", "-v", "error",
+                    "-i", str(src),
+                    "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                    str(wav_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300.0,
+            )
+            if proc.returncode == 0 and wav_path.is_file() and wav_path.stat().st_size > 1024:
+                return wav_path
+            wav_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return None
+
+    def _run_with_model(mdl, dev_label: str, input_media: str) -> tuple[list[Word], object]:
         log(f"Транскрибация речи (faster-whisper · {dev_label})…")
         if progress:
             progress(f"Анализ аудио и VAD ({model_size})…", 0.02)
+        beam = 1 if dev_label == "cpu" else 2
         segments, info = mdl.transcribe(
-            str(video_path),
+            input_media,
             language=language,
             word_timestamps=True,
             vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 500},
+            beam_size=beam,
         )
         total_dur = max(0.0, float(duration or getattr(info, "duration", 0.0) or 0.0))
         out_words: list[Word] = []
@@ -465,17 +582,21 @@ def transcribe_words(
                     eta = max(0.0, (total_dur - segment.end) / max(0.05, speed_x))
                     progress(
                         f"Речь ({model_size}): {_fmt_mmss(segment.end)} / {_fmt_mmss(total_dur)} "
-                        f"({frac:.0%}) · {speed_x:.1f}× · ~{_fmt_mmss(eta)}",
+                        f"({frac:.0%}) · {speed_x:.1f}× realtime · ETA {_fmt_mmss(eta)}",
                         frac,
                     )
                 else:
-                    progress(f"Речь ({model_size}): {_fmt_mmss(segment.end)} · {speed_x:.1f}×", 0.5)
+                    progress(f"Речь ({model_size}): {_fmt_mmss(segment.end)} · {speed_x:.1f}× realtime", 0.5)
             if segment.end - last_report >= 30:
                 log(f"Распознано до {segment.end:.0f} сек…")
                 last_report = segment.end
         return out_words, info
 
+    tmp_wav: Path | None = None
     try:
+        if not using_mock:
+            tmp_wav = _extract_wav_once(Path(video_path))
+        effective_input = str(tmp_wav) if tmp_wav is not None else str(video_path)
         if using_mock:
             model = _MODELS[model_size]
         else:
@@ -486,7 +607,8 @@ def transcribe_words(
                 model = _MODELS.get(cache_key)
                 if model is None:
                     model = _load_whisper_model(
-                        WhisperModel, model_size, device, compute_type, cpu_threads, log
+                        WhisperModel, model_size, device, compute_type, cpu_threads, log,
+                        progress=progress, cancel_event=cancel_event,
                     )
                     _MODELS[cache_key] = model
             except WhisperDownloadError:
@@ -498,12 +620,13 @@ def transcribe_words(
                 active_device = "cpu"
                 cache_key = (model_size, "cpu", "int8", int(cpu_threads))
                 model = _load_whisper_model(
-                    WhisperModel, model_size, "cpu", "int8", cpu_threads, log
+                    WhisperModel, model_size, "cpu", "int8", cpu_threads, log,
+                    progress=progress, cancel_event=cancel_event,
                 )
                 _MODELS[cache_key] = model
 
         try:
-            words, info = _run_with_model(model, active_device)
+            words, info = _run_with_model(model, active_device, effective_input)
         except CancelledError:
             raise
         except Exception as exc:
@@ -516,11 +639,14 @@ def transcribe_words(
             active_device = "cpu"
             cache_key = (model_size, "cpu", "int8", int(cpu_threads))
             model = _load_whisper_model(
-                WhisperModel, model_size, "cpu", "int8", cpu_threads, log
+                WhisperModel, model_size, "cpu", "int8", cpu_threads, log,
+                progress=progress, cancel_event=cancel_event,
             )
             _MODELS[cache_key] = model
-            words, info = _run_with_model(model, "cpu")
+            words, info = _run_with_model(model, "cpu", effective_input)
     finally:
+        if tmp_wav is not None:
+            tmp_wav.unlink(missing_ok=True)
         # Освобождаем модель из VRAM/RAM до старта тяжёлого рендера FFmpeg.
         if not using_mock:
             _MODELS.pop(cache_key, None)
