@@ -1,20 +1,60 @@
-import React from "react";
-import { FolderOpen, RefreshCw, Trash2 } from "lucide-react";
+import React, { useState } from "react";
+import { ArrowUpToLine, Check, FolderOpen, Pencil, Play, RefreshCw, Trash2, X, Zap } from "lucide-react";
 import type { Project } from "../types";
 
 interface Props {
   projects: Project[];
   onRefresh: () => void;
   onOpenProject: (projectId: string) => void;
+  onRenameProject: (projectId: string, title: string) => Promise<void>;
+  onResumeProject: (projectId: string) => void;
+  onPrioritizeProject: (projectId: string, forceNow: boolean) => Promise<void>;
+  onCancelProject: (projectId: string) => Promise<void>;
   onDeleteProject: (projectId: string) => void;
 }
+
+const STATUS_LABEL: Record<string, string> = {
+  queued: "В очереди",
+  running: "В работе",
+  ready: "Готов",
+  cancelled: "Отменено",
+  interrupted: "Прервано",
+  error: "Ошибка",
+  failed: "Ошибка",
+};
 
 export const ProjectsView: React.FC<Props> = ({
   projects,
   onRefresh,
   onOpenProject,
+  onRenameProject,
+  onResumeProject,
+  onPrioritizeProject,
+  onCancelProject,
   onDeleteProject,
 }) => {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
+  const [renameErr, setRenameErr] = useState("");
+
+  const startRename = (p: Project) => {
+    setEditingId(p.id);
+    setDraftTitle(p.title);
+    setRenameErr("");
+  };
+
+  const commitRename = async (projectId: string) => {
+    const clean = draftTitle.trim();
+    if (!clean) return;
+    setRenameErr("");
+    try {
+      await onRenameProject(projectId, clean);
+      setEditingId(null);
+    } catch (e) {
+      setRenameErr((e as Error).message);
+    }
+  };
+
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#0D0F14]">
       <div className="max-w-5xl mx-auto space-y-4">
@@ -35,60 +75,177 @@ export const ProjectsView: React.FC<Props> = ({
           </button>
         </div>
 
+        {renameErr && (
+          <div className="text-xs text-red-400 bg-red-950/30 border border-red-900/40 rounded-xl px-3 py-2">
+            {renameErr}
+          </div>
+        )}
+
         {projects.length === 0 ? (
           <div className="rounded-2xl border border-[#232838] bg-[#151821] p-10 text-center text-sm text-slate-500">
             Проектов пока нет. Запустите первую нарезку во вкладке «Студия».
           </div>
         ) : (
           <div className="space-y-2.5">
-            {projects.map((p) => (
-              <div
-                key={p.id}
-                className="rounded-xl border border-[#232838] bg-[#151821] p-4 flex items-center justify-between gap-4 hover:border-slate-600 transition"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-white truncate">{p.title}</span>
-                    <span
-                      className={`text-[11px] px-2 py-0.5 rounded-full border ${
-                        p.status === "ready"
-                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                          : p.status === "error"
-                          ? "bg-red-500/15 border-red-500/40 text-red-300"
-                          : "bg-violet-500/15 border-violet-500/40 text-violet-300"
-                      }`}
-                    >
-                      {p.status}
-                    </span>
+            {projects.map((p) => {
+              const isEditing = editingId === p.id;
+              const resumable =
+                p.status === "error" ||
+                p.status === "failed" ||
+                p.status === "cancelled" ||
+                p.status === "interrupted";
+              const isQueued = p.status === "queued";
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-xl border border-[#232838] bg-[#151821] p-4 flex items-center justify-between gap-4 hover:border-slate-600 transition"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2">
+                      {isEditing ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void commitRename(p.id);
+                          }}
+                          className="flex items-center gap-1.5 flex-1 max-w-md"
+                        >
+                          <input
+                            type="text"
+                            value={draftTitle}
+                            onChange={(e) => setDraftTitle(e.target.value)}
+                            autoFocus
+                            className="flex-1 bg-[#0D0F14] border border-violet-500 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            className="p-1 rounded-md bg-emerald-600 text-white"
+                            title="Сохранить название"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            className="p-1 rounded-md bg-[#1C2130] text-slate-300"
+                            title="Отмена"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <span className="text-sm font-semibold text-white truncate">{p.title}</span>
+                          <button
+                            type="button"
+                            onClick={() => startRename(p)}
+                            className="p-1 rounded-md text-slate-500 hover:text-white hover:bg-[#1C2130] shrink-0"
+                            title="Переименовать проект"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${
+                          p.status === "ready"
+                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                            : p.status === "error" || p.status === "failed"
+                            ? "bg-red-500/15 border-red-500/40 text-red-300"
+                            : p.status === "cancelled" || p.status === "interrupted"
+                            ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                            : "bg-violet-500/15 border-violet-500/40 text-violet-300"
+                        }`}
+                      >
+                        {isQueued && p.queue_position
+                          ? `${STATUS_LABEL[p.status] || p.status} (#${p.queue_position})`
+                          : STATUS_LABEL[p.status] || p.status}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-400 truncate">{p.source_url_or_path}</div>
+                    {p.output_dir && (
+                      <div className="text-[11px] text-slate-500 truncate" title={p.output_dir}>
+                        Папка: {p.output_dir}
+                      </div>
+                    )}
+                    <div className="text-[11px] text-slate-500 flex items-center gap-3">
+                      <span>Клипов: {p.ready_count ?? 0} / {p.clip_count ?? 0}</span>
+                      <span>
+                        Источник:{" "}
+                        {p.source_mode === "movies"
+                          ? "🎬 Фильмы"
+                          : p.source_mode === "stream_vod" || p.source_mode === "stream"
+                          ? "Стрим (VOD)"
+                          : "Видео"}
+                      </span>
+                      <span>{new Date(p.created_at).toLocaleString()}</span>
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-400 truncate">{p.source_url_or_path}</div>
-                  <div className="text-[11px] text-slate-500 flex items-center gap-3">
-                    <span>Клипов: {p.ready_count ?? 0} / {p.clip_count ?? 0}</span>
-                    <span>Режим: {p.source_mode}</span>
-                    <span>{new Date(p.created_at).toLocaleString()}</span>
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onOpenProject(p.id)}
-                    className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white flex items-center gap-1.5"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" />
-                    Открыть
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteProject(p.id)}
-                    className="p-2 rounded-xl bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-slate-400 hover:text-red-400"
-                    title="Удалить проект"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                    {isQueued && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void onPrioritizeProject(p.id, true)}
+                          className="px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-[#0D0F14] inline-flex items-center gap-1"
+                          title="Поставит текущую задачу на паузу с сохранением прогресса и сразу начнёт эту"
+                        >
+                          <Zap className="w-3.5 h-3.5" />
+                          Запустить сейчас
+                        </button>
+                        {(p.queue_position ?? 1) > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => void onPrioritizeProject(p.id, false)}
+                            className="px-2.5 py-1.5 rounded-xl bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-xs font-medium text-slate-200 inline-flex items-center gap-1"
+                            title="Переместить в начало очереди"
+                          >
+                            <ArrowUpToLine className="w-3.5 h-3.5" />
+                            В начало
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void onCancelProject(p.id)}
+                          className="p-2 rounded-xl bg-red-950/40 hover:bg-red-900/60 border border-red-800/40 text-red-300"
+                          title="Убрать из очереди"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                    {resumable && (
+                      <button
+                        type="button"
+                        onClick={() => onResumeProject(p.id)}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white flex items-center gap-1.5"
+                        title="Продолжить с места остановки"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Продолжить
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(p.id)}
+                      className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white flex items-center gap-1.5"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      Открыть
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteProject(p.id)}
+                      className="p-2 rounded-xl bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-slate-400 hover:text-red-400"
+                      title="Удалить проект"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

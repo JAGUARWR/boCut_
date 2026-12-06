@@ -12,12 +12,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from core import runtime, youtube_auth
+from core import network, runtime, source_cache, youtube_auth
 from core.youtube_auth import (  # noqa: F401
     detect_installed_browsers,
     format_netscape_cookies,
@@ -34,9 +35,19 @@ class StalledDownload(RuntimeError):
     """Скорость упала почти до нуля - переподключаемся к источнику."""
 
 
+class BrowserCookieError(RuntimeError):
+    """Ошибка чтения/расшифровки куки напрямую из браузера (DPAPI / lock / missing DB)."""
+
+
 class YouTubeBotCheckError(RuntimeError):
     """YouTube потребовал подтверждение / cookies."""
     code = "youtube_auth_required"
+
+
+YOUTUBE_AUTH_HINT_MSG = (
+    "YouTube запросил проверку на бота. Нажмите кнопку «🔑 Войти в YouTube» внутри программы "
+    "(чтение куки напрямую из Chrome/Edge заблокировано Windows)."
+)
 
 
 class YouTubeAuthRequiredError(YouTubeBotCheckError):
@@ -44,16 +55,10 @@ class YouTubeAuthRequiredError(YouTubeBotCheckError):
     code = "youtube_auth_required"
 
     def __init__(self, message: str | None = None) -> None:
-        super().__init__(
-            message
-            or "YouTube запросил проверку на бота. Войдите один раз — дальше приложение будет подтягивать всё само"
-        )
+        super().__init__(message or YOUTUBE_AUTH_HINT_MSG)
 
 
-YOUTUBE_BOT_CHECK_MSG = (
-    "YouTube запросил проверку на бота — войдите в YouTube в Настройках "
-    "или укажите cookies.txt / браузер (Firefox/Edge)"
-)
+YOUTUBE_BOT_CHECK_MSG = YOUTUBE_AUTH_HINT_MSG
 
 
 # Watchdog: trickle-зависание (скорость есть, но почти нулевая)
@@ -74,34 +79,13 @@ def _ffmpeg_bin(ffmpeg_location: Path) -> str:
 
 
 def _system_proxy() -> str | None:
-    """Прокси из env или системных настроек Windows.
+    """Прокси из env или системных настроек Windows (единый резолвер core.network).
 
     yt-dlp НЕ читает системный прокси Windows сам: без этого он ходит напрямую,
     а прямые TLS-соединения к YouTube из РФ обрываются (SSL EOF). Браузер при
     этом работает, потому что системный прокси использует он.
     """
-    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
-        value = os.environ.get(var)
-        if value:
-            return value
-    if sys.platform.startswith("win"):
-        try:
-            import winreg
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-            ) as key:
-                enable, _ = winreg.QueryValueEx(key, "ProxyEnable")
-                server, _ = winreg.QueryValueEx(key, "ProxyServer")
-            if enable and server:
-                if "=" in server:
-                    parts = dict(p.split("=", 1) for p in server.split(";") if "=" in p)
-                    server = parts.get("https") or parts.get("http") or ""
-                if server:
-                    return server if "://" in server else f"http://{server}"
-        except OSError:
-            pass
-    return None
+    return network.resolve_active_proxy()
 
 
 _NETWORK_MARKERS = (
@@ -138,6 +122,73 @@ def _is_bot_check_error(message: str) -> bool:
     return any(marker in low for marker in _BOT_CHECK_MARKERS)
 
 
+_CHROMIUM_DPAPI_BROWSERS = frozenset({
+    "chrome", "edge", "brave", "opera", "yandex", "vivaldi", "chromium",
+})
+
+
+def _clean_ytdlp_error(raw: str, max_chars: int = 800) -> str:
+    """Удаляет повторяющиеся подряд строки и дублирующиеся ERROR:-сообщения yt-dlp."""
+    deduped: list[str] = []
+    seen_errors: set[str] = set()
+    prev_norm = ""
+    for line in (raw or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        norm = s.lower()
+        if norm == prev_norm:
+            continue
+        if norm.startswith("error:"):
+            if norm in seen_errors:
+                continue
+            seen_errors.add(norm)
+        deduped.append(s)
+        prev_norm = norm
+    text = "\n".join(deduped).strip()
+    if len(text) > max_chars:
+        text = text[-max_chars:].lstrip()
+    return text
+
+
+def _is_browser_cookie_error(message: str, opts: dict | None = None) -> bool:
+    """Распознаёт сбои чтения куки из браузера (Chrome/Edge DPAPI, открытая БД, не найден профиль)."""
+    if opts is not None and not opts.get("cookiesfrombrowser"):
+        return False
+    low = (message or "").lower()
+    if "failed to decrypt with dpapi" in low or "dpapi" in low:
+        return True
+    if "cookie" in low and any(
+        marker in low for marker in (
+            "could not copy",
+            "could not find",
+            "cookie database",
+            "cookies database",
+            "permissionerror",
+            "permission denied",
+            "database is locked",
+            "sqlite3.operationalerror",
+        )
+    ):
+        return True
+    return False
+
+
+def _reraise_if_fatal_ytdlp_error(exc: Exception, opts_run: dict) -> str:
+    """Классифицирует ошибку yt-dlp (DPAPI/куки, антибот или несетевой сбой) и очищает дубли."""
+    raw_msg = str(exc)
+    clean_msg = _clean_ytdlp_error(raw_msg) or raw_msg
+    if _is_browser_cookie_error(clean_msg, opts_run):
+        raise BrowserCookieError(clean_msg) from exc
+    if _is_bot_check_error(clean_msg):
+        raise YouTubeBotCheckError(clean_msg) from exc
+    if not _is_network_error(clean_msg):
+        if clean_msg != raw_msg:
+            raise RuntimeError(clean_msg) from exc
+        raise exc
+    return clean_msg
+
+
 def detect_js_runtime() -> str | None:
     """Определяет доступный JS-рантайм ('deno' | 'node' | None)."""
     if runtime.find_deno():
@@ -147,8 +198,33 @@ def detect_js_runtime() -> str | None:
     return None
 
 
+YTDLP_EXE_RELEASE_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+SLOW_SPEED_WARN_BPS = 300 * 1024
+SLOW_SPEED_WARN_SECONDS = 20.0
+
+_QUALITY_FORMAT_MAP = {
+    "720p": "bestvideo[height<=720]+bestaudio/best[height<=720]/bv*[height<=720]+ba/b[height<=720]/best",
+    "1080p": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bv*[height<=1080]+ba/b[height<=1080]/best",
+    "max": "bestvideo+bestaudio/best/bv*+ba/b",
+}
+
+
+def normalize_max_quality(value: str | None) -> str:
+    raw = (value or "").strip().lower()
+    if raw in ("720", "720p"):
+        return "720p"
+    if raw in ("max", "макс", "best", "4k", "2160p"):
+        return "max"
+    return "1080p"
+
+
+def format_for_quality(max_quality: str | None = None) -> str:
+    q = normalize_max_quality(max_quality if max_quality is not None else os.environ.get("YTDLP_MAX_QUALITY"))
+    return _QUALITY_FORMAT_MAP[q]
+
+
 def build_ytdlp_opts(extra: dict | None = None) -> dict:
-    """Единый билдер опций yt-dlp: прокси, cookies (.env), JS-рантайм, пауза."""
+    """Единый билдер опций yt-dlp: прокси, cookies (.env), JS-рантайм, IPv4 и ускорение."""
     opts: dict = {
         "noplaylist": True,
         "quiet": True,
@@ -156,7 +232,11 @@ def build_ytdlp_opts(extra: dict | None = None) -> dict:
         "retries": 3,
         "fragment_retries": 5,
         "socket_timeout": 30,
-        "sleep_interval_requests": 1,
+        "continuedl": True,
+        "concurrent_fragment_downloads": 8,
+        "force_ipv4": True,
+        "source_address": "0.0.0.0",
+        "http_chunk_size": 10 * 1024 * 1024,
     }
     proxy = _system_proxy()
     if proxy:
@@ -198,7 +278,49 @@ def _fmt_eta(seconds: float | None) -> str:
     return f"~{m}м {s:02d}с"
 
 
-def _format_dl_status(label: str, d: dict) -> tuple[str, float | None]:
+def _parse_speed_bps(value_str: str | None, unit_str: str | None) -> float:
+    if not value_str or not unit_str:
+        return 0.0
+    try:
+        val = float(value_str)
+    except (TypeError, ValueError):
+        return 0.0
+    if val <= 0:
+        return 0.0
+    u = unit_str.strip().lower()
+    if u.startswith(("g",)):
+        return val * 1024 * 1024 * 1024
+    if u.startswith(("m",)):
+        return val * 1024 * 1024
+    if u.startswith(("k",)):
+        return val * 1024
+    return val
+
+
+class _LowSpeedTracker:
+    """Отслеживает стабильно низкую скорость (< 300 КБ/с дольше 20 с) для подсказки про VPN."""
+
+    def __init__(
+        self,
+        threshold_bps: float = SLOW_SPEED_WARN_BPS,
+        min_seconds: float = SLOW_SPEED_WARN_SECONDS,
+    ) -> None:
+        self.threshold_bps = float(threshold_bps)
+        self.min_seconds = float(min_seconds)
+        self.low_since: float | None = None
+
+    def update(self, speed_bps: float, now: float | None = None) -> bool:
+        t = time.monotonic() if now is None else now
+        if speed_bps > 0 and speed_bps < self.threshold_bps:
+            if self.low_since is None:
+                self.low_since = t
+            return (t - self.low_since) >= self.min_seconds
+        if speed_bps >= self.threshold_bps:
+            self.low_since = None
+        return False
+
+
+def _format_dl_status(label: str, d: dict, *, slow_warn: bool = False) -> tuple[str, float | None]:
     total = float(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
     got = float(d.get("downloaded_bytes") or 0)
     frac = min(got / total, 1.0) if total > 0 else None
@@ -213,6 +335,8 @@ def _format_dl_status(label: str, d: dict) -> tuple[str, float | None]:
     eta = _fmt_eta(d.get("eta"))
     if eta:
         parts.append(eta)
+    if slow_warn:
+        parts.append("⚠ низкая скорость сети")
     return " · ".join(parts), frac
 
 
@@ -225,8 +349,33 @@ _CLI_PROGRESS_RE = re.compile(
 )
 
 
+def _format_cli_progress(
+    match: re.Match[str],
+    label: str = "Загрузка:",
+    *,
+    slow_warn: bool = False,
+) -> tuple[str, float, float]:
+    pct = min(max(float(match.group("pct")) / 100.0, 0.0), 1.0)
+    bps = _parse_speed_bps(match.group("speed"), match.group("sunit"))
+    parts = [f"{label} {pct:.0%}"]
+    spd_txt = _fmt_speed(bps)
+    if spd_txt:
+        parts.append(spd_txt)
+    elif match.group("speed") and match.group("sunit"):
+        parts.append(f"{match.group('speed')}{match.group('sunit')}")
+    if match.group("total"):
+        parts.append(f"{match.group('total')}{match.group('tunit')}")
+    if match.group("eta"):
+        parts.append(f"ETA {match.group('eta')}")
+    if slow_warn:
+        parts.append("⚠ низкая скорость сети")
+    return " · ".join(parts), pct, bps
+
+
 def _require_ytdlp_exe() -> str:
-    exe = runtime.find_ytdlp()
+    from core import paths
+
+    exe = paths.find_ytdlp()
     if not exe:
         raise RuntimeError(
             "Не найден yt-dlp.exe (ни в %LocalAppData%\\boCut\\bin, ни рядом с приложением). "
@@ -264,6 +413,14 @@ def _build_cli_args(opts: dict, *, clients: dict | None = None, is_probe: bool =
         "--fragment-retries", str(opts.get("fragment_retries", 5)),
         "--socket-timeout", str(opts.get("socket_timeout", 30)),
     ]
+    if opts.get("force_ipv4", True):
+        args.append("--force-ipv4")
+    if not is_probe:
+        args.append("--continue")
+        chunk_bytes = opts.get("http_chunk_size")
+        if chunk_bytes:
+            chunk_str = "10M" if int(chunk_bytes) == 10 * 1024 * 1024 else str(int(chunk_bytes))
+            args += ["--http-chunk-size", chunk_str]
     if not is_probe and opts.get("sleep_interval_requests"):
         args += ["--sleep-requests", str(opts["sleep_interval_requests"])]
     if opts.get("proxy"):
@@ -304,6 +461,8 @@ def _run_ytdlp_cli(
     progress: Callable[[float], None] | None = None,
     status_cb: Callable[[str, float | None], None] | None = None,
     label: str = "Загрузка:",
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
 ) -> str:
     proc = subprocess.Popen(
         [ytdlp_exe, *args],
@@ -315,13 +474,33 @@ def _run_ytdlp_cli(
         env=_cli_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
+    if register_process is not None:
+        try:
+            register_process(proc)
+        except Exception:
+            pass
+
+    stop_watch = threading.Event()
+    if cancel_event is not None:
+        def _cancel_watcher() -> None:
+            while not stop_watch.is_set() and proc.poll() is None:
+                if cancel_event.is_set():
+                    runtime.kill_process_tree(proc)
+                    return
+                if cancel_event.wait(0.2):
+                    runtime.kill_process_tree(proc)
+                    return
+
+        threading.Thread(target=_cancel_watcher, daemon=True, name="ytdlp-cancel-watch").start()
+
     lines: list[str] = []
     last_emit = 0.0
+    slow_tracker = _LowSpeedTracker()
     try:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
             if cancel_event is not None and cancel_event.is_set():
-                proc.terminate()
+                runtime.kill_process_tree(proc)
                 raise DownloadCancelled("Скачивание отменено пользователем")
             line = raw_line.strip()
             if not line:
@@ -329,31 +508,32 @@ def _run_ytdlp_cli(
             lines.append(line)
             m = _CLI_PROGRESS_RE.search(line)
             if m:
-                pct = min(max(float(m.group("pct")) / 100.0, 0.0), 1.0)
+                bps = _parse_speed_bps(m.group("speed"), m.group("sunit"))
+                now = time.monotonic()
+                is_slow = slow_tracker.update(bps, now)
+                status_text, pct, _ = _format_cli_progress(m, label=label, slow_warn=is_slow)
                 if progress:
                     progress(pct)
-                now = time.monotonic()
-                if status_cb and (now - last_emit >= 0.35 or pct >= 1.0):
+                if status_cb and (now - last_emit >= 0.35 or pct >= 1.0 or is_slow):
                     last_emit = now
-                    parts = [f"{label} {pct:.0%}"]
-                    if m.group("speed"):
-                        parts.append(f"{m.group('speed')}{m.group('sunit')}")
-                    if m.group("total"):
-                        parts.append(f"{m.group('total')}{m.group('tunit')}")
-                    if m.group("eta"):
-                        parts.append(f"ETA {m.group('eta')}")
-                    status_cb(" · ".join(parts), pct)
+                    status_cb(status_text, pct)
         rc = proc.wait()
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Скачивание отменено пользователем")
     except DownloadCancelled:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        runtime.kill_process_tree(proc)
         raise
-    out = "\n".join(lines)
+    finally:
+        stop_watch.set()
+        if unregister_process is not None:
+            try:
+                unregister_process(proc)
+            except Exception:
+                pass
+    clean_out = _clean_ytdlp_error("\n".join(lines))
     if rc != 0:
-        raise RuntimeError(out[-800:] or f"yt-dlp завершился с кодом {rc}")
-    return out
+        raise RuntimeError(clean_out or f"yt-dlp завершился с кодом {rc}")
+    return "\n".join(lines)
 
 
 _cached_ytdlp_version: str | None = None
@@ -364,7 +544,9 @@ def get_ytdlp_version(force_refresh: bool = False) -> str:
     if _cached_ytdlp_version and not force_refresh:
         return _cached_ytdlp_version
     if runtime.is_frozen():
-        exe = runtime.find_ytdlp()
+        from core import paths
+
+        exe = paths.find_ytdlp()
         if not exe:
             return ""
         from utils.system_check import run_hidden
@@ -382,22 +564,54 @@ def get_ytdlp_version(force_refresh: bool = False) -> str:
         return ""
 
 
+def _download_ytdlp_exe_to_user_bin() -> str:
+    """Скачивает свежий yt-dlp.exe в USER_DATA_DIR/bin/yt-dlp.exe с проверкой --version."""
+    import httpx
+    from utils.system_check import run_hidden
+
+    runtime.ensure_user_data_ready()
+    bin_dir = runtime.user_data_dir() / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    dst = bin_dir / ("yt-dlp.exe" if sys.platform.startswith("win") else "yt-dlp")
+    tmp = bin_dir / ("yt-dlp.new.exe" if sys.platform.startswith("win") else "yt-dlp.new")
+
+    proxy = _system_proxy()
+    client_kw: dict = {"follow_redirects": True, "timeout": 180.0}
+    if proxy:
+        client_kw["proxy"] = proxy
+    try:
+        with httpx.Client(**client_kw) as client:
+            with client.stream("GET", YTDLP_EXE_RELEASE_URL, headers={"User-Agent": "boCut-Studio"}) as resp:
+                resp.raise_for_status()
+                with tmp.open("wb") as fh:
+                    for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                        if chunk:
+                            fh.write(chunk)
+        if not tmp.is_file() or tmp.stat().st_size < 1_000_000:
+            raise RuntimeError("Скачанный файл yt-dlp.exe повреждён или слишком мал")
+        ver_proc = run_hidden([str(tmp), "--version"], capture_output=True, text=True, timeout=20)
+        ver = (ver_proc.stdout or "").strip()
+        if ver_proc.returncode != 0 or not ver:
+            raise RuntimeError(
+                f"Проверка yt-dlp.exe --version не пройдена: {(ver_proc.stderr or ver_proc.stdout or '')[:200]}"
+            )
+        tmp.replace(dst)
+        return ver
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 def update_ytdlp_binary() -> str:
     global _cached_ytdlp_version
 
     if runtime.is_frozen():
-        runtime.ensure_user_data_ready()
-        exe = _require_ytdlp_exe()
-        proc = subprocess.run(
-            [exe, "-U"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=180,
-            **runtime.subprocess_hidden_kwargs(),
-        )
-        if proc.returncode != 0:
-            raise RuntimeError((proc.stderr or proc.stdout or "yt-dlp -U error")[-400:])
-        _cached_ytdlp_version = None
-        return get_ytdlp_version(force_refresh=True)
+        ver = _download_ytdlp_exe_to_user_bin()
+        _cached_ytdlp_version = ver
+        return ver
 
     proc = subprocess.run(
         [sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"],
@@ -437,16 +651,11 @@ def _run_with_youtube_bypass(
     *,
     cancel_event=None,
 ):
-    """Запускает runner(opts); при антиботе YouTube проходит уровни 1 -> 2 -> 3."""
-    try:
-        return runner(base_opts)
-    except DownloadCancelled:
-        raise
-    except YouTubeBotCheckError as first_err:
-        if not _is_youtube_url(url):
-            raise
+    """Запускает runner(opts); обрабатывает DPAPI/ошибки куки браузера и уровни обхода YouTube."""
+
+    def _run_youtube_levels(opts_seed: dict, err_cause: Exception):
         # Уровень 1: клиент tv,android_vr без куки
-        lvl1 = {k: v for k, v in base_opts.items() if k not in ("cookiefile", "cookiesfrombrowser")}
+        lvl1 = {k: v for k, v in opts_seed.items() if k not in ("cookiefile", "cookiesfrombrowser")}
         lvl1["extractor_args"] = {"youtube": {"player_client": ["tv", "android_vr"]}}
         log("YouTube запросил проверку — пробую клиент tv,android_vr (уровень 1)…")
         try:
@@ -454,16 +663,19 @@ def _run_with_youtube_bypass(
         except DownloadCancelled:
             raise
         except Exception as e1:
-            log(f"Уровень 1 не прошёл: {str(e1)[:120]}")
+            log(f"Уровень 1 не прошёл: {_clean_ytdlp_error(str(e1), 120)}")
 
-        # Уровень 2: тихий перебор реально установленных браузеров на ПК
-        tried_browser = (base_opts.get("cookiesfrombrowser") or ("",))[0]
+        # Уровень 2: автоматический перебор только безопасных не-DPAPI браузеров (Firefox);
+        # Chrome/Edge/Brave/Opera/Yandex на Windows не подставляем автоматически из-за DPAPI.
+        tried_browser = (opts_seed.get("cookiesfrombrowser") or ("",))[0]
         for browser in detect_installed_browsers():
             if cancel_event is not None and cancel_event.is_set():
                 raise DownloadCancelled("Скачивание отменено пользователем")
             if browser == tried_browser:
                 continue
-            lvl2 = {k: v for k, v in base_opts.items() if k not in ("cookiefile", "extractor_args")}
+            if sys.platform.startswith("win") and browser.lower() in _CHROMIUM_DPAPI_BROWSERS:
+                continue
+            lvl2 = {k: v for k, v in opts_seed.items() if k not in ("cookiefile", "extractor_args")}
             lvl2["cookiesfrombrowser"] = (browser,)
             lvl2["socket_timeout"] = 15
             log(f"Пробую куки из установленного браузера {browser} (уровень 2)…")
@@ -475,9 +687,34 @@ def _run_with_youtube_bypass(
             except DownloadCancelled:
                 raise
             except Exception as e2:
-                log(f"Браузер {browser} не подошёл: {str(e2)[:100]}")
+                log(f"Браузер {browser} не подошёл: {_clean_ytdlp_error(str(e2), 100)}")
 
-        raise YouTubeAuthRequiredError() from first_err
+        raise YouTubeAuthRequiredError(YOUTUBE_AUTH_HINT_MSG) from err_cause
+
+    try:
+        return runner(base_opts)
+    except DownloadCancelled:
+        raise
+    except BrowserCookieError as cookie_err:
+        log(
+            "Не удалось прочитать куки из браузера (защита Chrome/Edge DPAPI) — "
+            "пробую скачать без куки браузера…"
+        )
+        no_browser_opts = {k: v for k, v in base_opts.items() if k != "cookiesfrombrowser"}
+        try:
+            return runner(no_browser_opts)
+        except DownloadCancelled:
+            raise
+        except YouTubeBotCheckError as bot_err:
+            if not _is_youtube_url(url):
+                raise YouTubeAuthRequiredError(YOUTUBE_AUTH_HINT_MSG) from bot_err
+            return _run_youtube_levels(no_browser_opts, bot_err)
+        except BrowserCookieError:
+            raise RuntimeError(_clean_ytdlp_error(str(cookie_err))) from cookie_err
+    except YouTubeBotCheckError as first_err:
+        if not _is_youtube_url(url):
+            raise
+        return _run_youtube_levels(base_opts, first_err)
 
 
 def download_video(
@@ -488,137 +725,182 @@ def download_video(
     log: Callable[[str], None] | None = None,
     cancel_event=None,
     status_cb: Callable[[str, float | None], None] | None = None,
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
+    max_quality: str | None = None,
+    use_cache: bool = True,
 ) -> Path:
     temp_dir.mkdir(parents=True, exist_ok=True)
     log = log or (lambda _msg: None)
     _ensure_ffmpeg_path(ffmpeg_location)
 
+    probe_bin = ffmpeg_location / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+    probe_str = str(probe_bin) if probe_bin.is_file() else None
+    cache_key = source_cache.canonical_source_key(url)
+    if use_cache:
+        hit = source_cache.lookup_cached_video(url, max_quality=max_quality, ffprobe=probe_str)
+        if hit is not None:
+            log("Исходник найден в кэше — загрузка пропущена")
+            if progress:
+                progress(1.0)
+            return hit.video_path
+
     options = build_ytdlp_opts({
-        "format": "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
+        "format": format_for_quality(max_quality),
         "outtmpl": str(temp_dir / "%(id)s.%(ext)s"),
         # Куски HLS/.part и внутренний temp yt-dlp - строго на диск хранения.
         "paths": {"home": str(temp_dir), "temp": str(temp_dir)},
         "merge_output_format": "mp4",
         "ffmpeg_location": str(ffmpeg_location),
-        "concurrent_fragment_downloads": 4,
+        "concurrent_fragment_downloads": 8,
     })
     if options.get("proxy"):
         log(f"Прокси: {options['proxy']}")
     log(f"Скачивание: {url}")
 
-    if runtime.is_frozen():
-        ytdlp_exe = _require_ytdlp_exe()
+    def _do_download() -> Path:
+        if runtime.is_frozen():
+            ytdlp_exe = _require_ytdlp_exe()
 
-        def _frozen_attempt(opts_run: dict) -> Path:
+            def _frozen_attempt(opts_run: dict) -> Path:
+                last_error: Exception | None = None
+                attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
+                for round_no in range(2):
+                    for clients in attempts:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise DownloadCancelled("Скачивание отменено пользователем")
+                        cli_args = _build_cli_args(opts_run, clients=clients) + [
+                            "--newline", "--progress", "--print", "after_move:filepath", url,
+                        ]
+                        try:
+                            out = _run_ytdlp_cli(
+                                ytdlp_exe, cli_args, cancel_event=cancel_event,
+                                progress=progress, status_cb=status_cb, label="Скачивание:",
+                                register_process=register_process,
+                                unregister_process=unregister_process,
+                            )
+                            for line in reversed(out.splitlines()):
+                                cand = Path(line.strip())
+                                if cand.is_file():
+                                    return cand
+                            files = [p for p in temp_dir.glob("*") if p.is_file() and p.suffix not in (".part", ".ytdl")]
+                            if files:
+                                return max(files, key=lambda p: p.stat().st_mtime)
+                            raise RuntimeError("yt-dlp.exe завершился, но файл видео не найден")
+                        except DownloadCancelled:
+                            raise
+                        except Exception as exc:
+                            last_error = exc
+                            message = _reraise_if_fatal_ytdlp_error(exc, opts_run)
+                            label = ",".join(clients["player_client"]) if clients else "default"
+                            log(f"Сетевой сбой (клиент {label}): {message[:140]}")
+                            if round_no == 0:
+                                log("Пробую другой клиент YouTube…")
+                            if cancel_event is not None:
+                                if cancel_event.wait(2.0):
+                                    raise DownloadCancelled("Скачивание отменено пользователем")
+                            else:
+                                time.sleep(2.0)
+                raise RuntimeError(
+                    "YouTube оборвал соединение (SSL/сеть) во всех попытках. Последняя ошибка: "
+                    + str(last_error)[:300]
+                )
+
+            return _run_with_youtube_bypass(url, options, _frozen_attempt, log, cancel_event=cancel_event)
+
+        import yt_dlp
+
+        # При работе через Python API yt-dlp проверяет наличие ffmpeg для
+        # фрагментов/слияния только по PATH, игнорируя ffmpeg_location
+        # (FFmpegFD.available создаёт FFmpegPostProcessor без параметров).
+        last_emit = {"t": 0.0}
+        slow_tracker = _LowSpeedTracker()
+
+        def hook(d: dict) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelled("Скачивание отменено пользователем")
+            if d["status"] == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                if total and progress:
+                    progress(min(d.get("downloaded_bytes", 0) / total, 1.0))
+                if status_cb:
+                    now = time.monotonic()
+                    bps = float(d.get("speed") or 0)
+                    is_slow = slow_tracker.update(bps, now)
+                    if now - last_emit["t"] >= 0.35 or is_slow:
+                        last_emit["t"] = now
+                        msg, frac = _format_dl_status("Скачивание:", d, slow_warn=is_slow)
+                        status_cb(msg, frac)
+            elif d["status"] == "finished":
+                log("Скачивание завершено, объединение потоков…")
+                if status_cb:
+                    status_cb("Объединение видео и аудио…", 1.0)
+
+        options["progress_hooks"] = [hook]
+
+        def _py_attempt(opts_run: dict) -> Path:
             last_error: Exception | None = None
             attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
             for round_no in range(2):
                 for clients in attempts:
                     if cancel_event is not None and cancel_event.is_set():
                         raise DownloadCancelled("Скачивание отменено пользователем")
-                    cli_args = _build_cli_args(opts_run, clients=clients) + [
-                        "--newline", "--progress", "--print", "after_move:filepath", url,
-                    ]
+                    opts = dict(opts_run)
+                    if clients:
+                        opts["extractor_args"] = {"youtube": clients}
                     try:
-                        out = _run_ytdlp_cli(
-                            ytdlp_exe, cli_args, cancel_event=cancel_event,
-                            progress=progress, status_cb=status_cb, label="Скачивание:",
-                        )
-                        for line in reversed(out.splitlines()):
-                            cand = Path(line.strip())
-                            if cand.is_file():
-                                return cand
-                        files = [p for p in temp_dir.glob("*") if p.is_file() and p.suffix not in (".part", ".ytdl")]
-                        if files:
-                            return max(files, key=lambda p: p.stat().st_mtime)
-                        raise RuntimeError("yt-dlp.exe завершился, но файл видео не найден")
+                        with yt_dlp.YoutubeDL(opts) as ydl:
+                            info = ydl.extract_info(url, download=True)
+                        downloads = info.get("requested_downloads") or []
+                        if downloads and downloads[0].get("filepath"):
+                            return Path(downloads[0]["filepath"])
+                        return Path(ydl.prepare_filename(info))
                     except DownloadCancelled:
                         raise
                     except Exception as exc:
                         last_error = exc
-                        message = str(exc)
-                        if _is_bot_check_error(message):
-                            raise YouTubeBotCheckError(message) from exc
-                        if not _is_network_error(message):
-                            raise
+                        message = _reraise_if_fatal_ytdlp_error(exc, opts_run)
                         label = ",".join(clients["player_client"]) if clients else "default"
                         log(f"Сетевой сбой (клиент {label}): {message[:140]}")
                         if round_no == 0:
                             log("Пробую другой клиент YouTube…")
-                        time.sleep(2.0)
+                        if cancel_event is not None:
+                            if cancel_event.wait(2.0):
+                                raise DownloadCancelled("Скачивание отменено пользователем")
+                        else:
+                            time.sleep(2.0)
             raise RuntimeError(
-                "YouTube оборвал соединение (SSL/сеть) во всех попытках. Последняя ошибка: "
+                "YouTube оборвал соединение (SSL/сеть) во всех попытках. "
+                "Часто это VPN или провайдер: попробуйте ещё раз, другую сеть "
+                "или пустите YouTube мимо VPN. Последняя ошибка: "
                 + str(last_error)[:300]
             )
 
-        return _run_with_youtube_bypass(url, options, _frozen_attempt, log, cancel_event=cancel_event)
+        return _run_with_youtube_bypass(url, options, _py_attempt, log, cancel_event=cancel_event)
 
-    import yt_dlp
+    if not use_cache:
+        return _do_download()
 
-    # При работе через Python API yt-dlp проверяет наличие ffmpeg для
-    # фрагментов/слияния только по PATH, игнорируя ffmpeg_location
-    # (FFmpegFD.available создаёт FFmpegPostProcessor без параметров).
-    last_emit = {"t": 0.0}
-
-    def hook(d: dict) -> None:
-        if cancel_event is not None and cancel_event.is_set():
-            raise DownloadCancelled("Скачивание отменено пользователем")
-        if d["status"] == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate")
-            if total and progress:
-                progress(min(d.get("downloaded_bytes", 0) / total, 1.0))
-            if status_cb:
-                now = time.monotonic()
-                if now - last_emit["t"] >= 0.35:
-                    last_emit["t"] = now
-                    msg, frac = _format_dl_status("Скачивание:", d)
-                    status_cb(msg, frac)
-        elif d["status"] == "finished":
-            log("Скачивание завершено, объединение потоков…")
-            if status_cb:
-                status_cb("Объединение видео и аудио…", 1.0)
-
-    options["progress_hooks"] = [hook]
-
-    def _py_attempt(opts_run: dict) -> Path:
-        last_error: Exception | None = None
-        attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
-        for round_no in range(2):
-            for clients in attempts:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise DownloadCancelled("Скачивание отменено пользователем")
-                opts = dict(opts_run)
-                if clients:
-                    opts["extractor_args"] = {"youtube": clients}
-                try:
-                    with yt_dlp.YoutubeDL(opts) as ydl:
-                        info = ydl.extract_info(url, download=True)
-                    downloads = info.get("requested_downloads") or []
-                    if downloads and downloads[0].get("filepath"):
-                        return Path(downloads[0]["filepath"])
-                    return Path(ydl.prepare_filename(info))
-                except DownloadCancelled:
-                    raise
-                except Exception as exc:
-                    last_error = exc
-                    message = str(exc)
-                    if _is_bot_check_error(message):
-                        raise YouTubeBotCheckError(message) from exc
-                    if not _is_network_error(message):
-                        raise
-                    label = ",".join(clients["player_client"]) if clients else "default"
-                    log(f"Сетевой сбой (клиент {label}): {message[:140]}")
-                    if round_no == 0:
-                        log("Пробую другой клиент YouTube…")
-                    time.sleep(2.0)
-        raise RuntimeError(
-            "YouTube оборвал соединение (SSL/сеть) во всех попытках. "
-            "Часто это VPN или провайдер: попробуйте ещё раз, другую сеть "
-            "или пустите YouTube мимо VPN. Последняя ошибка: "
-            + str(last_error)[:300]
-        )
-
-    return _run_with_youtube_bypass(url, options, _py_attempt, log, cancel_event=cancel_event)
+    with source_cache.get_key_lock(cache_key):
+        hit2 = source_cache.lookup_cached_video(url, max_quality=max_quality, ffprobe=probe_str)
+        if hit2 is not None:
+            log("Исходник найден в кэше — загрузка пропущена")
+            if progress:
+                progress(1.0)
+            return hit2.video_path
+        downloaded = _do_download()
+        if downloaded.is_file() and downloaded.stat().st_size >= 1000:
+            cached = source_cache.store_cached_video(
+                url,
+                downloaded,
+                is_full=True,
+                max_quality=max_quality,
+                ffprobe=probe_str,
+                move=True,
+            )
+            source_cache.cleanup_source_cache(active_keys={cache_key})
+            return cached
+        return downloaded
 
 
 # --- Экономный режим стрима: сначала звук, затем только фрагменты клипов ------
@@ -642,11 +924,13 @@ def _make_hook(progress, cancel_event, timings: dict, status_cb=None, label: str
                     f"скорость ниже 45 КБ/с больше {STALL_SECONDS:.0f} с")
         else:
             timings["slow_since"] = None
+        tracker = timings.setdefault("low_tracker", _LowSpeedTracker())
+        is_slow_warn = tracker.update(speed, now)
         if progress and total:
             progress(min(pct, 1.0))
-        if status_cb and (now - timings.get("last_emit", 0.0) >= 0.35):
+        if status_cb and (now - timings.get("last_emit", 0.0) >= 0.35 or is_slow_warn):
             timings["last_emit"] = now
-            msg, frac = _format_dl_status(label, d)
+            msg, frac = _format_dl_status(label, d, slow_warn=is_slow_warn)
             status_cb(msg, frac)
     return hook
 
@@ -659,7 +943,7 @@ def _base_options(ffmpeg_location: Path, outtmpl: str, log) -> dict:
         "paths": {"home": home, "temp": home},
         "merge_output_format": "mp4",
         "ffmpeg_location": str(ffmpeg_location),
-        "concurrent_fragment_downloads": 4,
+        "concurrent_fragment_downloads": 8,
     })
     if options.get("proxy"):
         log(f"Прокси: {options['proxy']}")
@@ -668,7 +952,9 @@ def _base_options(ffmpeg_location: Path, outtmpl: str, log) -> dict:
 
 def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=None,
                           status_cb=None, label: str = "Загрузка:",
-                          section_range: tuple[float, float] | None = None):
+                          section_range: tuple[float, float] | None = None,
+                          register_process: Callable[[subprocess.Popen], None] | None = None,
+                          unregister_process: Callable[[subprocess.Popen], None] | None = None):
     """Перебор клиентов + переподключение при зависании скорости + автообход YouTube."""
     if runtime.is_frozen():
         ytdlp_exe = _require_ytdlp_exe()
@@ -689,20 +975,22 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                         _run_ytdlp_cli(
                             ytdlp_exe, cli_args, cancel_event=cancel_event,
                             progress=progress, status_cb=status_cb, label=label,
+                            register_process=register_process,
+                            unregister_process=unregister_process,
                         )
                         return {}
                     except DownloadCancelled:
                         raise
                     except Exception as exc:
                         last_error = exc
-                        message = str(exc)
-                        if _is_bot_check_error(message):
-                            raise YouTubeBotCheckError(message) from exc
-                        if not _is_network_error(message):
-                            raise
+                        message = _reraise_if_fatal_ytdlp_error(exc, opts_run)
                         cl_label = ",".join(clients["player_client"]) if clients else "default"
                         log(f"Сетевой сбой (клиент {cl_label}): {message[:140]}")
-                        time.sleep(2.0)
+                        if cancel_event is not None:
+                            if cancel_event.wait(2.0):
+                                raise DownloadCancelled("Скачивание отменено пользователем")
+                        else:
+                            time.sleep(2.0)
             raise RuntimeError(
                 "Загрузка не удалась во всех попытках (сеть/VPN). Последняя ошибка: "
                 + str(last_error)[:300]
@@ -732,17 +1020,21 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                 except StalledDownload as exc:
                     last_error = exc
                     log(f"Загрузка зависла: {exc}. Переподключаюсь…")
-                    time.sleep(2.0)
+                    if cancel_event is not None:
+                        if cancel_event.wait(2.0):
+                            raise DownloadCancelled("Скачивание отменено пользователем")
+                    else:
+                        time.sleep(2.0)
                 except Exception as exc:
                     last_error = exc
-                    message = str(exc)
-                    if _is_bot_check_error(message):
-                        raise YouTubeBotCheckError(message) from exc
-                    if not _is_network_error(message):
-                        raise
+                    message = _reraise_if_fatal_ytdlp_error(exc, opts_run)
                     cl_label = ",".join(clients["player_client"]) if clients else "default"
                     log(f"Сетевой сбой (клиент {cl_label}): {message[:140]}")
-                    time.sleep(2.0)
+                    if cancel_event is not None:
+                        if cancel_event.wait(2.0):
+                            raise DownloadCancelled("Скачивание отменено пользователем")
+                    else:
+                        time.sleep(2.0)
         raise RuntimeError(
             "Загрузка не удалась во всех попытках (сеть/VPN). Последняя ошибка: "
             + str(last_error)[:300]
@@ -759,6 +1051,8 @@ def download_audio(
     log: Callable[[str], None] | None = None,
     cancel_event=None,
     status_cb: Callable[[str, float | None], None] | None = None,
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
 ) -> Path:
     """Шаг 1 экономного режима: только аудиодорожка для Whisper и скоринга."""
     temp_dir.mkdir(parents=True, exist_ok=True)
@@ -766,7 +1060,12 @@ def download_audio(
     options = _base_options(ffmpeg_location, str(temp_dir / "audio.%(ext)s"), log)
     options["format"] = "ba[abr<=64]/ba[abr<=96]/ba/b[height<=360]/b"
     log(f"Скачивание только аудио (экономный режим): {url}")
-    _extract_with_retries(url, options, log, cancel_event, progress, status_cb=status_cb, label="Аудио:")
+    _extract_with_retries(
+        url, options, log, cancel_event, progress,
+        status_cb=status_cb, label="Аудио:",
+        register_process=register_process,
+        unregister_process=unregister_process,
+    )
     candidates = [p for p in temp_dir.glob("audio.*")
                   if p.suffix not in (".part", ".ytdl")]
     if not candidates:
@@ -803,6 +1102,9 @@ def download_sections(
     log: Callable[[str], None] | None = None,
     cancel_event=None,
     status_cb: Callable[[str, float | None], None] | None = None,
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
+    max_quality: str | None = None,
 ) -> list[Path]:
     """Шаг 2 экономного режима: по файлу на клип через download_ranges.
 
@@ -816,6 +1118,15 @@ def download_sections(
     for i, (start, end) in enumerate(ranges):
         if cancel_event is not None and cancel_event.is_set():
             raise DownloadCancelled("Скачивание отменено пользователем")
+        existing_sec = [
+            p for p in temp_dir.glob(f"section_{i:03d}.*")
+            if p.suffix not in (".part", ".ytdl") and p.is_file() and p.stat().st_size > 10000
+        ]
+        if existing_sec:
+            chosen_sec = max(existing_sec, key=lambda p: p.stat().st_size)
+            log(f"Фрагмент {i + 1}/{len(ranges)}: найден на диске ({chosen_sec.name}), пропускаю скачивание")
+            paths.append(chosen_sec)
+            continue
         log(f"Фрагмент {i + 1}/{len(ranges)}: {start:.1f}-{end:.1f} с")
         out_mp4 = temp_dir / f"section_{i:03d}.mp4"
         if direct:
@@ -823,12 +1134,12 @@ def download_sections(
             paths.append(out_mp4)
             continue
         options = _base_options(ffmpeg_location, str(temp_dir / f"section_{i:03d}.%(ext)s"), log)
-        options["format"] = "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b"
+        options["format"] = format_for_quality(max_quality)
         if not runtime.is_frozen():
             from yt_dlp.utils import download_range_func
             options["download_ranges"] = download_range_func(None, [(start, end)])
         options["force_keyframes_at_cuts"] = True
-        options["concurrent_fragment_downloads"] = 2
+        options["concurrent_fragment_downloads"] = 8
 
         def frag_progress(f: float, i: int = i) -> None:
             if progress:
@@ -841,13 +1152,66 @@ def download_sections(
 
         _extract_with_retries(url, options, log, cancel_event, frag_progress,
                               status_cb=frag_status, label="",
-                              section_range=(start, end))
+                              section_range=(start, end),
+                              register_process=register_process,
+                              unregister_process=unregister_process)
         candidates = [p for p in temp_dir.glob(f"section_{i:03d}.*")
                       if p.suffix not in (".part", ".ytdl")]
         if not candidates:
             raise RuntimeError(f"Не удалось скачать фрагмент {i + 1}.")
         paths.append(max(candidates, key=lambda p: p.stat().st_size))
     return paths
+
+
+def probe_media_metadata(url: str, timeout: float = 8.0) -> dict:
+    """Быстро получает метаданные (title, uploader, channel) по URL без скачивания видео."""
+    src = (url or "").strip()
+    if not src or not src.lower().startswith(("http://", "https://")):
+        return {}
+    options = build_ytdlp_opts({
+        "skip_download": True,
+        "ignore_no_formats_error": True,
+        "socket_timeout": max(3, int(round(timeout))),
+    })
+    try:
+        if runtime.is_frozen():
+            from utils.system_check import run_hidden
+
+            exe = runtime.find_ytdlp()
+            if not exe:
+                return {}
+            cli_args = _build_cli_args(options, is_probe=True) + [
+                "--dump-single-json", "--skip-download", "--ignore-no-formats-error", src,
+            ]
+            proc = run_hidden(
+                [exe, *cli_args],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env=_cli_subprocess_env(),
+                timeout=max(5.0, float(timeout)),
+            )
+            if proc.returncode != 0 or not (proc.stdout or "").strip():
+                return {}
+            info = json.loads(proc.stdout)
+        else:
+            import yt_dlp
+
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(src, download=False)
+        if not isinstance(info, dict):
+            return {}
+        try:
+            dur = max(0.0, float(info.get("duration") or 0.0))
+        except (TypeError, ValueError):
+            dur = 0.0
+        return {
+            "title": str(info.get("title") or info.get("fulltitle") or "").strip(),
+            "uploader": str(info.get("uploader") or "").strip(),
+            "channel": str(info.get("channel") or "").strip(),
+            "creator": str(info.get("creator") or "").strip(),
+            "duration": dur,
+        }
+    except Exception:
+        return {}
 
 
 def select_probe_format(info: dict) -> dict | None:
@@ -960,8 +1324,10 @@ def _probe_video_source(url: str, log) -> dict:
                         return json.loads(proc.stdout)
                     except ValueError:
                         pass
-                msg = (proc.stderr or proc.stdout or "").strip()
+                msg = _clean_ytdlp_error(proc.stderr or proc.stdout or "")
                 last_err = msg
+                if _is_browser_cookie_error(msg, opts_run):
+                    raise BrowserCookieError(msg)
                 if _is_bot_check_error(msg):
                     raise YouTubeBotCheckError(msg)
                 if not _is_network_error(msg):
@@ -986,8 +1352,10 @@ def _probe_video_source(url: str, log) -> dict:
                     if res:
                         return res
                 except Exception as exc:
-                    msg = str(exc)
+                    msg = _clean_ytdlp_error(str(exc))
                     last_err = msg
+                    if _is_browser_cookie_error(msg, opts_run):
+                        raise BrowserCookieError(msg) from exc
                     if _is_bot_check_error(msg):
                         raise YouTubeBotCheckError(msg) from exc
                     if not _is_network_error(msg):

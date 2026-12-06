@@ -4,32 +4,36 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import platform
 import secrets
 import shutil
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from core import ai, downloader, hardware, paths, publisher, runtime, splitter, webcam_detect, youtube_auth
+from core import ai, downloader, hardware, paths, publisher, retention_bg, runtime, source_cache, splitter, webcam_detect, youtube_auth
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
-from studio.server import scheduler
+from studio.server import auth as server_auth
+from studio.server import scheduler, streamers
 from studio.server.config_bridge import (
-    banners_dir,
     default_studio_config,
     get_masked_settings,
     save_settings_payload,
 )
 from studio.server.db import StudioDB
-from studio.server.jobs import JobManager
-from utils.system_check import CREATE_NO_WINDOW, PROJECT_ROOT, SystemCheckError, check_system, run_hidden
+from studio.server.jobs import JobManager, sanitize_diagnostic_text
+from studio.server.tg_export import TgExporter
+from utils.system_check import PROJECT_ROOT, SystemCheckError, check_system, run_hidden
 
 log = logging.getLogger("studio.app")
 WEB_DIST_DIR = runtime.web_dist_dir()
@@ -39,6 +43,23 @@ class ProjectCreateReq(BaseModel):
     title: str | None = None
     source: str
     config: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProjectPatchReq(BaseModel):
+    title: str
+
+
+class ResumeReq(BaseModel):
+    restart: bool = False
+
+
+class OpenFolderReq(BaseModel):
+    path: str | None = None
+
+
+class BatchRerenderReq(BaseModel):
+    clip_ids: list[str] | None = None
+    overrides: dict[str, Any] = Field(default_factory=dict)
 
 
 class ClipRerenderReq(BaseModel):
@@ -104,31 +125,132 @@ class WebcamDetectReq(BaseModel):
     project_id: str | None = None
 
 
+class AudioTracksReq(BaseModel):
+    source: str
+
+
 class PresetSaveReq(BaseModel):
     name: str
     config: dict[str, Any]
+
+
+class BotExportProjectReq(BaseModel):
+    project_id: str
+    project_name: str = ""
+    clip_ids: list[str] = Field(default_factory=list)
+    hashtags_template: str = ""
+    chat_id: str | None = None
+
+
+class StreamerCreateReq(BaseModel):
+    url: str
+    name: str = ""
+    auto_start: bool = False
+    check_interval_min: int = 30
+    preset: dict[str, Any] = Field(default_factory=dict)
+
+
+class StreamerPatchReq(BaseModel):
+    name: str | None = None
+    url: str | None = None
+    auto_start: bool | None = None
+    check_interval_min: int | None = None
+    preset: dict[str, Any] | None = None
+    new_vod_found: bool | None = None
+
+
+class StreamerCheckReq(BaseModel):
+    streamer_id: str | None = None
+
+
+class PrioritizeReq(BaseModel):
+    force_now: bool = False
 
 
 def create_app(
     db: StudioDB | None = None,
     job_manager: JobManager | None = None,
     web_dist: Path | None = None,
+    tg_exporter: TgExporter | None = None,
+    api_token: str | None = None,
+    server_port: int | None = None,
 ) -> FastAPI:
     paths.configure()
     studio_db = db or StudioDB()
     manager = job_manager or JobManager(studio_db)
+    exporter = tg_exporter or TgExporter(studio_db)
+    poller = streamers.StreamerPoller(studio_db, manager)
     dist_dir = web_dist if web_dist is not None else WEB_DIST_DIR
+    resolved_token = server_auth.resolve_api_token(api_token)
+    eff_port = server_port
+    if eff_port is None:
+        raw_port = (os.environ.get("STUDIO_PORT") or "").strip()
+        if raw_port.isdigit() and int(raw_port) > 0:
+            eff_port = int(raw_port)
 
-    app = FastAPI(title="boCut Studio API", version="1.0.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            active_keys = manager.active_source_cache_keys() if hasattr(manager, "active_source_cache_keys") else set()
+            source_cache.cleanup_source_cache(active_keys=active_keys if isinstance(active_keys, set) else set())
+        except Exception:
+            pass
+        poller.start()
+        try:
+            yield
+        finally:
+            poller.stop()
+
+    app = FastAPI(title="boCut Studio API", version=runtime.APP_VERSION, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        if not server_auth.is_valid_local_host(request.headers.get("host")):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+
+        path = request.url.path or "/"
+        is_api = path == "/api" or path.startswith("/api/")
+        if is_api:
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+            if request.method.upper() != "OPTIONS":
+                hdr_ok = server_auth.verify_token(request.headers.get("x-api-token"), resolved_token)
+                cookie_ok = (
+                    server_auth.is_cookie_media_route(request.method, path)
+                    and server_auth.verify_token(request.cookies.get(server_auth.SESSION_COOKIE_NAME), resolved_token)
+                )
+                if not (hdr_ok or cookie_ok):
+                    return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=server_auth.build_allowed_origins(eff_port),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-API-Token"],
     )
+    app.state.api_token = resolved_token
     app.state.db = studio_db
     app.state.jobs = manager
+    app.state.tg_exporter = exporter
+    app.state.streamer_poller = poller
     app.state.bot_proc = None
+    app.state.bot_log = None
+
+    @app.post("/api/auth/session")
+    def create_auth_session() -> JSONResponse:
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie(
+            key=server_auth.SESSION_COOKIE_NAME,
+            value=resolved_token,
+            httponly=True,
+            samesite="strict",
+            path="/api",
+        )
+        return resp
 
     # --------------------------------------------------------------- health
     @app.get("/api/ping")
@@ -216,9 +338,53 @@ def create_app(
         }
 
     # ------------------------------------------------------------- projects
+    def _queue_snapshot() -> dict[str, Any]:
+        if hasattr(manager, "get_queue_snapshot"):
+            snap = manager.get_queue_snapshot()
+            if isinstance(snap, dict):
+                return snap
+        return {"queue_total": 0, "blocking_job": None, "queued_jobs": []}
+
+    def _enrich_proj(proj: dict, snap: dict[str, Any] | None = None) -> dict:
+        if hasattr(manager, "enrich_project"):
+            enriched = manager.enrich_project(proj, snap)
+            if isinstance(enriched, dict):
+                return enriched
+        out = dict(proj)
+        out.setdefault("queue_position", 0 if proj.get("status") == "running" else (1 if proj.get("status") == "queued" else None))
+        out.setdefault("queue_total", 0)
+        out.setdefault("blocking_job", None)
+        return out
+
+    @app.get("/api/jobs")
     @app.get("/api/projects")
     def list_projects() -> dict:
-        return {"projects": studio_db.list_projects()}
+        snap = _queue_snapshot()
+        items = [_enrich_proj(p, snap) for p in studio_db.list_projects()]
+        return {
+            "projects": items,
+            "jobs": items,
+            "queue_total": snap["queue_total"],
+            "blocking_job": snap["blocking_job"],
+            "queued_jobs": snap["queued_jobs"],
+        }
+
+    @app.post("/api/jobs/clear-queue")
+    @app.post("/api/projects/clear-queue")
+    def clear_queue() -> dict:
+        cleared = manager.clear_queued_jobs() if hasattr(manager, "clear_queued_jobs") else []
+        snap = _queue_snapshot()
+        items = [_enrich_proj(p, snap) for p in studio_db.list_projects()]
+        return {
+            "ok": True,
+            "cleared": len(cleared),
+            "cleared_ids": cleared,
+            "projects": items,
+            "jobs": items,
+            "queue_total": snap["queue_total"],
+            "blocking_job": snap["blocking_job"],
+            "queued_jobs": snap["queued_jobs"],
+        }
 
     @app.post("/api/projects")
     def create_project(req: ProjectCreateReq) -> dict:
@@ -226,20 +392,94 @@ def create_app(
         if not src:
             raise HTTPException(status_code=400, detail="Укажите ссылку или путь к видеофайлу")
         is_url = src.lower().startswith(("http://", "https://"))
+        cfg = dict(default_studio_config())
+        cfg.update(req.config or {})
+        source_mode = str(cfg.get("source_mode") or "video")
+        if source_mode == "movies" and is_url:
+            raise HTTPException(status_code=400, detail="В режиме «Фильмы» выберите локальный видеофайл с ПК")
         if not is_url and not Path(src).is_file():
             raise HTTPException(status_code=400, detail=f"Файл не найден: {src}")
         problems = paths.check_free_space()
         if problems:
             raise HTTPException(status_code=400, detail="; ".join(problems))
 
-        cfg = dict(default_studio_config())
-        cfg.update(req.config or {})
-        title = (req.title or "").strip() or (src if is_url else Path(src).stem)
-        source_mode = str(cfg.get("source_mode") or "video")
-        project = studio_db.create_project(title=title[:120], source_url_or_path=src, source_mode=source_mode, config=cfg)
+        raw_title = (req.title or "").strip()
+        if raw_title:
+            desired_title = paths.sanitize_windows_name(raw_title, max_len=65)
+        else:
+            meta = downloader.probe_media_metadata(src, timeout=6.0) if is_url else {}
+            desired_title = paths.build_project_title(src, meta, is_url=is_url, max_len=65)
+        existing_titles = [p.get("title", "") for p in studio_db.list_projects()]
+        unique_title = paths.unique_project_name(desired_title, existing_titles, max_len=65)
+        proj_dir = paths.allocate_project_dir(unique_title)
+        project = studio_db.create_project(
+            title=unique_title[:120],
+            source_url_or_path=src,
+            source_mode=source_mode,
+            config=cfg,
+            output_dir=str(proj_dir),
+        )
         manager.enqueue_project(project["id"])
-        return {"project": project, "clips": []}
+        snap = _queue_snapshot()
+        enriched = _enrich_proj(studio_db.get_project(project["id"]) or project, snap)
+        return {
+            "project": enriched,
+            "clips": [],
+            "queue_position": enriched.get("queue_position"),
+            "queue_total": snap["queue_total"],
+            "blocking_job": snap["blocking_job"],
+            "queued_jobs": snap["queued_jobs"],
+        }
 
+    @app.patch("/api/projects/{project_id}")
+    def patch_project(project_id: str, req: ProjectPatchReq) -> dict:
+        proj = studio_db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        clean_title = paths.sanitize_windows_name(req.title, max_len=120, fallback="")
+        if not clean_title:
+            raise HTTPException(status_code=400, detail="Название проекта не может быть пустым")
+        updated = studio_db.update_project(project_id, title=clean_title)
+        return {"project": _enrich_proj(updated or proj)}
+
+    @app.post("/api/jobs/{project_id}/prioritize")
+    @app.post("/api/projects/{project_id}/prioritize")
+    def prioritize_project(project_id: str, req: PrioritizeReq | None = Body(default=None)) -> dict:
+        if not studio_db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        force_now = bool(req.force_now) if req is not None else False
+        try:
+            if force_now:
+                updated = manager.run_now(project_id)
+            else:
+                updated = manager.move_to_front(project_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        snap = _queue_snapshot()
+        return {
+            "ok": True,
+            "force_now": force_now,
+            "project": _enrich_proj(updated, snap),
+            "queue_total": snap["queue_total"],
+            "blocking_job": snap["blocking_job"],
+            "queued_jobs": snap["queued_jobs"],
+        }
+
+    @app.post("/api/jobs/{project_id}/resume")
+    @app.post("/api/projects/{project_id}/resume")
+    def resume_project(project_id: str, req: ResumeReq | None = Body(default=None)) -> dict:
+        proj = studio_db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        if proj["status"] in ("queued", "running", "downloading", "transcribing", "rendering"):
+            raise HTTPException(status_code=400, detail="Проект уже выполняется")
+        restart = bool(req.restart) if req is not None else False
+        updated = manager.resume_project(project_id, restart=restart)
+        snap = _queue_snapshot()
+        enriched = _enrich_proj(updated or proj, snap)
+        return {"resumed": True, "restart": restart, "project": enriched}
+
+    @app.get("/api/jobs/{project_id}")
     @app.get("/api/projects/{project_id}")
     def get_project(project_id: str) -> dict:
         proj = studio_db.get_project(project_id)
@@ -247,14 +487,262 @@ def create_app(
             raise HTTPException(status_code=404, detail="Проект не найден")
         raw_logs = manager.get_logs(project_id) if hasattr(manager, "get_logs") else []
         logs = raw_logs if isinstance(raw_logs, list) else []
-        return {"project": proj, "clips": studio_db.list_clips(project_id), "logs": logs}
+        snap = _queue_snapshot()
+        enriched = _enrich_proj(proj, snap)
+        raw_batch = manager.get_batch_rerender_status(project_id) if hasattr(manager, "get_batch_rerender_status") else None
+        batch_rerender = raw_batch if isinstance(raw_batch, dict) else None
+        return {
+            "project": enriched,
+            "clips": studio_db.list_clips(project_id),
+            "logs": logs,
+            "batch_rerender": batch_rerender,
+            "queue_position": enriched.get("queue_position"),
+            "queue_total": snap["queue_total"],
+            "blocking_job": snap["blocking_job"],
+            "queued_jobs": snap["queued_jobs"],
+        }
 
+    @app.post("/api/projects/{project_id}/rerender-all")
+    def rerender_all_clips(project_id: str, req: BatchRerenderReq | None = Body(default=None)) -> dict:
+        if not studio_db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        clip_ids = req.clip_ids if req is not None else None
+        overrides = req.overrides if req is not None else {}
+        try:
+            batch = manager.start_batch_rerender(
+                project_id,
+                clip_ids=clip_ids,
+                overrides=overrides,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return {"ok": True, "batch": batch}
+
+    @app.get("/api/projects/{project_id}/rerender-all/status")
+    def rerender_all_status(project_id: str) -> dict:
+        if not studio_db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        st = manager.get_batch_rerender_status(project_id) if hasattr(manager, "get_batch_rerender_status") else None
+        return {"batch": st if isinstance(st, dict) else None}
+
+    @app.post("/api/projects/{project_id}/rerender-all/cancel")
+    def cancel_rerender_all(project_id: str) -> dict:
+        if not studio_db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        cancelled = manager.cancel_batch_rerender(project_id) if hasattr(manager, "cancel_batch_rerender") else False
+        st = manager.get_batch_rerender_status(project_id) if hasattr(manager, "get_batch_rerender_status") else None
+        return {"ok": True, "cancelled": bool(cancelled), "batch": st if isinstance(st, dict) else None}
+
+    @app.post("/api/jobs/{project_id}/cancel")
     @app.post("/api/projects/{project_id}/cancel")
     def cancel_project(project_id: str) -> dict:
         if not studio_db.get_project(project_id):
             raise HTTPException(status_code=404, detail="Проект не найден")
         cancelled = manager.cancel_project(project_id)
-        return {"cancelled": cancelled, "project": studio_db.get_project(project_id)}
+        snap = _queue_snapshot()
+        p = studio_db.get_project(project_id)
+        return {
+            "cancelled": cancelled,
+            "project": _enrich_proj(p, snap) if p else None,
+            "queue_total": snap["queue_total"],
+            "blocking_job": snap["blocking_job"],
+            "queued_jobs": snap["queued_jobs"],
+        }
+
+    def _allowed_open_roots() -> list[Path]:
+        return [
+            runtime.user_data_dir(),
+            runtime.user_data_dir() / "storage",
+            runtime.default_storage_root(),
+            paths.STORAGE_ROOT,
+            paths.OUTPUT_DIR,
+            paths.projects_root_dir(),
+            source_cache.source_cache_dir(),
+            studio_db.db_path.parent,
+        ]
+
+    def _is_within_roots(target: Path, roots: list[Path]) -> bool:
+        try:
+            resolved = target.resolve(strict=False)
+        except OSError:
+            return False
+        for root in roots:
+            try:
+                r_res = root.resolve(strict=False)
+                if resolved == r_res or resolved.is_relative_to(r_res):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    @app.post("/api/projects/{project_id}/open-folder")
+    def open_project_folder(project_id: str, req: OpenFolderReq | None = Body(default=None)) -> dict:
+        proj = studio_db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        roots = _allowed_open_roots()
+
+        if req is not None and req.path is not None and req.path.strip():
+            raw_req = req.path.strip()
+            req_p = Path(raw_req)
+            if ".." in req_p.parts:
+                raise HTTPException(status_code=403, detail="Доступ к указанному пути запрещён")
+            cand = req_p if req_p.is_absolute() else (runtime.user_data_dir() / req_p)
+            if not _is_within_roots(cand, roots):
+                raise HTTPException(status_code=403, detail="Доступ к указанному пути запрещён")
+
+        target: Path | None = None
+        raw_out = str(proj.get("output_dir") or "").strip()
+        if raw_out:
+            proj_dir = paths.resolve_project_dir(raw_out, project_id)
+            if not _is_within_roots(proj_dir, roots):
+                raise HTTPException(status_code=403, detail="Путь проекта вне разрешённых директорий")
+            target = paths.resolve_open_folder_target(proj_dir)
+        else:
+            proj_dir = paths.resolve_project_dir("", project_id)
+            if _is_within_roots(proj_dir, roots):
+                target = paths.resolve_open_folder_target(proj_dir)
+
+        # Главный fallback для старых проектов: первый существующий mp4_path из таблицы clips
+        if target is None:
+            for clip in studio_db.list_clips(project_id):
+                raw_mp4 = str(clip.get("mp4_path") or "").strip()
+                if not raw_mp4:
+                    continue
+                mp4_p = Path(raw_mp4)
+                if not mp4_p.is_absolute():
+                    mp4_p = runtime.user_data_dir() / mp4_p
+                if mp4_p.is_file() and _is_within_roots(mp4_p.parent, roots):
+                    target = mp4_p.parent
+                    break
+
+        if target is None or not target.is_dir():
+            log.warning("open-folder: папка проекта %s не найдена (output_dir=%r)", project_id, raw_out)
+            raise HTTPException(
+                status_code=404,
+                detail="Папка проекта не найдена на диске (возможно, была перемещена или удалена)",
+            )
+        try:
+            norm_path = runtime.open_folder_native(target)
+        except Exception as exc:
+            log.exception("open-folder: ошибка открытия папки %s для %s", target, project_id)
+            raise HTTPException(status_code=500, detail=f"Не удалось открыть папку: {exc}")
+        log.info("open-folder: project_id=%s opened_path=%s", project_id, norm_path)
+        return {"ok": True, "folder": norm_path, "opened_path": norm_path}
+
+    @app.post("/api/clips/{clip_id}/reveal")
+    def reveal_clip_file(clip_id: str) -> dict:
+        clip = studio_db.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Клип не найден")
+        raw_mp4 = str(clip.get("mp4_path") or "").strip()
+        if not raw_mp4:
+            log.warning("reveal: у клипа %s пустой mp4_path", clip_id)
+            raise HTTPException(status_code=404, detail="Файл клипа ещё не создан")
+        mp4 = Path(raw_mp4)
+        if not mp4.is_absolute():
+            mp4 = runtime.user_data_dir() / mp4
+        if not _is_within_roots(mp4, _allowed_open_roots()):
+            log.warning("reveal: запрещённый путь для clip_id=%s path=%s", clip_id, mp4)
+            raise HTTPException(status_code=403, detail="Путь клипа вне разрешённых директорий")
+        if not mp4.is_file():
+            log.warning("reveal: файл не найден clip_id=%s path=%s", clip_id, mp4)
+            raise HTTPException(status_code=404, detail="Файл клипа не найден на диске")
+        try:
+            norm_path = runtime.reveal_file_native(mp4)
+        except Exception as exc:
+            log.exception("reveal: ошибка открытия %s для clip_id=%s", mp4, clip_id)
+            raise HTTPException(status_code=500, detail=f"Не удалось открыть файл в папке: {exc}")
+        log.info("reveal: clip_id=%s opened_path=%s", clip_id, norm_path)
+        return {"ok": True, "path": norm_path, "opened_path": norm_path}
+
+    @app.get("/api/error-report")
+    @app.get("/api/projects/{project_id}/error-report")
+    def get_error_report(project_id: str | None = None) -> dict:
+        proj = studio_db.get_project(project_id) if project_id else None
+        hw_summary = "CPU"
+        try:
+            hw = hardware.detect_hardware(force_refresh=False)
+            perf_mode = hardware.get_performance_mode()
+            plan = hardware.resolve_execution_plan(hw, mode=perf_mode)
+            hw_summary = f"{plan.summary} (encoder={plan.encoder}, whisper={plan.whisper_device}/{plan.whisper_compute})"
+        except Exception:
+            pass
+
+        raw_proxy = downloader._system_proxy() or ""
+        if raw_proxy:
+            try:
+                pu = urlparse(raw_proxy)
+                host = pu.hostname or "proxy"
+                port_s = f":{pu.port}" if pu.port else ""
+                proxy_status = f"active ({pu.scheme or 'http'}://{host}{port_s})"
+            except Exception:
+                proxy_status = "active"
+        else:
+            proxy_status = "direct (no system proxy)"
+
+        logs_tail: list[str] = []
+        if project_id and hasattr(manager, "get_logs"):
+            raw_logs = manager.get_logs(project_id)
+            if isinstance(raw_logs, list):
+                logs_tail = [sanitize_diagnostic_text(str(x)) for x in raw_logs[-30:]]
+        if not logs_tail:
+            studio_log = runtime.logs_dir() / "studio.log"
+            if studio_log.is_file():
+                try:
+                    lines = studio_log.read_text(encoding="utf-8", errors="replace").splitlines()
+                    logs_tail = [sanitize_diagnostic_text(ln) for ln in lines[-30:]]
+                except OSError:
+                    pass
+
+        tb_text = ""
+        last_err_file = runtime.logs_dir() / "last_error.log"
+        if last_err_file.is_file():
+            try:
+                tb_text = sanitize_diagnostic_text(
+                    last_err_file.read_text(encoding="utf-8", errors="replace")[-3500:]
+                )
+            except OSError:
+                pass
+
+        mode_str = (
+            f"{proj.get('source_mode') or 'video'} / {(proj.get('config') or {}).get('mode') or '-'}"
+            if proj
+            else "-"
+        )
+        err_short = str((proj or {}).get("error_text") or "")
+        report_lines = [
+            f"boCut Studio v{runtime.APP_VERSION} ({'frozen .exe' if runtime.is_frozen() else 'dev'})",
+            f"OS: {platform.platform()}",
+            f"Профиль GPU/CPU: {hw_summary}",
+            f"Прокси/VPN: {proxy_status}",
+            f"Режим: {mode_str}",
+        ]
+        if err_short:
+            report_lines.append(f"Ошибка: {sanitize_diagnostic_text(err_short)}")
+        if logs_tail:
+            report_lines.append("\n--- Последние строки лога ---")
+            report_lines.extend(logs_tail[-30:])
+        if tb_text:
+            report_lines.append("\n--- Traceback (last_error.log) ---")
+            report_lines.append(tb_text.strip())
+
+        return {
+            "app_version": runtime.APP_VERSION,
+            "os": platform.platform(),
+            "hardware": hw_summary,
+            "proxy_status": proxy_status,
+            "mode": mode_str,
+            "logs_tail": logs_tail,
+            "traceback": tb_text,
+            "report_text": "\n".join(report_lines),
+        }
 
     @app.delete("/api/projects/{project_id}")
     def delete_project(project_id: str) -> dict:
@@ -780,9 +1268,8 @@ def create_app(
 
     @app.get("/api/media/banner/{filename}")
     def media_banner(filename: str):
-        safe = Path(filename).name
-        p = banners_dir() / safe
-        if not p.is_file():
+        p = paths.resolve_banner_file(filename)
+        if p is None or not p.is_file():
             raise HTTPException(status_code=404, detail="Баннер не найден")
         return FileResponse(p)
 
@@ -802,23 +1289,97 @@ def create_app(
             raise HTTPException(status_code=404, detail="Стоп-кадр не найден")
         return FileResponse(p, media_type="image/png")
 
+    @app.post("/api/media/audio-tracks")
+    def media_audio_tracks(req: AudioTracksReq) -> dict:
+        src = req.source.strip()
+        if not src:
+            raise HTTPException(status_code=400, detail="Укажите путь к видеофайлу")
+        p = Path(src)
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail=f"Файл не найден: {src}")
+        sysinfo = check_system()
+        return splitter.probe_audio_tracks(sysinfo.ffprobe, p)
+
     # --------------------------------------------------------------- assets
+    @app.get("/api/retention/presets")
+    def list_retention_presets() -> dict:
+        return {
+            "presets": retention_bg.list_retention_presets(),
+            "preview_version": retention_bg.RETENTION_PREVIEW_VERSION,
+        }
+
+    _ret_preview_cache: dict[str, bytes] = {}
+
+    @app.get("/api/retention/preview/{preset_id}")
+    def retention_preset_preview(preset_id: str, size: str = "hd"):
+        from fastapi.responses import Response
+
+        if preset_id not in retention_bg.RETENTION_PRESET_IDS:
+            raise HTTPException(status_code=404, detail="Пресет залипалки не найден")
+        size_mode = "thumb" if str(size or "").strip().lower() == "thumb" else "hd"
+        cache_key = f"{preset_id}:{size_mode}:v{retention_bg.RETENTION_PREVIEW_VERSION}"
+        if cache_key not in _ret_preview_cache:
+            try:
+                _ret_preview_cache[cache_key] = retention_bg.render_preview_png(
+                    preset_id, size_mode=size_mode
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Ошибка генерации превью: {exc}")
+        return Response(
+            content=_ret_preview_cache[cache_key],
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.get("/api/banners")
+    def list_banners() -> dict:
+        return {
+            "banners": paths.scan_banners(),
+            "folder": str(paths.primary_banners_dir()),
+        }
+
+    @app.post("/api/banners/upload")
+    async def upload_banner(file: UploadFile = File(...)) -> dict:
+        data = await file.read()
+        try:
+            saved = paths.save_uploaded_banner(file.filename or "banner.png", data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        banners = paths.scan_banners()
+        uploaded = next((b for b in banners if b["name"] == saved.name), {
+            "name": saved.name,
+            "ext": saved.suffix.lower().lstrip("."),
+            "size": len(data),
+            "path": str(saved),
+            "url": f"/api/media/banner/{saved.name}",
+        })
+        return {"ok": True, "uploaded": uploaded, "banners": banners}
+
+    @app.post("/api/banners/open-folder")
+    def open_banners_folder() -> dict:
+        bdir = paths.primary_banners_dir()
+        bdir.mkdir(parents=True, exist_ok=True)
+        norm_path = runtime.open_folder_native(bdir)
+        return {"ok": True, "folder": norm_path, "opened_path": norm_path}
+
+    @app.get("/api/cache/stats")
+    def cache_stats() -> dict:
+        return source_cache.get_cache_stats()
+
+    @app.post("/api/cache/clear")
+    def cache_clear() -> dict:
+        active_keys = manager.active_source_cache_keys() if hasattr(manager, "active_source_cache_keys") else set()
+        res = source_cache.clear_source_cache(active_keys=active_keys if isinstance(active_keys, set) else set())
+        return {"ok": True, **res, "stats": source_cache.get_cache_stats()}
+
     @app.get("/api/assets")
     def list_assets() -> dict:
-        bdir = banners_dir()
-        banners: list[dict] = []
-        if bdir.is_dir():
-            for p in sorted(bdir.iterdir()):
-                if p.is_file() and p.suffix.lower() in (".png", ".gif", ".webm", ".mp4", ".mov"):
-                    banners.append({
-                        "name": p.name,
-                        "ext": p.suffix.lower().lstrip("."),
-                        "url": f"/api/media/banner/{p.name}",
-                    })
         return {
-            "banners": banners,
+            "banners": paths.scan_banners(),
             "fonts": list(SUBTITLE_FONTS),
             "accents": [{"name": k, "hex": f"#{v}"} for k, v in KARAOKE_ACCENTS.items()],
+            "retention_presets": retention_bg.list_retention_presets(),
+            "retention_preview_version": retention_bg.RETENTION_PREVIEW_VERSION,
             "default_config": default_studio_config(),
         }
 
@@ -847,8 +1408,14 @@ def create_app(
         return {"settings": get_masked_settings()}
 
     @app.put("/api/settings")
+    @app.post("/api/settings")
     def put_settings(payload: dict[str, Any]) -> dict:
         return {"settings": save_settings_payload(payload)}
+
+    @app.post("/api/llm/test")
+    def llm_test(payload: dict[str, Any] | None = Body(default=None)) -> dict:
+        cfg = ai.apply_test_overrides(ai.load_config(), payload or {})
+        return ai.test_connection(cfg)
 
     @app.get("/api/onboarding/drives")
     def onboarding_drives() -> dict:
@@ -868,6 +1435,7 @@ def create_app(
         settings = save_settings_payload(updates)
         return {"ok": True, "settings": settings}
 
+    @app.post("/api/tools/update-ytdlp")
     @app.post("/api/ytdlp/update")
     def update_ytdlp() -> dict:
         try:
@@ -881,13 +1449,16 @@ def create_app(
         from studio import desktop as desktop_mod
 
         res = desktop_mod.launch_youtube_login_process()
-        if not res.get("logged_in"):
-            detail = res.get("error") or "Вход в YouTube не завершён — авторизуйтесь в открытом окне перед закрытием."
-            raise HTTPException(status_code=400, detail=detail)
+        logged_in = bool(res.get("logged_in"))
+        ok = bool(res.get("ok")) and logged_in
+        err = str(res.get("error") or "")
+        if not logged_in and not err:
+            err = "Вход в YouTube не завершён — авторизуйтесь в открытом окне перед закрытием."
         return {
-            "ok": True,
-            "logged_in": True,
+            "ok": ok,
+            "logged_in": logged_in,
             "cookies_count": int(res.get("cookies_count") or 0),
+            "error": err,
         }
 
     @app.post("/api/youtube/logout")
@@ -910,18 +1481,35 @@ def create_app(
         else:
             cmd = [sys.executable, "-m", "bot.main"]
             cwd = str(PROJECT_ROOT)
-        proc = subprocess.Popen(
-            cmd,
-            cwd=cwd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **runtime.subprocess_hidden_kwargs(),
-        )
+        # stderr бота пишется в файл: нечитаемый PIPE переполняется на 4 КБ
+        # логов, и процесс бота блокируется навсегда (зависание бота).
+        _close_bot_log()
+        logs_dir = runtime.logs_dir()
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        bot_log = open(logs_dir / "bot.log", "a", encoding="utf-8", errors="replace")
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                stdout=subprocess.DEVNULL,
+                stderr=bot_log,
+                **runtime.subprocess_hidden_kwargs(),
+            )
+        except BaseException:
+            bot_log.close()
+            raise
         app.state.bot_proc = proc
+        app.state.bot_log = bot_log
         return {"running": True, "pid": proc.pid}
+
+    def _close_bot_log() -> None:
+        handle = getattr(app.state, "bot_log", None)
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            app.state.bot_log = None
 
     @app.post("/api/bot/stop")
     def stop_bot() -> dict:
@@ -933,7 +1521,130 @@ def create_app(
             except subprocess.TimeoutExpired:
                 proc.kill()
         app.state.bot_proc = None
+        _close_bot_log()
         return {"running": False}
+
+    # ---------------------------------------------- экспорт проектов в бота
+    @app.post("/api/bot/export-project")
+    def bot_export_project(req: BotExportProjectReq) -> dict:
+        try:
+            job = exporter.start_export(
+                project_id=req.project_id,
+                project_name=req.project_name,
+                clip_ids=req.clip_ids or None,
+                hashtags_template=req.hashtags_template,
+                chat_id=req.chat_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"job": job}
+
+    @app.get("/api/bot/export/{job_id}")
+    def bot_export_status(job_id: str) -> dict:
+        job = exporter.get_status(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Задача экспорта не найдена")
+        return {"job": job}
+
+    @app.post("/api/bot/export/{job_id}/cancel")
+    def bot_export_cancel(job_id: str) -> dict:
+        job = exporter.cancel(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Задача экспорта не найдена")
+        return {"job": job}
+
+    # ------------------------------------------------------------- streamers
+    @app.get("/api/streamers")
+    def list_streamers() -> dict:
+        return {"streamers": studio_db.list_streamers()}
+
+    @app.post("/api/streamers")
+    def create_streamer(req: StreamerCreateReq) -> dict:
+        try:
+            st = streamers.create_streamer_entry(
+                studio_db,
+                url=req.url,
+                name=req.name,
+                auto_start=req.auto_start,
+                check_interval_min=req.check_interval_min,
+                preset=req.preset,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Не удалось добавить канал: {exc}")
+        return {"streamer": st, "streamers": studio_db.list_streamers()}
+
+    @app.patch("/api/streamers/{streamer_id}")
+    def patch_streamer(streamer_id: str, req: StreamerPatchReq) -> dict:
+        st = studio_db.get_streamer(streamer_id)
+        if not st:
+            raise HTTPException(status_code=404, detail="Стример не найден")
+        updates: dict[str, Any] = {}
+        if req.name is not None:
+            updates["name"] = req.name.strip() or st["name"]
+        if req.url is not None and req.url.strip():
+            new_url = req.url.strip()
+            try:
+                plat = streamers.detect_platform(new_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            updates["url"] = new_url
+            updates["platform"] = plat
+            if plat == "youtube":
+                try:
+                    cid, _ = streamers.resolve_youtube_channel(new_url)
+                    updates["channel_id"] = cid
+                except Exception as exc:
+                    raise HTTPException(status_code=400, detail=str(exc))
+            else:
+                updates["channel_id"] = ""
+        if req.auto_start is not None:
+            updates["auto_start"] = req.auto_start
+        if req.check_interval_min is not None:
+            updates["check_interval_min"] = max(1, int(req.check_interval_min))
+        if req.preset is not None:
+            updates["preset"] = req.preset
+        if req.new_vod_found is not None:
+            updates["new_vod_found"] = req.new_vod_found
+        updated = studio_db.update_streamer(streamer_id, **updates)
+        return {"streamer": updated, "streamers": studio_db.list_streamers()}
+
+    @app.delete("/api/streamers/{streamer_id}")
+    def delete_streamer(streamer_id: str) -> dict:
+        if not studio_db.delete_streamer(streamer_id):
+            raise HTTPException(status_code=404, detail="Стример не найден")
+        return {"deleted": True, "streamers": studio_db.list_streamers()}
+
+    @app.post("/api/streamers/check")
+    def check_streamers(req: StreamerCheckReq | None = Body(default=None)) -> dict:
+        sid = (req.streamer_id if req else None) or ""
+        if sid.strip():
+            try:
+                res = streamers.check_streamer(studio_db, manager, sid.strip())
+            except KeyError:
+                raise HTTPException(status_code=404, detail="Стример не найден")
+            return {"results": [res], "streamers": studio_db.list_streamers()}
+        results = streamers.check_all_streamers(studio_db, manager, due_only=False)
+        return {"results": results, "streamers": studio_db.list_streamers()}
+
+    @app.post("/api/streamers/{streamer_id}/cut-latest")
+    def cut_latest_streamer_vod(streamer_id: str) -> dict:
+        st = studio_db.get_streamer(streamer_id)
+        if not st:
+            raise HTTPException(status_code=404, detail="Стример не найден")
+        if not st.get("last_vod_url"):
+            check_res = streamers.check_streamer(studio_db, None, streamer_id)
+            st = check_res.get("streamer") or st
+        if not st.get("last_vod_url"):
+            raise HTTPException(status_code=400, detail="На канале не найден ни один завершённый VOD")
+        try:
+            proj = streamers.enqueue_streamer_vod(studio_db, manager, st)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"project": proj, "streamer": studio_db.get_streamer(streamer_id)}
 
     # ------------------------------------------------------- static frontend
     if dist_dir.is_dir() and (dist_dir / "index.html").is_file():
@@ -947,7 +1658,23 @@ def create_app(
                 raise HTTPException(status_code=404, detail="API endpoint not found")
             candidate = dist_dir / full_path
             if full_path and candidate.is_file():
+                if candidate.name == "index.html":
+                    return FileResponse(
+                        candidate,
+                        headers={
+                            "Cache-Control": "no-store, no-cache, must-revalidate",
+                            "Pragma": "no-cache",
+                            "Expires": "0",
+                        },
+                    )
                 return FileResponse(candidate)
-            return FileResponse(dist_dir / "index.html")
+            return FileResponse(
+                dist_dir / "index.html",
+                headers={
+                    "Cache-Control": "no-store, no-cache, must-revalidate",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
+            )
 
     return app

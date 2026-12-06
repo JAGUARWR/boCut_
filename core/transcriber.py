@@ -5,15 +5,38 @@
 """
 from __future__ import annotations
 
+import contextlib
 import gc
+import os
 import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from core import paths
+from core import network, paths
 from core.processor import CancelledError
+
+
+class WhisperDownloadError(RuntimeError):
+    """Модель речи не скачана ни с huggingface.co, ни с зеркала."""
+
+
+HF_MIRROR_ENDPOINT = "https://hf-mirror.com"
+HF_PRIMARY_ENDPOINT = "https://huggingface.co"
+# Полная модель речи весит сотни МБ; обрывок < 10 МБ считаем недокачанным.
+_MIN_MODEL_BIN_BYTES = 10 * 1024 * 1024
+_WHISPER_ALLOW_PATTERNS = (
+    "config.json",
+    "preprocessor_config.json",
+    "model.bin",
+    "tokenizer.json",
+    "vocabulary.*",
+)
+_WHISPER_DOWNLOAD_ERR_MSG = (
+    "Не удалось скачать модель речи (нет доступа к Hugging Face). "
+    "Включите системный VPN на 1–2 минуты для первого запуска — дальше модель работает офлайн"
+)
 
 
 @dataclass(frozen=True)
@@ -105,21 +128,40 @@ def _hex_to_ass_bgr(hex_color: str, fallback: str = "FFFFFF") -> str:
     return "&H00" + clean[4:6] + clean[2:4] + clean[0:2]
 
 
-def _hook_style_and_event(hook: dict | None, duration: float, font_name: str = "Montserrat ExtraBold") -> tuple[str, str]:
-    if not hook or not hook.get("enabled") or not str(hook.get("text") or "").strip():
-        return "", ""
-    text = str(hook["text"]).strip().replace("{", "(").replace("}", ")").replace("\n", "\\N")
-    size = max(24, min(140, int(hook.get("size", 64))))
-    y = max(40, min(1860, int(hook.get("y", 220))))
-    primary = _hex_to_ass_bgr(str(hook.get("color") or "#FFFFFF"))
+def _hook_style_and_event(
+    hook: dict | None,
+    duration: float,
+    font_name: str = "Montserrat ExtraBold",
+    top_badge: str | None = None,
+) -> tuple[str, str]:
+    styles: list[str] = []
+    events: list[str] = []
     font = (font_name or "Montserrat ExtraBold").replace(",", " ").strip() or "Montserrat ExtraBold"
-    style = (
-        f"Style: Hook,{font},{size},{primary},&H00FFFFFF,&H00000000,&H80000000,"
-        "-1,0,0,0,100,100,0,0,1,5,2,8,60,60,60,1"
-    )
     end_ts = _ass_time(max(0.2, duration))
-    event = f"Dialogue: 1,0:00:00.00,{end_ts},Hook,,0,0,0,,{{\\an5\\pos(540,{y})}}{text}"
-    return style, event
+
+    badge_clean = str(top_badge or "").strip().replace("{", "(").replace("}", ")")
+    if badge_clean:
+        styles.append(
+            f"Style: PartBadge,{font},58,&H00FFFFFF,&H00FFFFFF,&H00121212,&HB0000000,"
+            "-1,0,0,0,100,100,1,0,3,14,0,8,60,60,60,1"
+        )
+        badge_y = 175 if (hook and hook.get("enabled") and str(hook.get("text") or "").strip()) else 235
+        events.append(
+            f"Dialogue: 2,0:00:00.00,{end_ts},PartBadge,,0,0,0,,{{\\an5\\pos(540,{badge_y})}}{badge_clean}"
+        )
+
+    if hook and hook.get("enabled") and str(hook.get("text") or "").strip():
+        text = str(hook["text"]).strip().replace("{", "(").replace("}", ")").replace("\n", "\\N")
+        size = max(24, min(140, int(hook.get("size", 64))))
+        y = max(40, min(1860, int(hook.get("y", 220))))
+        primary = _hex_to_ass_bgr(str(hook.get("color") or "#FFFFFF"))
+        styles.append(
+            f"Style: Hook,{font},{size},{primary},&H00FFFFFF,&H00000000,&H80000000,"
+            "-1,0,0,0,100,100,0,0,1,5,2,8,60,60,60,1"
+        )
+        events.append(f"Dialogue: 1,0:00:00.00,{end_ts},Hook,,0,0,0,,{{\\an5\\pos(540,{y})}}{text}")
+
+    return "\n".join(styles), "\n".join(events)
 
 
 def _fmt_mmss(seconds: float) -> str:
@@ -127,6 +169,161 @@ def _fmt_mmss(seconds: float) -> str:
     h, rem = divmod(sec, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def _whisper_repo_id(model_size: str) -> str:
+    try:
+        from faster_whisper import utils as fw_utils
+
+        if "/" in model_size:
+            return model_size
+        return fw_utils._MODELS.get(model_size, f"Systran/faster-whisper-{model_size}")
+    except Exception:
+        return model_size if "/" in model_size else f"Systran/faster-whisper-{model_size}"
+
+
+def _is_valid_model_dir(model_dir: Path) -> bool:
+    """Целостность модели: model.bin > 10 МБ, config.json и tokenizer.json на месте."""
+    bin_path = model_dir / "model.bin"
+    cfg_path = model_dir / "config.json"
+    tok_path = model_dir / "tokenizer.json"
+    try:
+        return (
+            bin_path.is_file()
+            and bin_path.stat().st_size > _MIN_MODEL_BIN_BYTES
+            and cfg_path.is_file()
+            and tok_path.is_file()
+        )
+    except OSError:
+        return False
+
+
+def _find_valid_cached_snapshot(model_size: str, cache_dir: Path) -> Path | None:
+    """Возвращает полный локальный снапшот из cache_dir, если в нём реально есть model.bin."""
+    direct = Path(model_size)
+    if direct.is_dir() and _is_valid_model_dir(direct):
+        return direct
+    repo_id = _whisper_repo_id(model_size)
+    snap_root = cache_dir / f"models--{repo_id.replace('/', '--')}" / "snapshots"
+    if not snap_root.is_dir():
+        return None
+    try:
+        candidates = sorted(
+            (p for p in snap_root.iterdir() if p.is_dir() and _is_valid_model_dir(p)),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return None
+    return candidates[0] if candidates else None
+
+
+def _configure_hf_timeouts() -> None:
+    os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = "120"
+    os.environ["HF_HUB_ETAG_TIMEOUT"] = "60"
+    try:
+        import huggingface_hub.constants as hf_constants
+
+        hf_constants.HF_HUB_DOWNLOAD_TIMEOUT = 120
+        hf_constants.HF_HUB_ETAG_TIMEOUT = 60
+    except Exception:
+        pass
+
+
+@contextlib.contextmanager
+def _hf_download_env(endpoint: str | None, proxy: str | None):
+    """Выставляет HF_ENDPOINT и прокси на время скачивания, восстанавливает в finally."""
+    import huggingface_hub.constants as hf_constants
+
+    proxy_vars = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+    saved_env = {k: os.environ.get(k) for k in ("HF_ENDPOINT", *proxy_vars)}
+    saved_endpoint = hf_constants.ENDPOINT
+    try:
+        if endpoint:
+            os.environ["HF_ENDPOINT"] = endpoint
+            hf_constants.ENDPOINT = endpoint
+        if proxy:
+            for k in proxy_vars:
+                os.environ[k] = proxy
+        else:
+            # Прямая попытка: убираем прокси, чтобы huggingface_hub не ушёл через VPN.
+            for k in proxy_vars:
+                os.environ.pop(k, None)
+        yield
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        hf_constants.ENDPOINT = saved_endpoint
+
+
+def _whisper_download_strategies(proxy: str | None) -> list[tuple[str, str, str | None]]:
+    """До 4 маршрутов: HF через прокси -> HF напрямую -> зеркало напрямую -> зеркало через прокси."""
+    strategies: list[tuple[str, str, str | None]] = []
+    if proxy:
+        strategies.append(("huggingface.co через прокси", HF_PRIMARY_ENDPOINT, proxy))
+    strategies.append(("huggingface.co напрямую", HF_PRIMARY_ENDPOINT, None))
+    strategies.append(("hf-mirror.com напрямую", HF_MIRROR_ENDPOINT, None))
+    if proxy:
+        strategies.append(("hf-mirror.com через прокси", HF_MIRROR_ENDPOINT, proxy))
+    return strategies
+
+
+def _short_error_reason(exc: Exception | None) -> str:
+    """Короткая понятная причина сбоя для лога/отчёта (таймаут / SSL / DNS / 403…)."""
+    if exc is None:
+        return "неизвестная ошибка"
+    text = " ".join(str(exc).split())
+    low = text.lower()
+    if isinstance(exc, TimeoutError) or "timed out" in low or "timeout" in low:
+        kind = "таймаут"
+    elif "ssl" in low or "eof" in low or "handshake" in low:
+        kind = "SSL/обрыв соединения"
+    elif "getaddrinfo" in low or "name or service not known" in low or "dns" in low:
+        kind = "DNS"
+    elif "403" in low:
+        kind = "403 Forbidden"
+    elif "401" in low:
+        kind = "401 Unauthorized"
+    elif "429" in low:
+        kind = "429 Too Many Requests"
+    else:
+        kind = type(exc).__name__
+    return f"{kind}: {text[:160]}"
+
+
+def _download_whisper_snapshot(
+    repo_id: str, cache_dir: Path, endpoint: str | None, proxy: str | None = None
+) -> Path:
+    import huggingface_hub
+
+    _configure_hf_timeouts()
+    with _hf_download_env(endpoint, proxy):
+        local_path = Path(
+            huggingface_hub.snapshot_download(
+                repo_id,
+                cache_dir=str(cache_dir),
+                allow_patterns=list(_WHISPER_ALLOW_PATTERNS),
+                etag_timeout=60,
+                max_workers=4,
+                endpoint=endpoint,
+            )
+        )
+    if not _is_valid_model_dir(local_path):
+        raise RuntimeError(f"Скачивание неполное — отсутствует полный model.bin в {local_path}")
+    return local_path
+
+
+def _is_network_or_incomplete_error(exc: Exception) -> bool:
+    low = str(exc).lower()
+    markers = (
+        "ssl", "timeout", "timed out", "handshake", "eof", "connection",
+        "maxretriesexceeded", "connecttimeout", "readtimeout", "network",
+        "model.bin", "localentrynotfound", "offline", "cannot find", "403", "429", "502", "503", "504",
+    )
+    return any(m in low for m in markers) or isinstance(exc, (TimeoutError, ConnectionError, OSError))
 
 
 def _load_whisper_model(
@@ -137,22 +334,59 @@ def _load_whisper_model(
     cpu_threads: int,
     log: Callable[[str], None],
 ):
-    kwargs: dict = {
+    cache_dir = Path(paths.MODELS_CACHE_DIR)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    _configure_hf_timeouts()
+    base_kwargs: dict = {
         "device": device,
         "compute_type": compute_type,
-        "download_root": str(paths.MODELS_CACHE_DIR),
+        "download_root": str(cache_dir),
     }
     if cpu_threads > 0 and device == "cpu":
-        kwargs["cpu_threads"] = int(cpu_threads)
-    try:
-        return WhisperModel(model_size, **kwargs)
-    except Exception as exc:
-        if device == "cuda":
-            raise
-        # Сеть/VPN может оборвать проверку ревизии на HuggingFace;
-        # если модель уже в кэше, работаем полностью офлайн.
-        log(f"Онлайн-проверка модели не удалась ({exc}), пробую локальный кэш…")
-        return WhisperModel(model_size, local_files_only=True, **kwargs)
+        base_kwargs["cpu_threads"] = int(cpu_threads)
+
+    direct = Path(model_size)
+    if direct.is_dir() and _is_valid_model_dir(direct):
+        return WhisperModel(str(direct), local_files_only=True, **base_kwargs)
+
+    # Если полноценный снапшот с model.bin уже скачан — сразу открываем офлайн без лишних запросов
+    cached = _find_valid_cached_snapshot(model_size, cache_dir)
+    if cached is not None:
+        try:
+            log(f"Использую локальный кэш Whisper ({cached.parent.parent.name})…")
+            return WhisperModel(str(cached), local_files_only=True, **base_kwargs)
+        except Exception as cache_exc:
+            if device == "cuda" and not _is_network_or_incomplete_error(cache_exc):
+                raise
+            log(f"Локальный кэш не открылся ({cache_exc}), пробую докачать…")
+
+    # Последовательный перебор маршрутов с таймаутами и логом каждой попытки.
+    repo_id = _whisper_repo_id(model_size)
+    proxy = network.resolve_active_proxy()
+    last_exc: Exception | None = None
+    for label, endpoint, use_proxy in _whisper_download_strategies(proxy):
+        # Перед каждой попыткой проверяем целостность кэша: битая недокачанная
+        # папка игнорируется, полная — открывается офлайн без сети.
+        cached = _find_valid_cached_snapshot(model_size, cache_dir)
+        if cached is not None:
+            try:
+                return WhisperModel(str(cached), local_files_only=True, **base_kwargs)
+            except Exception:
+                pass
+        log(f"Загрузка модели речи: {label}…")
+        try:
+            local_path = _download_whisper_snapshot(repo_id, cache_dir, endpoint, proxy=use_proxy)
+            return WhisperModel(str(local_path), local_files_only=True, **base_kwargs)
+        except Exception as exc:
+            last_exc = exc
+            if device == "cuda" and not _is_network_or_incomplete_error(exc):
+                raise
+            log(f"Маршрут «{label}» не удался: {_short_error_reason(exc)}")
+            continue
+
+    reason = _short_error_reason(last_exc)
+    log(f"Модель речи не скачана ни одним маршрутом. Последняя ошибка: {reason}")
+    raise WhisperDownloadError(f"{_WHISPER_DOWNLOAD_ERR_MSG}. Последняя ошибка: {reason}") from last_exc
 
 
 def transcribe_words(
@@ -231,6 +465,8 @@ def transcribe_words(
                         WhisperModel, model_size, device, compute_type, cpu_threads, log
                     )
                     _MODELS[cache_key] = model
+            except WhisperDownloadError:
+                raise
             except Exception as exc:
                 if device != "cuda":
                     raise
@@ -354,6 +590,7 @@ def write_ass_events(
     font_name: str = "Arial",
     font_size: int = 72,
     hook: dict | None = None,
+    top_badge: str | None = None,
 ) -> Path:
     """ASS-файл для одного клипа из готовых событий; тайминги сдвигаются к началу клипа.
 
@@ -362,7 +599,9 @@ def write_ass_events(
     """
     font = (font_name or "Arial").replace(",", " ").strip() or "Arial"
     size = max(24, min(160, int(font_size)))
-    hook_style, hook_event = _hook_style_and_event(hook, max(0.2, clip_end - clip_start), font_name=font)
+    hook_style, hook_event = _hook_style_and_event(
+        hook, max(0.2, clip_end - clip_start), font_name=font, top_badge=top_badge
+    )
     extra_styles = (hook_style + "\n") if hook_style else ""
     lines = [_ASS_HEADER.format(margin_v=margin_v, font=font, size=size, extra_styles=extra_styles)]
     if hook_event:
@@ -410,11 +649,12 @@ def write_ass(words: list[Word], clip_start: float, clip_end: float, out_path,
 def write_ass_hook(
     duration: float,
     out_path,
-    hook: dict,
+    hook: dict | None = None,
     font_name: str = "Montserrat ExtraBold",
+    top_badge: str | None = None,
 ) -> Path:
-    """ASS-файл только с верхней надписью (хуком), если субтитры выключены."""
-    return write_ass_events([], 0.0, duration, out_path, font_name=font_name, hook=hook)
+    """ASS-файл только с верхней надписью (хуком / бейджем «Часть N»), если субтитры выключены."""
+    return write_ass_events([], 0.0, duration, out_path, font_name=font_name, hook=hook, top_badge=top_badge)
 
 
 # --- Караоке-субтитры --------------------------------------------------------
@@ -532,13 +772,16 @@ def write_ass_karaoke(
     font_name: str = "Montserrat ExtraBold",
     hook: dict | None = None,
     clip_duration: float = 0.0,
+    top_badge: str | None = None,
 ) -> Path:
     """ASS с караоке-подсветкой \\k по словам; по умолчанию Montserrat ExtraBold (assets/fonts)."""
     hexcol = KARAOKE_ACCENTS.get(accent, KARAOKE_ACCENTS["Жёлтый"])
     primary = "&H00" + hexcol[4:6] + hexcol[2:4] + hexcol[0:2]
     font = (font_name or "Montserrat ExtraBold").replace(",", " ").strip() or "Montserrat ExtraBold"
     inferred_dur = max([clip_duration] + [float(c.get("end", 0.0)) for c in cues])
-    hook_style, hook_event = _hook_style_and_event(hook, max(0.2, inferred_dur), font_name=font)
+    hook_style, hook_event = _hook_style_and_event(
+        hook, max(0.2, inferred_dur), font_name=font, top_badge=top_badge
+    )
     extra_styles = (hook_style + "\n") if hook_style else ""
     lines = [_KARAOKE_HEADER.format(size=size, primary=primary, margin_v=margin_v, font=font, extra_styles=extra_styles)]
     if hook_event:

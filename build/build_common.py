@@ -29,13 +29,33 @@ def resolve_build_root() -> Path:
 
 
 def configure_build_env(build_root: Path | None = None) -> Path:
-    """Направляет TEMP, TMP и кэш Nuitka на HDD, чтобы не расходовать место на C:."""
+    """Направляет TEMP, TMP, кэши Nuitka/ccache/PyInstaller на диск E:."""
     root = build_root or resolve_build_root()
     cache_dir = root / "cache"
     nuitka_cache = cache_dir / "nuitka"
-    for d in (root, cache_dir, nuitka_cache, root / "vendor" / "bin", root / "dist", root / "installer"):
+    ccache_dir = cache_dir / "ccache"
+    nuitka_mod_cache = root / "nuitka_mod_cache"
+    staged_app = root / "staged_app"
+    pyi_work = cache_dir / "pyinstaller_work"
+    pyi_cfg = cache_dir / "pyinstaller_config"
+    for d in (
+        root,
+        cache_dir,
+        nuitka_cache,
+        ccache_dir,
+        nuitka_mod_cache,
+        staged_app,
+        pyi_work,
+        pyi_cfg,
+        root / "vendor" / "bin",
+        root / "dist",
+        root / "installer",
+    ):
         d.mkdir(parents=True, exist_ok=True)
     os.environ["TEMP"] = str(cache_dir)
     os.environ["TMP"] = str(cache_dir)
     os.environ["NUITKA_CACHE_DIR"] = str(nuitka_cache)
+    os.environ["CCACHE_DIR"] = str(ccache_dir)
+    os.environ["CCACHE_MAXSIZE"] = "10G"
+    os.environ["PYINSTALLER_CONFIG_DIR"] = str(pyi_cfg)
     return root

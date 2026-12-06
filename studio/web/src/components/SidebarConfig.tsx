@@ -1,12 +1,17 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
   Crosshair,
   Film,
   FolderKanban,
+  FolderOpen,
   Image as ImageIcon,
   Layers,
+  Loader2,
+  Plus,
+  Radio,
+  RefreshCw,
   Save,
   Settings,
   Sparkles,
@@ -14,9 +19,21 @@ import {
   Type,
   Wand2,
 } from "lucide-react";
-import type { AssetsInfo, HealthInfo, Preset, StudioConfig } from "../types";
+import type { AssetsInfo, HealthInfo, Preset, RetentionPreset, StudioConfig } from "../types";
+import { HelpTip } from "./HelpTip";
 
-export type NavTab = "studio" | "projects" | "settings";
+const FALLBACK_RETENTION_PRESETS: RetentionPreset[] = [
+  { id: "ring_escape", name: "Побег из колец", description: "Шарик пробивает вращающиеся кольца с искрами.", accent: "#22D3EE" },
+  { id: "duplicator_traps", name: "Ловушки-размножители", description: "Встречные дуги в круге размножают шарики.", accent: "#F472B6" },
+  { id: "spike_shaft", name: "Шахта с шипами", description: "Коридор с шипами и зелёным выходом снизу.", accent: "#34D399" },
+  { id: "spiral_pipe", name: "Множители (спираль)", description: "Шарики катятся по трубам через x2/x3.", accent: "#FBBF24" },
+  { id: "breaker_cluster", name: "Разбивалка", description: "Биток разбивает цветной кластер в круге.", accent: "#FB7185" },
+  { id: "laser_battle", name: "Лазерные битвы", description: "Светящиеся секторы вытесняют друг друга.", accent: "#A78BFA" },
+  { id: "core_rings", name: "Кольца с мишенью", description: "Неоновый след и пульсирующее ядро.", accent: "#F97316" },
+  { id: "neon_rings", name: "Неоновые кольца", description: "Шарик со шлейфом внутри встречных колец.", accent: "#38BDF8" },
+];
+
+export type NavTab = "studio" | "projects" | "streamers" | "settings";
 
 interface Props {
   tab: NavTab;
@@ -24,6 +41,9 @@ interface Props {
   config: StudioConfig;
   onChange: (patch: Partial<StudioConfig>) => void;
   assets: AssetsInfo | null;
+  onRefreshBanners: () => Promise<void>;
+  onUploadBanner: (file: File) => Promise<void>;
+  onOpenBannersFolder: () => Promise<void>;
   presets: Preset[];
   onSavePreset: (name: string) => Promise<void>;
   onApplyPreset: (preset: Preset) => void;
@@ -73,6 +93,9 @@ export const SidebarConfig: React.FC<Props> = ({
   config,
   onChange,
   assets,
+  onRefreshBanners,
+  onUploadBanner,
+  onOpenBannersFolder,
   presets,
   onSavePreset,
   onApplyPreset,
@@ -86,6 +109,9 @@ export const SidebarConfig: React.FC<Props> = ({
 }) => {
   const [openSec, setOpenSec] = useState<string>("crop");
   const [presetName, setPresetName] = useState("");
+  const [bannerBusy, setBannerBusy] = useState(false);
+  const [bannerErr, setBannerErr] = useState("");
+  const bannerInputRef = useRef<HTMLInputElement | null>(null);
   const toggle = (k: string) => setOpenSec((prev) => (prev === k ? "" : k));
 
   const fonts = assets?.fonts || ["Montserrat ExtraBold", "Arial", "Impact", "Segoe UI", "Verdana"];
@@ -98,6 +124,9 @@ export const SidebarConfig: React.FC<Props> = ({
     { name: "Оранжевый", hex: "#FF8A3D" },
   ];
   const banners = assets?.banners || [];
+  const retentionPresets = assets?.retention_presets?.length ? assets.retention_presets : FALLBACK_RETENTION_PRESETS;
+  const retentionPreviewVer = assets?.retention_preview_version || "2";
+  const isMovies = config.source_mode === "movies";
 
   return (
     <aside className="w-[310px] shrink-0 border-r border-[#232838] bg-[#11131B] flex flex-col h-full">
@@ -127,10 +156,11 @@ export const SidebarConfig: React.FC<Props> = ({
           )}
         </div>
 
-        <nav className="grid grid-cols-3 gap-1 bg-[#0D0F14] p-1 rounded-xl border border-[#232838]">
+        <nav className="grid grid-cols-2 gap-1 bg-[#0D0F14] p-1 rounded-xl border border-[#232838]">
           {[
             { id: "studio" as const, label: "Студия", icon: <Film className="w-3.5 h-3.5" /> },
             { id: "projects" as const, label: "Проекты", icon: <FolderKanban className="w-3.5 h-3.5" /> },
+            { id: "streamers" as const, label: "Стримеры", icon: <Radio className="w-3.5 h-3.5" /> },
             { id: "settings" as const, label: "Настройки", icon: <Settings className="w-3.5 h-3.5" /> },
           ].map((item) => (
             <button
@@ -159,12 +189,21 @@ export const SidebarConfig: React.FC<Props> = ({
             open={openSec === "crop"}
             onToggle={() => toggle("crop")}
           >
-            <div className="grid grid-cols-2 gap-1.5 pt-1">
+            <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
+              <span>Способ заполнения экрана</span>
+              <HelpTip title="Форматы кадра 9:16">
+                <p><strong>Кроп:</strong> приближает центр видео в 9:16 без полей.</p>
+                <p><strong>Размытие:</strong> оставляет кадр целиком по центру, а края сверху и снизу заполняет размытым фоном.</p>
+                <p><strong>Умный кроп:</strong> плавно ведёт камеру за лицом говорящего.</p>
+                {!isMovies && <p><strong>Сплит-вебка:</strong> вебка сверху + основной экран снизу.</p>}
+              </HelpTip>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
               {[
                 { id: "center" as const, label: "Кроп" },
                 { id: "blur" as const, label: "Размытие" },
                 { id: "auto" as const, label: "Умный кроп" },
-                { id: "split" as const, label: "Сплит-вебка" },
+                ...(isMovies ? [] : [{ id: "split" as const, label: "Сплит-вебка" }]),
               ].map((m) => (
                 <button
                   key={m.id}
@@ -181,7 +220,24 @@ export const SidebarConfig: React.FC<Props> = ({
               ))}
             </div>
 
-            {config.crop_mode === "split" && (
+            {isMovies && (
+              <div className="pt-2 border-t border-[#232838]/70 flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.movie_autocrop !== false}
+                    onChange={(e) => onChange({ movie_autocrop: e.target.checked })}
+                    className="rounded border-[#232838] bg-[#0D0F14]"
+                  />
+                  Автообрезка чёрных полос
+                </label>
+                <HelpTip title="Автообрезка чёрных полос">
+                  Автоматически находит широкие чёрные поля (letterbox) сверху и снизу фильма через FFmpeg и убирает их перед кадрированием в 9:16.
+                </HelpTip>
+              </div>
+            )}
+
+            {!isMovies && config.crop_mode === "split" && (
               <div className="space-y-2 pt-1 border-t border-[#232838]/70">
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
@@ -210,7 +266,12 @@ export const SidebarConfig: React.FC<Props> = ({
 
                 <div>
                   <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                    <span>Доля вебки</span>
+                    <span className="inline-flex items-center gap-1">
+                      Доля вебки
+                      <HelpTip title="Размер веб-камеры в сплите">
+                        Какую долю высоты кадра 9:16 занимает блок с веб-камерой (обычно 30–40%).
+                      </HelpTip>
+                    </span>
                     <span className="text-slate-200 font-medium">{config.cam_pct}%</span>
                   </div>
                   <input
@@ -297,6 +358,62 @@ export const SidebarConfig: React.FC<Props> = ({
                 </div>
               </div>
             )}
+
+            {!isMovies && (
+              <div className="pt-2 border-t border-[#232838]/70 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span className="font-medium text-slate-300">Залипалка снизу</span>
+                  <HelpTip title="Залипалка на низ экрана">
+                    Подставляет одну из 8 готовых залипательных анимаций в нижнюю половину 9:16 под вебкой или основным кадром. Генерируется локально в FFmpeg без интернета.
+                  </HelpTip>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onChange({ retention_preset: "" })}
+                    className={`col-span-2 py-1.5 px-2 rounded-lg text-[11px] font-medium border transition ${
+                      !(config.retention_preset || "")
+                        ? "bg-violet-600/20 border-violet-500 text-violet-200"
+                        : "bg-[#0D0F14] border-[#232838] text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Выкл (обычный фон)
+                  </button>
+                  {retentionPresets.map((rp) => {
+                    const active = config.retention_preset === rp.id;
+                    return (
+                      <button
+                        key={rp.id}
+                        type="button"
+                        onClick={() => onChange({ retention_preset: rp.id })}
+                        title={rp.description}
+                        className={`p-1.5 rounded-lg border text-left transition flex flex-col gap-1 ${
+                          active
+                            ? "bg-violet-600/20 border-violet-500 text-white"
+                            : "bg-[#0D0F14] border-[#232838] text-slate-300 hover:border-slate-600"
+                        }`}
+                      >
+                        <div className="relative w-full aspect-[4/3] rounded overflow-hidden bg-[#090B12] border border-[#1E2434]">
+                          <img
+                            src={`/api/retention/preview/${rp.id}?size=thumb&v=${retentionPreviewVer}`}
+                            alt={rp.name}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                          <span
+                            className="absolute top-1 left-1 w-2 h-2 rounded-full"
+                            style={{ backgroundColor: rp.accent }}
+                          />
+                        </div>
+                        <span className="text-[11px] leading-tight break-words font-medium">
+                          {rp.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </Accordion>
 
           <Accordion
@@ -305,7 +422,15 @@ export const SidebarConfig: React.FC<Props> = ({
             open={openSec === "subs"}
             onToggle={() => toggle("subs")}
           >
-            <div className="grid grid-cols-3 gap-1 pt-1">
+            <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
+              <span>Стиль текста на видео</span>
+              <HelpTip title="Субтитры">
+                <p><strong>Караоке:</strong> крупно подсвечивает каждое произносимое слово.</p>
+                <p><strong>Фразы:</strong> выводит готовые фразы по 3–4 слова.</p>
+                <p><strong>Выкл:</strong> не накладывать субтитры (текст всё равно распознаётся для автопоиска моментов).</p>
+              </HelpTip>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
               {(["Караоке", "Фразы", "Выкл"] as const).map((st) => (
                 <button
                   key={st}
@@ -338,7 +463,14 @@ export const SidebarConfig: React.FC<Props> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Модель / Язык</label>
+                    <label className="flex items-center gap-1 text-[11px] text-slate-400 mb-1">
+                      <span>Модель / Язык</span>
+                      <HelpTip title="Модель распознавания речи (Whisper)">
+                        <p><strong>tiny / base:</strong> очень быстро, подходит для чёткой речи.</p>
+                        <p><strong>small:</strong> лучший баланс скорости и качества для русского языка.</p>
+                        <p><strong>medium:</strong> максимальная точность, но требует больше времени и ОЗУ.</p>
+                      </HelpTip>
+                    </label>
                     <div className="flex gap-1">
                       <select
                         value={config.sub_model}
@@ -432,8 +564,46 @@ export const SidebarConfig: React.FC<Props> = ({
             open={openSec === "banner"}
             onToggle={() => toggle("banner")}
           >
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Файл из папки баннеров</label>
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>Файл из папки баннеров</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={bannerBusy}
+                    onClick={async () => {
+                      setBannerBusy(true);
+                      setBannerErr("");
+                      try {
+                        await onRefreshBanners();
+                      } catch (e) {
+                        setBannerErr((e as Error).message);
+                      } finally {
+                        setBannerBusy(false);
+                      }
+                    }}
+                    className="p-1 rounded-md bg-[#0D0F14] hover:bg-[#1D2232] border border-[#232838] text-slate-300 disabled:opacity-50"
+                    title="Обновить список баннеров с диска"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${bannerBusy ? "animate-spin" : ""}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setBannerErr("");
+                      try {
+                        await onOpenBannersFolder();
+                      } catch (e) {
+                        setBannerErr((e as Error).message);
+                      }
+                    }}
+                    className="p-1 rounded-md bg-[#0D0F14] hover:bg-[#1D2232] border border-[#232838] text-slate-300"
+                    title="Открыть папку баннеров в Проводнике"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
               <select
                 value={config.banner_file}
                 onChange={(e) => onChange({ banner_file: e.target.value })}
@@ -444,33 +614,72 @@ export const SidebarConfig: React.FC<Props> = ({
                   <option key={b.name} value={b.name}>{b.name}</option>
                 ))}
               </select>
+              <input
+                ref={bannerInputRef}
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  setBannerBusy(true);
+                  setBannerErr("");
+                  try {
+                    await onUploadBanner(file);
+                  } catch (err) {
+                    setBannerErr((err as Error).message);
+                  } finally {
+                    setBannerBusy(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={bannerBusy}
+                onClick={() => bannerInputRef.current?.click()}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-[#1A1E2B] hover:bg-violet-600/25 border border-[#2A3147] text-[11px] font-medium text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
+              >
+                {bannerBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5 text-violet-400" />}
+                ➕ Загрузить баннер
+              </button>
+              {bannerErr && <p className="text-[11px] text-red-400">{bannerErr}</p>}
             </div>
 
             {config.banner_file && (
               <>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onChange({ banner_mode: "loop" })}
-                    className={`py-1.5 px-2 rounded-lg text-[11px] border ${
-                      config.banner_mode === "loop"
-                        ? "bg-violet-600/20 border-violet-500 text-violet-200"
-                        : "bg-[#0D0F14] border-[#232838] text-slate-400"
-                    }`}
-                  >
-                    Постоянный
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChange({ banner_mode: "timed" })}
-                    className={`py-1.5 px-2 rounded-lg text-[11px] border ${
-                      config.banner_mode === "timed"
-                        ? "bg-violet-600/20 border-violet-500 text-violet-200"
-                        : "bg-[#0D0F14] border-[#232838] text-slate-400"
-                    }`}
-                  >
-                    Вставка 10–20 с
-                  </button>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Режим показа</span>
+                    <HelpTip title="Режимы показа баннера">
+                      <p><strong>Постоянный:</strong> баннер виден и зациклен на протяжении всего клипа.</p>
+                      <p><strong>Вставка 10–20 с:</strong> баннер выезжает 1 раз в окне 10–20 сек со своей озвучкой.</p>
+                    </HelpTip>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onChange({ banner_mode: "loop" })}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] border ${
+                        config.banner_mode === "loop"
+                          ? "bg-violet-600/20 border-violet-500 text-violet-200"
+                          : "bg-[#0D0F14] border-[#232838] text-slate-400"
+                      }`}
+                    >
+                      Постоянный
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChange({ banner_mode: "timed" })}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] border ${
+                        config.banner_mode === "timed"
+                          ? "bg-violet-600/20 border-violet-500 text-violet-200"
+                          : "bg-[#0D0F14] border-[#232838] text-slate-400"
+                      }`}
+                    >
+                      Вставка 10–20 с
+                    </button>
+                  </div>
                 </div>
 
                 <div>
@@ -505,7 +714,12 @@ export const SidebarConfig: React.FC<Props> = ({
 
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Удаление фона</label>
+                    <label className="flex items-center gap-1 text-[11px] text-slate-400 mb-1">
+                      <span>Удаление фона</span>
+                      <HelpTip title="Прозрачность баннера">
+                        Убирает однотонный зелёный (хромакей) или чёрный фон у видео-баннера. Для PNG/GIF с альфа-каналом оставьте «Выкл».
+                      </HelpTip>
+                    </label>
                     <select
                       value={config.banner_key_mode}
                       onChange={(e) => onChange({ banner_key_mode: e.target.value as StudioConfig["banner_key_mode"] })}
@@ -518,7 +732,12 @@ export const SidebarConfig: React.FC<Props> = ({
                   </div>
                   <div>
                     <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                      <span>Duck фона</span>
+                      <span className="inline-flex items-center gap-1">
+                        Auto-ducking
+                        <HelpTip title="Auto-ducking (приглушение фона)">
+                          Автоматически приглушает голос в основном видео до выбранной громкости на время звукового баннера.
+                        </HelpTip>
+                      </span>
                       <span className="text-slate-200">{Math.round(config.banner_duck * 100)}%</span>
                     </div>
                     <input
@@ -541,15 +760,20 @@ export const SidebarConfig: React.FC<Props> = ({
             open={openSec === "hook"}
             onToggle={() => toggle("hook")}
           >
-            <label className="flex items-center gap-2 text-xs text-slate-200 pt-1 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={config.hook_enabled}
-                onChange={(e) => onChange({ hook_enabled: e.target.checked })}
-                className="rounded border-[#232838] bg-[#0D0F14]"
-              />
-              Показывать заголовок поверх клипа
-            </label>
+            <div className="flex items-center justify-between pt-1">
+              <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.hook_enabled}
+                  onChange={(e) => onChange({ hook_enabled: e.target.checked })}
+                  className="rounded border-[#232838] bg-[#0D0F14]"
+                />
+                Заголовок поверх клипа
+              </label>
+              <HelpTip title="Надпись сверху (Хук)">
+                Крупный текст в верхней части ролика, который удерживает внимание в первые 2–3 секунды. Перетаскивается мышью на превью справа.
+              </HelpTip>
+            </div>
             {config.hook_enabled && (
               <>
                 <input

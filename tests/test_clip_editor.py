@@ -166,7 +166,7 @@ class TestClipEditorApi(unittest.TestCase):
         self.db = StudioDB(self.tmp / "studio.db")
         self.jobs = mock.MagicMock(spec=JobManager)
         self.app = studio_app.create_app(db=self.db, job_manager=self.jobs, web_dist=self.tmp / "no_dist")
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, headers={"X-API-Token": self.app.state.api_token})
 
     def tearDown(self):
         self._tmp.cleanup()

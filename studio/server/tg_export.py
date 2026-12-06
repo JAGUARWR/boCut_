@@ -1,0 +1,362 @@
+"""Прямой экспорт проектов boCut Studio в Telegram-бота через Bot API."""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import shutil
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+from bot.worker import target_video_kbps
+from core import downloader, paths
+from studio.server.db import StudioDB
+from utils.system_check import check_system, run_hidden
+
+log = logging.getLogger("studio.tg_export")
+
+TG_API_BASE = "https://api.telegram.org"
+MAX_TG_UPLOAD_BYTES = 49 * 1024 * 1024
+
+
+def resolve_bot_token() -> str:
+    return (os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN") or "").strip()
+
+
+def resolve_target_chat_id(explicit: str | None = None) -> str:
+    if explicit and str(explicit).strip():
+        return str(explicit).strip()
+    target = (os.environ.get("TG_TARGET_CHAT_ID") or "").strip()
+    if target:
+        return target
+    raw_allowed = (
+        os.environ.get("TG_ALLOWED_USER_IDS")
+        or os.environ.get("ALLOWED_USER_IDS")
+        or ""
+    )
+    for part in raw_allowed.replace(";", ",").replace(" ", ",").split(","):
+        clean = part.strip()
+        if clean:
+            return clean
+    return ""
+
+
+def _plural_clips(n: int) -> str:
+    mod100 = abs(n) % 100
+    mod10 = abs(n) % 10
+    if 11 <= mod100 <= 19:
+        return "клипов"
+    if mod10 == 1:
+        return "клип"
+    if 2 <= mod10 <= 4:
+        return "клипа"
+    return "клипов"
+
+
+def _make_tg_client() -> httpx.Client:
+    proxy = downloader._system_proxy()
+    return httpx.Client(
+        timeout=httpx.Timeout(connect=25.0, read=240.0, write=240.0, pool=25.0),
+        proxy=proxy,
+        follow_redirects=True,
+    )
+
+
+def _prepare_upload_file(
+    mp4_path: Path,
+    duration_sec: float,
+    work_dir: Path,
+) -> tuple[Path, bool]:
+    """Возвращает путь к файлу <= 49 МБ. Оригинал никогда не изменяется."""
+    if mp4_path.stat().st_size <= MAX_TG_UPLOAD_BYTES:
+        return mp4_path, False
+
+    sysinfo = check_system()
+    if not sysinfo.ffmpeg:
+        raise RuntimeError("FFmpeg не найден для сжатия клипа под лимит Telegram 49 МБ")
+
+    dur = max(float(duration_sec or 0.0), 1.0)
+    kbps = target_video_kbps(dur)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out = work_dir / f"{mp4_path.stem}_tg_{secrets.token_hex(3)}.mp4"
+    cmd = [
+        sysinfo.ffmpeg, "-y", "-v", "error", "-i", str(mp4_path),
+        "-c:v", sysinfo.encoder or "libx264", "-b:v", f"{kbps}k",
+        "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k",
+        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+        str(out),
+    ]
+    proc = run_hidden(cmd, capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
+        err = (proc.stderr or "")[-300:]
+        raise RuntimeError(f"Не удалось сжать видео до 49 МБ: {err}")
+    return out, True
+
+
+def _tg_request_json(
+    client: httpx.Client,
+    token: str,
+    method: str,
+    *,
+    data: dict[str, Any] | None = None,
+    files: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    url = f"{TG_API_BASE}/bot{token}/{method}"
+    resp = client.post(url, data=data, files=files)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Telegram API {resp.status_code}: {resp.text[:300]}")
+    payload = resp.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram API error: {payload.get('description') or payload}")
+    return payload.get("result") or {}
+
+
+def _build_clip_caption(title: str, hashtags_template: str, tag: str) -> str:
+    clean_title = (title or "Клип").strip()
+    tmpl = (hashtags_template or "").strip()
+    parts = [clean_title]
+    if tmpl:
+        parts.append(tmpl)
+    if tag and tag not in tmpl:
+        parts.append(tag)
+    return "\n".join(parts).strip()[:1024]
+
+
+class TgExporter:
+    """Управляет фоновой отправкой проектов в Telegram-бота и хранит статус задач."""
+
+    def __init__(
+        self,
+        db: StudioDB,
+        client_factory: Callable[[], httpx.Client] | None = None,
+    ) -> None:
+        self.db = db
+        self.client_factory = client_factory
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._cancels: dict[str, threading.Event] = {}
+
+    def start_export(
+        self,
+        project_id: str,
+        project_name: str = "",
+        clip_ids: list[str] | None = None,
+        hashtags_template: str = "",
+        chat_id: str | None = None,
+    ) -> dict[str, Any]:
+        proj = self.db.get_project(project_id)
+        if not proj:
+            raise KeyError("Проект не найден")
+
+        token = resolve_bot_token()
+        if not token:
+            raise ValueError(
+                "Не задан TG_BOT_TOKEN (или BOT_TOKEN) в Настройках / .env"
+            )
+        target_chat = resolve_target_chat_id(chat_id)
+        if not target_chat:
+            raise ValueError(
+                "Не задан TG_TARGET_CHAT_ID или TG_ALLOWED_USER_IDS для отправки в Telegram"
+            )
+
+        all_clips = self.db.list_clips(project_id)
+        wanted = set(clip_ids) if clip_ids else None
+        selected: list[dict] = []
+        for c in all_clips:
+            if wanted is not None and c["id"] not in wanted:
+                continue
+            mp4 = str(c.get("mp4_path") or "").strip()
+            if c.get("status") == "ready" and mp4 and Path(mp4).is_file():
+                selected.append(c)
+
+        if not selected:
+            raise ValueError("Нет готовых клипов для отправки в Telegram")
+
+        clean_name = (project_name or "").strip() or str(proj.get("title") or project_id).strip()
+        job_id = secrets.token_hex(6)
+        ev = threading.Event()
+        state: dict[str, Any] = {
+            "job_id": job_id,
+            "project_id": project_id,
+            "tg_project_id": None,
+            "tag": "",
+            "name": clean_name,
+            "chat_id": target_chat,
+            "status": "running",
+            "total": len(selected),
+            "done": 0,
+            "failed": 0,
+            "current_clip_id": None,
+            "error": "",
+            "items": [
+                {
+                    "clip_id": c["id"],
+                    "title": c.get("title") or f"Клип #{int(c.get('index_num', 0)) + 1}",
+                    "status": "queued",
+                    "file_id": "",
+                    "error": "",
+                }
+                for c in selected
+            ],
+        }
+        with self._lock:
+            self._jobs[job_id] = state
+            self._cancels[job_id] = ev
+
+        threading.Thread(
+            target=self._run_export,
+            args=(job_id, project_id, clean_name, target_chat, token, selected, hashtags_template),
+            daemon=True,
+            name=f"tg-export-{job_id}",
+        ).start()
+        return self.get_status(job_id) or state
+
+    def get_status(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            st = self._jobs.get(job_id)
+            if not st:
+                return None
+            return {
+                **st,
+                "items": [dict(it) for it in st["items"]],
+            }
+
+    def cancel(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            ev = self._cancels.get(job_id)
+            st = self._jobs.get(job_id)
+        if ev is not None:
+            ev.set()
+        if st is None:
+            return None
+        return self.get_status(job_id)
+
+    def _run_export(
+        self,
+        job_id: str,
+        project_id: str,
+        clean_name: str,
+        target_chat: str,
+        token: str,
+        selected: list[dict],
+        hashtags_template: str,
+    ) -> None:
+        with self._lock:
+            ev = self._cancels[job_id]
+            state = self._jobs[job_id]
+
+        work_dir = paths.TEMP_DIR / f"tg_export_{job_id}"
+        factory = self.client_factory or _make_tg_client
+        cancelled = False
+
+        try:
+            tg_proj = self.db.create_tg_project(
+                project_id=project_id,
+                name=clean_name,
+                chat_id=target_chat,
+            )
+            tg_pid = int(tg_proj["id"])
+            tag = str(tg_proj["tag"])
+            with self._lock:
+                state["tg_project_id"] = tg_pid
+                state["tag"] = tag
+
+            with factory() as client:
+                total = len(selected)
+                header = f"📁 Проект: {clean_name} ({total} {_plural_clips(total)}) · {tag}"
+                _tg_request_json(
+                    client,
+                    token,
+                    "sendMessage",
+                    data={"chat_id": target_chat, "text": header},
+                )
+
+                for idx, clip in enumerate(selected):
+                    if ev.is_set():
+                        cancelled = True
+                        break
+
+                    with self._lock:
+                        state["current_clip_id"] = clip["id"]
+                        state["items"][idx]["status"] = "uploading"
+
+                    mp4_path = Path(str(clip["mp4_path"]))
+                    title = str(clip.get("title") or f"Клип #{int(clip.get('index_num', idx)) + 1}")
+                    caption = _build_clip_caption(title, hashtags_template, tag)
+                    temp_created = False
+                    upload_path = mp4_path
+
+                    try:
+                        upload_path, temp_created = _prepare_upload_file(
+                            mp4_path,
+                            float(clip.get("duration_sec") or 0.0),
+                            work_dir,
+                        )
+                        with upload_path.open("rb") as fh:
+                            res = _tg_request_json(
+                                client,
+                                token,
+                                "sendVideo",
+                                data={
+                                    "chat_id": target_chat,
+                                    "caption": caption,
+                                    "supports_streaming": "true",
+                                },
+                                files={"video": (mp4_path.name, fh, "video/mp4")},
+                            )
+                        video_obj = res.get("video") or res.get("document") or res.get("animation") or {}
+                        file_id = str(video_obj.get("file_id") or "")
+                        self.db.add_tg_project_clip(
+                            tg_project_id=tg_pid,
+                            clip_id=str(clip["id"]),
+                            title=title,
+                            caption=caption,
+                            file_id=file_id,
+                            file_path=str(mp4_path),
+                            order_index=idx,
+                        )
+                        with self._lock:
+                            state["items"][idx]["status"] = "sent"
+                            state["items"][idx]["file_id"] = file_id
+                            state["done"] += 1
+                    except Exception as exc:
+                        err_txt = str(exc)[:300]
+                        log.warning("Ошибка отправки клипа %s в Telegram: %s", clip["id"], err_txt)
+                        with self._lock:
+                            state["items"][idx]["status"] = "error"
+                            state["items"][idx]["error"] = err_txt
+                            state["failed"] += 1
+                    finally:
+                        if temp_created and upload_path.exists():
+                            try:
+                                upload_path.unlink()
+                            except OSError:
+                                pass
+
+                    if idx < total - 1:
+                        # Небольшая пауза между сообщениями во избежание flood-limit Telegram
+                        if ev.wait(0.35):
+                            cancelled = True
+                            break
+
+            with self._lock:
+                state["current_clip_id"] = None
+                if cancelled or ev.is_set():
+                    state["status"] = "cancelled"
+                elif state["done"] == 0 and state["failed"] > 0:
+                    state["status"] = "error"
+                    state["error"] = "Не удалось отправить ни одного клипа в Telegram"
+                else:
+                    state["status"] = "done"
+        except Exception as exc:
+            err_txt = str(exc)[:400]
+            log.exception("Сбой экспорта проекта %s в Telegram", project_id)
+            with self._lock:
+                state["current_clip_id"] = None
+                state["status"] = "error"
+                state["error"] = err_txt
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)

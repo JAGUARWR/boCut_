@@ -31,7 +31,7 @@ class TestStudioApi(unittest.TestCase):
         self.db = StudioDB(self.tmp / "studio.db")
         self.jobs = mock.MagicMock(spec=JobManager)
         self.app = studio_app.create_app(db=self.db, job_manager=self.jobs, web_dist=self.tmp / "no_dist")
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, headers={"X-API-Token": self.app.state.api_token})
         self._space_patch = mock.patch.object(studio_app.paths, "check_free_space", return_value=[])
         self._space_patch.start()
 
@@ -352,12 +352,187 @@ class TestStudioApi(unittest.TestCase):
 
         with mock.patch.object(desktop_mod, "launch_youtube_login_process", return_value={"ok": False, "logged_in": False, "cookies_count": 0}):
             cancel_resp = self.client.post("/api/youtube/login")
-        self.assertEqual(cancel_resp.status_code, 400)
+        self.assertEqual(cancel_resp.status_code, 200)
+        self.assertFalse(cancel_resp.json()["ok"])
+        self.assertFalse(cancel_resp.json()["logged_in"])
+        self.assertTrue(cancel_resp.json()["error"])
 
         with mock.patch.object(youtube_auth, "logout_youtube") as m_logout:
             out_resp = self.client.post("/api/youtube/logout")
         self.assertEqual(out_resp.status_code, 200)
         m_logout.assert_called_once()
+
+    def test_banners_scan_upload_and_open_folder(self):
+        from core import paths
+
+        bdir = self.tmp / "banners_writable"
+        app_bdir = self.tmp / "app_banners"
+        bdir.mkdir()
+        app_bdir.mkdir()
+        (bdir / "manual_drop.jpg").write_bytes(b"jpgbytes")
+        (app_bdir / "builtin.webp").write_bytes(b"webpbytes")
+
+        with (
+            mock.patch.object(paths.runtime, "banners_dir", return_value=bdir),
+            mock.patch.object(paths.runtime, "app_dir", return_value=self.tmp / "no_app"),
+        ):
+            # Проверяем динамическое сканирование + frozen-папку app_dir
+            with mock.patch.object(paths.runtime, "app_dir", return_value=self.tmp / "app_root"):
+                (self.tmp / "app_root" / "assets" / "banners").mkdir(parents=True)
+                (self.tmp / "app_root" / "assets" / "banners" / "builtin.webp").write_bytes(b"webpbytes")
+
+                r = self.client.get("/api/banners")
+                self.assertEqual(r.status_code, 200)
+                names = [b["name"] for b in r.json()["banners"]]
+                self.assertEqual(names, ["builtin.webp", "manual_drop.jpg"])
+
+                # Проверка отдачи медиа из secondary/writable папок
+                self.assertEqual(self.client.get("/api/media/banner/manual_drop.jpg").status_code, 200)
+                self.assertEqual(self.client.get("/api/media/banner/builtin.webp").status_code, 200)
+
+                # Плохое расширение -> 400
+                bad_up = self.client.post(
+                    "/api/banners/upload",
+                    files={"file": ("virus.exe", b"mz", "application/octet-stream")},
+                )
+                self.assertEqual(bad_up.status_code, 400)
+
+                # Успешная загрузка .mp4 баннера
+                up = self.client.post(
+                    "/api/banners/upload",
+                    files={"file": ("promo🔥banner.mp4", b"mp4data", "video/mp4")},
+                )
+                self.assertEqual(up.status_code, 200)
+                body = up.json()
+                self.assertTrue(body["ok"])
+                up_name = body["uploaded"]["name"]
+                self.assertTrue((bdir / up_name).is_file())
+                self.assertIn(up_name, [b["name"] for b in self.client.get("/api/banners").json()["banners"]])
+
+                with mock.patch("core.runtime.os.startfile", create=True) as m_start:
+                    open_resp = self.client.post("/api/banners/open-folder")
+                    self.assertEqual(open_resp.status_code, 200)
+                    expected_bdir = os.path.normpath(str(bdir.resolve()))
+                    self.assertEqual(open_resp.json()["opened_path"], expected_bdir)
+                    if sys.platform.startswith("win"):
+                        m_start.assert_called_once_with(expected_bdir)
+
+    def test_readable_project_names_folders_and_rename(self):
+        from core import paths
+
+        long_title = "Супер длинное название стрима про программирование игр 🎮🔥🚀 <test>: финальная версия без обрезки"
+        sanitized = paths.build_project_title(
+            "https://youtu.be/abc",
+            {"uploader": "Evelone192", "title": long_title},
+            is_url=True,
+        )
+        self.assertTrue(sanitized.startswith("Evelone192 — "))
+        self.assertLessEqual(len(sanitized), 65)
+        for ch in '<>:"/\\|?*🔥🎮🚀':
+            self.assertNotIn(ch, sanitized)
+
+        root = self.tmp / "studio_projects"
+        d1 = paths.allocate_project_dir("Evelone192 — Стрим", base_root=root)
+        d2 = paths.allocate_project_dir("Evelone192 — Стрим", base_root=root)
+        d3 = paths.allocate_project_dir("Evelone192 — Стрим", base_root=root)
+        self.assertEqual(d1.name, "Evelone192 — Стрим")
+        self.assertEqual(d2.name, "Evelone192 — Стрим (2)")
+        self.assertEqual(d3.name, "Evelone192 — Стрим (3)")
+
+        with (
+            mock.patch.object(paths, "OUTPUT_DIR", self.tmp),
+            mock.patch.object(studio_app.downloader, "probe_media_metadata", return_value={
+                "uploader": "bratishkinoff",
+                "title": "Смотрим смешные клипы! 🔥",
+            }),
+        ):
+            resp1 = self.client.post("/api/projects", json={"source": "https://www.twitch.tv/videos/12345", "config": {}})
+            resp2 = self.client.post("/api/projects", json={"source": "https://www.twitch.tv/videos/12345", "config": {}})
+        self.assertEqual(resp1.status_code, 200)
+        self.assertEqual(resp2.status_code, 200)
+        p1 = resp1.json()["project"]
+        p2 = resp2.json()["project"]
+        self.assertEqual(p1["title"], "bratishkinoff — Смотрим смешные клипы!")
+        self.assertEqual(p2["title"], "bratishkinoff — Смотрим смешные клипы! (2)")
+        self.assertTrue(Path(p1["output_dir"]).is_dir())
+        self.assertIn("bratishkinoff", Path(p1["output_dir"]).name)
+
+        patch_resp = self.client.patch(f"/api/projects/{p1['id']}", json={"title": "Новое имя: стрим?"})
+        self.assertEqual(patch_resp.status_code, 200)
+        self.assertEqual(patch_resp.json()["project"]["title"], "Новое имя стрим")
+
+    def test_resume_endpoint_and_pipeline_checkpoints(self):
+        from core import paths, pipeline, splitter
+
+        vid = self.tmp / "video.mp4"
+        vid.write_bytes(b"v" * 2048)
+        proj = self.db.create_project("Тест resume", str(vid), "video", {}, output_dir=str(self.tmp / "out"))
+        self.db.update_project(proj["id"], status="cancelled", stage="Отменено")
+
+        self.jobs.resume_project.return_value = self.db.get_project(proj["id"])
+        res = self.client.post(f"/api/jobs/{proj['id']}/resume", json={"restart": False})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["resumed"])
+        self.jobs.resume_project.assert_called_once_with(proj["id"], restart=False)
+
+        # Проверяем реальный skip этапов в core.pipeline.run_job при наличии чекпоинта
+        work = self.tmp / "work"
+        out = self.tmp / "out"
+        work.mkdir()
+        out.mkdir()
+        tfile = work / "transcript.json"
+        tfile.write_text('[{"word":"Привет","start":1.0,"end":1.5},{"word":"мир","start":2.0,"end":2.5}]', encoding="utf-8")
+        clip1 = out / "clip_001.mp4"
+        clip1.write_bytes(b"x" * 20000)
+
+        checkpoint = {
+            "downloaded": True,
+            "media_path": str(vid),
+            "transcribed": True,
+            "transcript_path": str(tfile),
+            "segments_ready": True,
+            "segments_plan": [
+                {"start": 0.0, "end": 5.0, "title": "К1", "score": 9.0},
+                {"start": 6.0, "end": 11.0, "title": "К2", "score": 8.0},
+            ],
+        }
+        rendered_cmds = []
+
+        def fake_render_clips(ffmpeg, input_path, segments, out_dir, crop_mode, encoder, **kw):
+            self.assertTrue(kw.get("skip_existing"))
+            out_files = []
+            for idx, _seg in enumerate(segments):
+                target = Path(out_dir) / f"clip_{idx + 1:03d}.mp4"
+                if kw.get("skip_existing") and target.is_file() and target.stat().st_size > 10000:
+                    out_files.append(target)
+                    continue
+                rendered_cmds.append(idx)
+                target.write_bytes(b"r" * 20000)
+                out_files.append(target)
+            return out_files
+
+        cfg = pipeline.JobConfig(
+            src="https://www.youtube.com/watch?v=test123",
+            mode="local",
+            subs_enabled=False,
+            out_dir=out,
+            ffmpeg="ffmpeg",
+            ffprobe="ffprobe",
+        )
+        with (
+            mock.patch.object(pipeline, "download_video", side_effect=AssertionError("download_video не должен вызываться!")),
+            mock.patch.object(pipeline, "transcribe_words", side_effect=AssertionError("transcribe_words не должен вызываться!")),
+            mock.patch.object(splitter, "probe_duration", return_value=30.0),
+            mock.patch.object(pipeline, "render_clips", side_effect=fake_render_clips),
+        ):
+            job_res = pipeline.run_job(
+                cfg,
+                checkpoint=checkpoint,
+                work_dir=work,
+                skip_existing_clips=True,
+            )
+        self.assertEqual(rendered_cmds, [1])
+        self.assertEqual(len(job_res.paths), 2)
 
 
 if __name__ == "__main__":

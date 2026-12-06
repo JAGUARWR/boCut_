@@ -5,6 +5,7 @@ import ctypes
 import json
 import logging
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -19,14 +20,23 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
+PROJECT_ROOT = (
+    Path(sys.executable).resolve().parent
+    if (getattr(sys, "frozen", False) or "__compiled__" in globals())
+    else Path(__file__).resolve().parent.parent
+)
+if not (getattr(sys, "frozen", False) or "__compiled__" in globals()) and str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core import paths, runtime, youtube_auth  # noqa: E402
 from utils import env_file  # noqa: E402
 
 runtime.ensure_stdio()
+if not runtime.is_ascii_path(Path.home()) or not runtime.is_ascii_path(runtime.user_data_dir()):
+    _hf_ascii = runtime.ascii_cache_dir() / "hf"
+    _hf_ascii.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("HF_HOME", str(_hf_ascii))
+    os.environ.setdefault("HF_HUB_CACHE", str(_hf_ascii))
 load_dotenv(runtime.env_path(), override=True)
 
 
@@ -36,12 +46,14 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _wait_health(port: int, timeout: float = 15.0) -> bool:
+def _wait_health(port: int, api_token: str = "", timeout: float = 15.0) -> bool:
     url = f"http://127.0.0.1:{port}/api/ping"
+    headers = {"X-API-Token": api_token} if api_token else {}
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=2.0) as resp:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
                 if resp.status == 200:
                     return True
         except Exception:
@@ -93,14 +105,14 @@ class StudioApi:
         target = Path(path)
         if not target.exists():
             return False
-        if sys.platform.startswith("win"):
-            subprocess.Popen(
-                ["explorer", f"/select,{target}"],
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        else:
-            subprocess.Popen(["xdg-open", str(target.parent)])
-        return True
+        try:
+            if target.is_dir():
+                runtime.open_folder_native(target)
+            else:
+                runtime.reveal_file_native(target)
+            return True
+        except OSError:
+            return False
 
     def open_youtube_login(self) -> dict:
         return launch_youtube_login_process()
@@ -145,7 +157,10 @@ def _extract_webview2_cookies(window) -> list[dict]:
                     finally:
                         done.set()
 
-                native.Invoke(Func[Type](_read_on_ui))
+                if getattr(native, "InvokeRequired", False):
+                    native.Invoke(Func[Type](_read_on_ui))
+                else:
+                    _read_on_ui()
 
             def _start_fetch():
                 wv.CoreWebView2.CookieManager.GetCookiesAsync(None).ContinueWith(
@@ -153,8 +168,17 @@ def _extract_webview2_cookies(window) -> list[dict]:
                     browser.syncContextTaskScheduler,
                 )
 
-            native.Invoke(Func[Type](_start_fetch))
-            done.wait(timeout=6.0)
+            if getattr(native, "InvokeRequired", False):
+                native.Invoke(Func[Type](_start_fetch))
+                done.wait(timeout=6.0)
+            else:
+                from System.Windows.Forms import Application
+
+                _start_fetch()
+                deadline = time.monotonic() + 3.0
+                while not done.is_set() and time.monotonic() < deadline:
+                    Application.DoEvents()
+                    time.sleep(0.025)
             if collected:
                 return collected
         except Exception as exc:
@@ -210,47 +234,85 @@ def run_youtube_login_window() -> dict:
         width=960,
         height=720,
         min_size=(640, 520),
+        hidden=False,
+        focus=True,
         background_color="#0D0F14",
     )
+    stop_poll = threading.Event()
+    capture_lock = threading.Lock()
+
+    def _poll_loop() -> None:
+        while not stop_poll.wait(1.5):
+            try:
+                if _capture_and_save():
+                    break
+            except Exception:
+                pass
 
     def _on_loaded():
         try:
+            if not capture_lock.acquire(blocking=False):
+                return
+            try:
+                has_auth = _capture_and_save()
+            finally:
+                capture_lock.release()
             cur = str(win.get_current_url() or "").lower()
-            if "youtube.com" in cur and "accounts.google." not in cur:
-                if _capture_and_save():
-                    win.evaluate_js(
-                        "(function(){if(document.getElementById('bocut-auth-ok'))return;"
-                        "var b=document.createElement('div');b.id='bocut-auth-ok';"
-                        "b.style='position:fixed;top:0;left:0;right:0;z-index:999999;background:#059669;color:#fff;"
-                        "font:600 14px/40px sans-serif;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.4)';"
-                        "b.textContent='✅ Вход в YouTube выполнен! Можно закрыть окно — boCut всё сохранил.';"
-                        "document.body&&document.body.appendChild(b);})();"
-                    )
+            if has_auth and "youtube.com" in cur and "accounts.google." not in cur:
+                win.evaluate_js(
+                    "(function(){if(document.getElementById('bocut-auth-ok'))return;"
+                    "var b=document.createElement('div');b.id='bocut-auth-ok';"
+                    "b.style='position:fixed;top:0;left:0;right:0;z-index:999999;background:#059669;color:#fff;"
+                    "font:600 14px/40px sans-serif;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.4)';"
+                    "b.textContent='✅ Вход в YouTube выполнен! Можно закрыть окно — boCut всё сохранил.';"
+                    "document.body&&document.body.appendChild(b);})();"
+                )
         except Exception:
             pass
 
     def _on_closing():
+        stop_poll.set()
         try:
-            _capture_and_save()
+            with capture_lock:
+                _capture_and_save()
         except Exception:
             pass
 
     win.events.loaded += _on_loaded
     win.events.closing += _on_closing
+    threading.Thread(target=_poll_loop, daemon=True, name="yt-cookie-poll").start()
     icon = runtime.icon_path()
-    webview.start(
-        icon=str(icon) if icon.is_file() else None,
-        storage_path=str(profile_dir),
-        user_agent=youtube_auth.EDGE_DESKTOP_UA,
-        private_mode=False,
-    )
+    try:
+        webview.start(
+            icon=str(icon) if icon.is_file() else None,
+            storage_path=str(profile_dir),
+            user_agent=youtube_auth.EDGE_DESKTOP_UA,
+            private_mode=False,
+        )
+    finally:
+        stop_poll.set()
+    if not result.get("logged_in") and youtube_auth.has_youtube_auth_cookies(cookies_out):
+        result["logged_in"] = True
+        result["ok"] = True
+        result["cookies_count"] = youtube_auth.count_netscape_cookies(cookies_out)
     return result
+
+
+def _youtube_login_subprocess_kwargs() -> dict:
+    """Скрывает консоль при python.exe, но оставляет видимым GUI-окно входа WebView2."""
+    if sys.platform != "win32":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 1  # SW_SHOWNORMAL
+    return {
+        "creationflags": int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)),
+        "startupinfo": si,
+    }
 
 
 def launch_youtube_login_process() -> dict:
     """Запускает изолированный процесс с окном входа YouTube (чтобы не конфликтовать с основным UI)."""
-    from utils.system_check import CREATE_NO_WINDOW
-
     runtime.ensure_user_data_ready()
     fd, tmp_name = tempfile.mkstemp(prefix="yt_login_", suffix=".json", dir=str(runtime.logs_dir()))
     os.close(fd)
@@ -258,18 +320,40 @@ def launch_youtube_login_process() -> dict:
     try:
         if runtime.is_frozen():
             cmd = [sys.executable, "--youtube-login", "--result-file", str(res_path)]
+            cwd = str(runtime.user_data_dir())
         else:
-            cmd = [sys.executable, str(Path(__file__).resolve()), "--youtube-login", "--result-file", str(res_path)]
-        subprocess.run(cmd, timeout=600, **runtime.subprocess_hidden_kwargs())
+            cmd = [sys.executable, "-m", "studio.desktop", "--youtube-login", "--result-file", str(res_path)]
+            cwd = str(PROJECT_ROOT)
+        win_kw = _youtube_login_subprocess_kwargs()
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+            creationflags=win_kw.get("creationflags", 0),
+            startupinfo=win_kw.get("startupinfo"),
+        )
         if res_path.is_file() and res_path.stat().st_size > 0:
             data = json.loads(res_path.read_text(encoding="utf-8"))
             load_dotenv(runtime.env_path(), override=True)
+            data.setdefault("error", "")
+            if not data.get("logged_in") and not data.get("error"):
+                data["error"] = "Вход в YouTube не завершён — окно закрыто до авторизации."
             return data
+        err_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+        return {
+            "ok": False,
+            "logged_in": False,
+            "cookies_count": 0,
+            "error": err_tail or f"Окно входа закрылось с кодом {proc.returncode}",
+        }
     except Exception as exc:
         return {"ok": False, "logged_in": False, "cookies_count": 0, "error": str(exc)}
     finally:
         res_path.unlink(missing_ok=True)
-    return {"ok": False, "logged_in": False, "cookies_count": 0}
 
 
 def _setup_logging() -> Path:
@@ -306,7 +390,185 @@ def _show_fatal(title: str, message: str) -> None:
     print(f"{title}: {message}", file=sys.stderr)
 
 
+def _run_self_test_runtime() -> dict:
+    """Скрытый флаг --self-test-runtime: JSON-отчёт о нативных библиотеках внутри boCut.exe.
+
+    Проверяет cv2 (CascadeClassifier/VideoCapture/circle/GaussianBlur + загрузку XML),
+    рендер кадра залипалки ring_escape и импорт numpy/PIL/av/ctranslate2/faster_whisper/httpx.
+    """
+    import os
+
+    report: dict = {
+        "ok": False,
+        "frozen": runtime.is_frozen(),
+        "app_version": runtime.APP_VERSION,
+        "checks": {},
+    }
+    checks: dict = report["checks"]
+    try:
+        import cv2
+        import numpy as np
+
+        report["cv2_version"] = cv2.__version__
+        for attr in ("CascadeClassifier", "VideoCapture", "circle", "GaussianBlur"):
+            checks[f"cv2.{attr}"] = hasattr(cv2, attr)
+        xml = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        checks["cv2.cascade_xml_exists"] = os.path.isfile(xml)
+        cascade = cv2.CascadeClassifier(xml)
+        checks["cv2.cascade_loaded"] = not cascade.empty()
+        frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        cv2.circle(frame, (32, 32), 8, (255, 255, 255), -1)
+        blur = cv2.GaussianBlur(frame, (5, 5), 0)
+        checks["cv2.ops"] = blur.shape == frame.shape
+        checks["numpy.ndarray"] = hasattr(np, "ndarray")
+    except Exception as exc:
+        checks["cv2_error"] = f"{type(exc).__name__}: {exc}"
+
+    try:
+        from core import retention_bg
+
+        sim = retention_bg._SIM_MAP["ring_escape"](64, 64, seed=42)
+        frame = sim.step(1.0 / 30)
+        checks["retention_ring_escape_frame"] = bool(
+            frame is not None and frame.shape[0] > 0 and frame.shape[1] > 0
+        )
+    except Exception as exc:
+        checks["retention_error"] = f"{type(exc).__name__}: {exc}"
+
+    for mod, attr in (
+        ("numpy", "ndarray"),
+        ("PIL.Image", "Image"),
+        ("av", "VideoFrame"),
+        ("ctranslate2", "__version__"),
+        ("faster_whisper", "WhisperModel"),
+        ("httpx", "Client"),
+    ):
+        try:
+            m = __import__(mod, fromlist=[attr])
+            checks[f"import:{mod}"] = hasattr(m, attr)
+        except Exception as exc:
+            checks[f"import:{mod}"] = False
+            checks[f"import_error:{mod}"] = f"{type(exc).__name__}: {exc}"
+
+    report["ok"] = (
+        all(v is True for v in checks.values() if isinstance(v, bool))
+        and not any(k.endswith("_error") for k in checks)
+    )
+    return report
+
+
+def _run_selftest() -> dict:
+    """Диагностика окружения (dev и frozen): реальный вызов cv2 CascadeClassifier и YuNet.
+
+    Используется smoke-тестом релизной сборки: boCut.exe --selftest --result-file <json>.
+    """
+    import cv2
+    import numpy as np
+
+    res: dict = {
+        "ok": False,
+        "frozen": runtime.is_frozen(),
+        "app_version": runtime.APP_VERSION,
+        "cv2_version": cv2.__version__,
+    }
+    cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+    cascade = cv2.CascadeClassifier(cascade_path)
+    if cascade.empty():
+        raise RuntimeError(f"CascadeClassifier не загрузил {cascade_path}")
+    gray = np.zeros((240, 320), dtype=np.uint8)
+    cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
+    res["cascade_ok"] = True
+    model_path = runtime.models_dir() / "yunet.onnx"
+    res["yunet_model"] = str(model_path)
+    if not model_path.is_file():
+        raise RuntimeError(f"Модель YuNet не найдена: {model_path}")
+    detector = cv2.FaceDetectorYN.create(str(model_path), "", (320, 320), 0.6, 0.3, 5000)
+    detector.setInputSize((320, 240))
+    detector.detect(np.zeros((240, 320, 3), dtype=np.uint8))
+    res["yunet_ok"] = True
+    res["ok"] = True
+    return res
+
+
+def _run_doctor() -> int:
+    """bocut doctor: статус cv2/ffmpeg/yt-dlp/faster_whisper/сети в терминале."""
+    print("boCut Studio — диагностика (doctor)")
+    ok_all = True
+    try:
+        import cv2
+
+        cascade = cv2.CascadeClassifier(
+            os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
+        cv_ok = hasattr(cv2, "CascadeClassifier") and not cascade.empty()
+        print(f"cv2.CascadeClassifier: {'OK' if cv_ok else 'FAIL'} (OpenCV {cv2.__version__})")
+        ok_all = ok_all and cv_ok
+    except Exception as exc:
+        print(f"cv2.CascadeClassifier: FAIL ({exc})")
+        ok_all = False
+    for name in ("ffmpeg", "ffprobe", "yt-dlp", "deno"):
+        path = runtime.find_binary(name)
+        print(f"{name}: {'OK' if path else 'FAIL'}" + (f" ({path})" if path else ""))
+        ok_all = ok_all and bool(path)
+    try:
+        import faster_whisper
+
+        fw_ok = hasattr(faster_whisper, "WhisperModel")
+        print(f"faster_whisper: {'OK' if fw_ok else 'FAIL'}")
+        ok_all = ok_all and fw_ok
+    except Exception as exc:
+        print(f"faster_whisper: FAIL ({exc})")
+        ok_all = False
+    try:
+        from core import network
+
+        proxy = network.resolve_active_proxy()
+        print(f"network: OK (прокси: {proxy or 'нет/напрямую'})")
+    except Exception as exc:
+        print(f"network: FAIL ({exc})")
+        ok_all = False
+    print(f"Итог: {'OK' if ok_all else 'ЕСТЬ ПРОБЛЕМЫ'}")
+    return 0 if ok_all else 1
+
+
 def main() -> None:
+    if "--doctor" in sys.argv[1:]:
+        raise SystemExit(_run_doctor())
+
+    if "--self-test-runtime" in sys.argv[1:]:
+        out_file: Path | None = None
+        if "--result-file" in sys.argv:
+            idx = sys.argv.index("--result-file")
+            if idx + 1 < len(sys.argv):
+                out_file = Path(sys.argv[idx + 1])
+        try:
+            report = _run_self_test_runtime()
+        except Exception as exc:
+            report = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "traceback": traceback.format_exc()}
+        payload = json.dumps(report, ensure_ascii=False, indent=2)
+        if out_file is not None:
+            out_file.write_text(payload, encoding="utf-8")
+        print(payload)
+        raise SystemExit(0 if report.get("ok") else 1)
+
+    if "--selftest" in sys.argv[1:]:
+        out_file: Path | None = None
+        if "--result-file" in sys.argv:
+            idx = sys.argv.index("--result-file")
+            if idx + 1 < len(sys.argv):
+                out_file = Path(sys.argv[idx + 1])
+        res: dict = {"ok": False}
+        try:
+            res = _run_selftest()
+        except Exception as exc:
+            res["error"] = f"{type(exc).__name__}: {exc}"
+            res["traceback"] = traceback.format_exc()
+        payload = json.dumps(res, ensure_ascii=False)
+        if out_file is not None:
+            out_file.write_text(payload, encoding="utf-8")
+        else:
+            print(payload)
+        raise SystemExit(0 if res.get("ok") else 1)
+
     if "--youtube-login" in sys.argv[1:]:
         out_file: Path | None = None
         if "--result-file" in sys.argv:
@@ -346,9 +608,11 @@ def main() -> None:
         runtime.ensure_user_data_ready()
         load_dotenv(runtime.env_path(), override=True)
         paths.configure()
-        fastapi_app = create_app()
+        api_token = (os.environ.get("BOCUT_API_TOKEN") or "").strip() or secrets.token_urlsafe(32)
+        os.environ["BOCUT_API_TOKEN"] = api_token
         env_port = (os.environ.get("STUDIO_PORT") or "").strip()
         port = int(env_port) if env_port.isdigit() and int(env_port) > 0 else _free_port()
+        fastapi_app = create_app(api_token=api_token, server_port=port)
         config = uvicorn.Config(
             fastapi_app,
             host="127.0.0.1",
@@ -374,7 +638,7 @@ def main() -> None:
         while time.monotonic() < deadline:
             if server_error:
                 raise RuntimeError(f"Ошибка веб-сервера boCut Studio: {server_error[0]}") from server_error[0]
-            if _wait_health(port, timeout=0.5):
+            if _wait_health(port, api_token=api_token, timeout=0.5):
                 ready = True
                 break
         if not ready:
@@ -382,7 +646,9 @@ def main() -> None:
         logging.getLogger("studio").info("boCut Studio API запущен на http://127.0.0.1:%d/", port)
 
         dev_url = (os.environ.get("STUDIO_DEV_URL") or "").strip()
-        target_url = dev_url or f"http://127.0.0.1:{port}/"
+        base_url = dev_url or f"http://127.0.0.1:{port}/"
+        base_clean = base_url.split("#", 1)[0]
+        target_url = f"{base_clean}#token={api_token}"
         js_api = StudioApi()
         icon = runtime.icon_path()
 

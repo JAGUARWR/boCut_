@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import subprocess
-import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from core import banner_timing, reframe, runtime
+from core import banner_timing, reframe, retention_bg, runtime
 from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
 
@@ -147,6 +148,96 @@ def resolve_crop_mode(crop_mode: str, crop_path: dict | None) -> tuple[str, dict
     return "auto", crop_path
 
 
+_CROPDETECT_RE = re.compile(r"crop=(\d+):(\d+):(\d+):(\d+)")
+
+
+def parse_cropdetect_output(stderr_text: str, src_w: int = 0, src_h: int = 0) -> str | None:
+    """Агрегирует выхлоп ffmpeg cropdetect в безопасный фильтр crop=W:H:X:Y (или None)."""
+    matches = [tuple(int(v) for v in m) for m in _CROPDETECT_RE.findall(stderr_text or "")]
+    if not matches:
+        return None
+    x1 = min(x for _w, _h, x, _y in matches)
+    y1 = min(y for _w, _h, _x, y in matches)
+    x2 = max(x + w for w, _h, x, _y in matches)
+    y2 = max(y + h for _w, h, _x, y in matches)
+    x1 = (max(0, x1) // 2) * 2
+    y1 = (max(0, y1) // 2) * 2
+    if src_w > 0:
+        x2 = min(src_w, x2)
+    if src_h > 0:
+        y2 = min(src_h, y2)
+    w = ((x2 - x1) // 2) * 2
+    h = ((y2 - y1) // 2) * 2
+    if w < 160 or h < 120:
+        return None
+    if src_w > 0 and src_h > 0:
+        if h >= src_h * 0.96 and w >= src_w * 0.96:
+            return None
+    elif x1 < 4 and y1 < 4:
+        return None
+    return f"crop={w}:{h}:{x1}:{y1}"
+
+
+def detect_letterbox_crop(
+    ffmpeg: str,
+    ffprobe: str,
+    input_path,
+    duration: float | None = None,
+    log: Callable[[str], None] | None = None,
+) -> str | None:
+    """Определяет чёрные letterbox-поля в фильмах по нескольким точкам."""
+    src_w, src_h = 0, 0
+    try:
+        pr = run_hidden(
+            [
+                ffprobe, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x",
+                str(input_path),
+            ],
+            capture_output=True, text=True, timeout=20,
+        )
+        raw_dim = (pr.stdout or "").strip().splitlines()[0]
+        if "x" in raw_dim:
+            a, b = raw_dim.split("x", 1)
+            src_w, src_h = int(a), int(b)
+    except Exception:
+        pass
+
+    dur = float(duration or 0.0)
+    if dur <= 0:
+        try:
+            from core.splitter import probe_duration
+
+            dur = probe_duration(ffprobe, input_path)
+        except Exception:
+            dur = 60.0
+
+    fractions = (0.20, 0.50, 0.80) if dur >= 30.0 else (0.35,)
+    stderr_chunks: list[str] = []
+    for frac in fractions:
+        ts = max(0.0, dur * frac)
+        try:
+            proc = run_hidden(
+                [
+                    ffmpeg, "-hide_banner",
+                    "-ss", f"{ts:.2f}", "-t", "2.0",
+                    "-i", str(input_path),
+                    "-vf", "cropdetect=24:2:0",
+                    "-an", "-f", "null", "-",
+                ],
+                capture_output=True, text=True, errors="replace", timeout=30,
+            )
+            if proc.stderr:
+                stderr_chunks.append(proc.stderr)
+        except Exception:
+            continue
+
+    crop_expr = parse_cropdetect_output("\n".join(stderr_chunks), src_w=src_w, src_h=src_h)
+    if log and crop_expr:
+        log(f"Автообрезка чёрных полос: {crop_expr} (было {src_w}x{src_h})")
+    return crop_expr
+
+
 def build_filter_complex(
     crop_mode: str,
     banner: BannerSettings | None,
@@ -155,42 +246,44 @@ def build_filter_complex(
     crop_path: dict | None = None,
     split: SplitSettings | None = None,
     timed_plan: tuple[float, float] | None = None,
+    pre_crop: str | None = None,
+    retention_video: Path | str | None = None,
+    retention_input_idx: int = 1,
+    banner_input_idx: int = 1,
 ) -> str:
-    """Собирает graph фильтров для кадра 1080x1920.
-
-    Кроп по центру:
-      scale с force_original_aspect_ratio=increase увеличивает видео так,
-      чтобы оно ПОКРЫЛО кадр 1080x1920, затем crop вырезает центр.
-
-    Сплит (Вебка + Экран):
-      split=2: вебка вырезается по долям региона и заполняет свою зону
-      (increase + crop), экран заполняет вторую зону; vstack склеивает
-      зоны в выбранном порядке, drawbox рисует линию на стыке.
-
-    Размытый фон:
-      split дублирует поток: одна копия растягивается на весь кадр и
-      размывается (gblur), вторая вписывается целиком (decrease) и
-      кладётся поверх по центру.
-
-    Баннер:
-      scale={ширина}:-2 задаёт ширину в % от 1080, высота считается
-      автоматически и округляется до чётной (-2).
-      format=rgba до scale сохраняет альфу PNG/WebM; colorkey=0x00FF00:0.15:0.08
-      (режим green) или 0x000000:0.15:0.08 (black) убирает фон баннера;
-      overlay=format=auto не сбрасывает прозрачность в чёрный.
-      overlay позиционирует баннер по X по центру, по Y - сверху/снизу/центр
-      с отступом offset_y.
-
-    Субтитры:
-      ass-фильтр вшивает ASS-субтитры поверх готового кадра (после баннера),
-      поэтому текст не перекрывается баннером и не зависит от плеера.
-      fontsdir передаёт libass папку с bundled-шрифтами (караоке-стиль).
-    """
+    """Собирает graph фильтров для кадра 1080x1920."""
     parts: list[str] = []
-    if crop_mode == "split" and split is not None:
+    vsrc = "[0:v]"
+    if pre_crop:
+        parts.append(f"[0:v]{pre_crop}[v_precrop]")
+        vsrc = "[v_precrop]"
+
+    if retention_video is not None:
+        h_top, h_bot = split_heights(split.cam_pct if split is not None else 50)
+        if crop_mode == "split" and split is not None:
+            cx, cy, cw, ch = split.region
+            parts.append(
+                f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
+                f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop=1080:{h_top},setsar=1[top_ret]"
+            )
+        else:
+            parts.append(
+                f"{vsrc}scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop=1080:{h_top},setsar=1[top_ret]"
+            )
+        parts.append(
+            f"[{int(retention_input_idx)}:v]scale=1080:{h_bot}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop=1080:{h_bot},setsar=1[bot_ret]"
+        )
+        chain = "[top_ret][bot_ret]vstack=inputs=2"
+        if split is not None and split.separator:
+            chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
+        parts.append(chain + "[base]")
+    elif crop_mode == "split" and split is not None:
         cx, cy, cw, ch = split.region
         h_cam, h_scr = split_heights(split.cam_pct)
-        parts.append("[0:v]split=2[v_cam][v_scr]")
+        parts.append(f"{vsrc}split=2[v_cam][v_scr]")
         parts.append(
             f"[v_cam]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
             f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=lanczos,"
@@ -207,16 +300,14 @@ def build_filter_complex(
             chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
         parts.append(chain + "[base]")
     elif crop_mode == "auto" and crop_path:
-        # Плавающее окно по лицам: crop с кусочно-линейными x/y-выражениями,
-        # затем апскейл до 1080x1920 (lanczos мягче bilinear на лицах).
         x_expr, y_expr = reframe.crop_expressions(crop_path)
         cw, ch = int(crop_path["crop_w"]), int(crop_path["crop_h"])
         parts.append(
-            f"[0:v]crop={cw}:{ch}:x='{x_expr}':y='{y_expr}',"
+            f"{vsrc}crop={cw}:{ch}:x='{x_expr}':y='{y_expr}',"
             f"scale=1080:1920:flags=lanczos,setsar=1[base]"
         )
     elif crop_mode == "blur" or crop_mode == "auto":
-        parts.append("[0:v]split=2[bgsrc][fgsrc]")
+        parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
         parts.append(
             "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,"
             "crop=1080:1920,gblur=sigma=20,setsar=1[bg]"
@@ -228,14 +319,14 @@ def build_filter_complex(
         parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
     else:
         parts.append(
-            "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+            f"{vsrc}scale=1080:1920:force_original_aspect_ratio=increase,"
             "crop=1080:1920,setsar=1[base]"
         )
 
     if banner is not None:
         banner_w = max(2, round(WIDTH * banner.scale_pct / 100))
         # rgba до scale: альфа PNG/WebM не сбрасывается в чёрный при конверсии.
-        chain = "[1:v]format=rgba"
+        chain = f"[{int(banner_input_idx)}:v]format=rgba"
         if timed_plan is not None:
             # однократная вставка: таймстемпы баннера сдвигаются на момент старта
             chain += f",setpts=PTS-STARTPTS+{timed_plan[0]:.3f}/TB"
@@ -245,8 +336,6 @@ def build_filter_complex(
         elif banner.key_mode == "black":
             chain += ",colorkey=0x000000:0.15:0.08"
         offset = int(banner.offset_y)
-        # top: отступ уважаем, но не опускаем баннер ниже линии y=460
-        # (центр верхней размытой зоны) и не поднимаем в шапку соцсетей (0..220).
         y_expr = {
             "top": f"max(220\\,min({offset}\\,460-h/2))",
             "bottom": f"H-h-{offset}",
@@ -256,8 +345,6 @@ def build_filter_complex(
         out_label = "[ov]" if subtitles else "[vout]"
         overlay = f"[base][bn]overlay=x=(W-w)/2:y={y_expr}:format=auto"
         if timed_plan is not None:
-            # eof_action=pass: после конца баннера основное видео идёт дальше;
-            # enable скрывает баннер до старта и после конца (без заморозки).
             overlay += (f":eof_action=pass:enable='between(t,{timed_plan[0]:.3f},"
                         f"{timed_plan[1]:.3f})'")
         parts.append(f"{overlay}{out_label}")
@@ -275,6 +362,45 @@ def build_filter_complex(
     return ";".join(parts)
 
 
+def _prepare_ascii_subtitle(sub_path: Path | str | None) -> tuple[Path | str | None, Path | None]:
+    """Копирует файл субтитров в ASCII tmp-путь при наличии кириллицы/спецсимволов для libass."""
+    if not sub_path:
+        return sub_path, None
+    p = Path(sub_path)
+    raw = str(p)
+    if runtime.is_ascii_path(raw) and not any(ch in raw for ch in "'[],;"):
+        return sub_path, None
+    tmp_dir = runtime.ascii_cache_dir() / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_sub = tmp_dir / f"sub_{uuid.uuid4().hex[:10]}{p.suffix or '.ass'}"
+    shutil.copy2(p, tmp_sub)
+    return tmp_sub, tmp_sub
+
+
+def _safe_ascii_fonts_dir(fonts_dir: Path | str | None) -> Path | str | None:
+    if not fonts_dir:
+        return fonts_dir
+    raw = str(fonts_dir)
+    if runtime.is_ascii_path(raw):
+        return fonts_dir
+    short = runtime.win_short_path(raw)
+    if runtime.is_ascii_path(short):
+        return Path(short)
+    cache_fonts = runtime.ascii_cache_dir() / "fonts"
+    cache_fonts.mkdir(parents=True, exist_ok=True)
+    src_dir = Path(raw)
+    if src_dir.is_dir():
+        for f in src_dir.iterdir():
+            if f.is_file() and f.suffix.lower() in {".ttf", ".otf", ".ttc"}:
+                dst = cache_fonts / f.name
+                if not dst.is_file():
+                    try:
+                        shutil.copy2(f, dst)
+                    except OSError:
+                        pass
+    return cache_fonts
+
+
 def finalize_clip(staged: Path, out_path: Path) -> None:
     """Атомарная замена staged -> final; fallback shutil.move при разных дисках.
 
@@ -287,13 +413,19 @@ def finalize_clip(staged: Path, out_path: Path) -> None:
         shutil.move(str(staged), str(out_path))
 
 
-def measure_loudness(ffmpeg: str, input_path, segment: Segment) -> dict | None:
+def measure_loudness(
+    ffmpeg: str,
+    input_path,
+    segment: Segment,
+    audio_stream_index: int | None = None,
+) -> dict | None:
     """Первый проход loudnorm: измеряем громкость фрагмента (-f null)."""
+    a_map = f"0:a:{int(audio_stream_index)}?" if audio_stream_index is not None else "0:a:0?"
     try:
         proc = run_hidden(
             [ffmpeg, "-hide_banner", "-nostats",
              "-ss", f"{segment.start:.3f}", "-t", f"{segment.duration:.3f}",
-             "-i", str(input_path), "-map", "0:a:0?",
+             "-i", str(input_path), "-map", a_map,
              "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json",
              "-f", "null", "-"],
             capture_output=True, text=True, errors="replace",
@@ -390,6 +522,9 @@ def build_command(
     ffmpeg_threads: int = 0,
     ffmpeg_preset: str | None = None,
     censor_intervals: list[tuple[float, float]] | None = None,
+    pre_crop: str | None = None,
+    retention_video: Path | str | None = None,
+    audio_stream_index: int | None = None,
 ) -> list[str]:
     args = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats",
@@ -401,13 +536,33 @@ def build_command(
     ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
     if not Path(ffprobe).is_file():
         ffprobe = shutil.which("ffprobe") or "ffprobe"
+
+    next_idx = 1
+    ret_idx = 1
+    banner_idx = 1
+    if retention_video is not None:
+        ret_idx = next_idx
+        args += ["-stream_loop", "-1", "-i", str(retention_video)]
+        next_idx += 1
     if banner is not None:
+        banner_idx = next_idx
         args += _banner_input_args(banner.path, ffprobe, loop=timed_plan is None)
-    graph = build_filter_complex(crop_mode, banner, subtitles, fonts_dir,
-                                 crop_path, split, timed_plan)
+        next_idx += 1
+
+    graph = build_filter_complex(
+        crop_mode, banner, subtitles, fonts_dir,
+        crop_path, split, timed_plan,
+        pre_crop=pre_crop,
+        retention_video=retention_video,
+        retention_input_idx=ret_idx,
+        banner_input_idx=banner_idx,
+    )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio
     cens_list = normalize_censor_intervals(censor_intervals, segment.duration)
     has_censor = bool(cens_list)
+    a_spec = f"0:a:{int(audio_stream_index)}" if audio_stream_index is not None else "0:a"
+    a_spec_opt = f"{a_spec}?"
+
     if has_censor:
         main_af = audio_filter or build_audio_filter(None, segment.duration)
         mute_chain = ",".join(
@@ -416,7 +571,7 @@ def build_command(
         beep_expr = "+".join(f"between(t,{s:.3f},{e:.3f})" for s, e in cens_list)
         cens_out = "[a_cens]" if mix_audio else "[a_out]"
         graph += (
-            f";[0:a]{main_af},{mute_chain}[a_muted]"
+            f";[{a_spec}]{main_af},{mute_chain}[a_muted]"
             f";sine=frequency=1000:duration={segment.duration:.3f},"
             f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
             f"volume=0.22,volume='if({beep_expr},1,0)':eval=frame[a_beep]"
@@ -431,10 +586,10 @@ def build_command(
             duck_src = f"[a_cens]{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
         else:
             main_af = audio_filter or build_audio_filter(None, segment.duration)
-            duck_src = f"[0:a]{main_af},{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
+            duck_src = f"[{a_spec}]{main_af},{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
         graph += (
             f";{duck_src}"
-            f";[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f";[{banner_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
             f"volume={banner_audio_volume:.3f},loudnorm=I=-14:TP=-1.5:LRA=11,"
             f"adelay=delays={start_ms}:all=1[a_del]"
             f";[a_duck][a_del]amix=inputs=2:duration=first:dropout_transition=0:"
@@ -447,7 +602,7 @@ def build_command(
     if mix_audio or has_censor:
         args += ["-map", "[a_out]"]
     else:
-        args += ["-map", "0:a?"]  # звук необязателен (может отсутствовать)
+        args += ["-map", a_spec_opt]  # звук необязателен (может отсутствовать)
     args += ["-c:v", encoder]
     if encoder == "h264_nvenc":
         args += ["-preset", ffmpeg_preset or "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0"]
@@ -480,15 +635,21 @@ class Renderer:
     процесс считается зависшим и убивается (иначе отмена/сбой висели бы вечно).
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        register_process: Callable[[subprocess.Popen], None] | None = None,
+        unregister_process: Callable[[subprocess.Popen], None] | None = None,
+    ) -> None:
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
+        self._register_process = register_process
+        self._unregister_process = unregister_process
 
     def cancel(self) -> None:
         with self._lock:
-            for proc in list(self._procs):
-                if proc.poll() is None:
-                    proc.terminate()
+            procs = list(self._procs)
+        for proc in procs:
+            runtime.kill_process_tree(proc)
 
     def render_clip(
         self,
@@ -509,25 +670,52 @@ class Renderer:
         )
         with self._lock:
             self._procs.add(proc)
+        if self._register_process is not None:
+            try:
+                self._register_process(proc)
+            except Exception:
+                pass
         last = time.monotonic()
         limit = max(180.0, duration * 8.0)
         stall: list[str] = []
 
         def watchdog() -> None:
             while proc.poll() is None:
+                if cancel_event is not None and cancel_event.is_set():
+                    runtime.kill_process_tree(proc)
+                    return
                 if time.monotonic() - last > limit:
                     stall.append(f"нет прогресса больше {limit:.0f} с")
-                    proc.kill()
+                    runtime.kill_process_tree(proc)
                     return
-                time.sleep(2.0)
+                if cancel_event is not None:
+                    if cancel_event.wait(0.25):
+                        runtime.kill_process_tree(proc)
+                        return
+                else:
+                    time.sleep(0.5)
 
         watcher = threading.Thread(target=watchdog, daemon=True)
         watcher.start()
+        stderr_chunks: list[str] = []
+
+        def _drain_stderr() -> None:
+            # stderr вычитывается параллельно прогрессу: иначе при >4 КБ ошибок
+            # ffmpeg блокируется на полном pipe-буфере, прогресс встаёт и
+            # watchdog убивает рендер (дедлок до max(180, duration*8) секунд).
+            try:
+                for line in proc.stderr:
+                    stderr_chunks.append(line)
+            except (OSError, ValueError):
+                pass
+
+        stderr_reader = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_reader.start()
         stderr_text = ""
         try:
             for line in proc.stdout:
                 if cancel_event is not None and cancel_event.is_set():
-                    proc.terminate()
+                    runtime.kill_process_tree(proc)
                     raise CancelledError("Рендер отменён пользователем")
                 line = line.strip()
                 if line.startswith("out_time_us="):
@@ -537,11 +725,16 @@ class Renderer:
                         if value.isdigit():
                             progress(min(int(value) / 1_000_000 / duration, 1.0))
             proc.wait()
-            if proc.stderr:
-                stderr_text = proc.stderr.read()
+            stderr_reader.join(timeout=10)
+            stderr_text = "".join(stderr_chunks)
         finally:
             with self._lock:
                 self._procs.discard(proc)
+            if self._unregister_process is not None:
+                try:
+                    self._unregister_process(proc)
+                except Exception:
+                    pass
             if proc.stdout:
                 proc.stdout.close()
             if proc.stderr:
@@ -585,6 +778,11 @@ def render_clips(
     ffmpeg_preset: str | None = None,
     below_normal: bool = False,
     censor_intervals_list: list[list[tuple[float, float]]] | None = None,
+    skip_existing: bool = False,
+    pre_crop: str | None = None,
+    retention_preset: str | None = None,
+    retention_cache_dir: Path | None = None,
+    audio_stream_index: int | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -621,6 +819,20 @@ def render_clips(
             plans.append(window)
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Рендер отменён пользователем")
+    retention_video_path: Path | None = None
+    if retention_preset:
+        _, h_bot = split_heights(split.cam_pct if split is not None else 50)
+        max_seg_dur = max((s.duration for s in segments), default=30.0)
+        retention_video_path = retention_bg.ensure_retention_clip(
+            retention_preset,
+            min_duration=max_seg_dur,
+            ffmpeg=ffmpeg,
+            width=WIDTH,
+            height=h_bot,
+            cache_dir=retention_cache_dir,
+            cancel_event=cancel_event,
+            log=log,
+        )
     total = len(segments)
     results: dict[int, Path] = {}
     errors: list[str] = []
@@ -631,6 +843,17 @@ def render_clips(
         if cancel_event is not None and cancel_event.is_set():
             raise CancelledError("Рендер отменён пользователем")
         out_path = out_dir / f"clip_{index + 1:03d}.mp4"
+        if skip_existing and out_path.is_file() and out_path.stat().st_size > 10000:
+            log(f"Чекпоинт: {out_path.name} уже готов, пропускаю рендер")
+            with lock:
+                results[index] = out_path
+                state["done"] += 1
+                done = state["done"]
+            if on_clip_done:
+                on_clip_done(index, out_path)
+            if progress:
+                progress(done / total)
+            return
         log(
             f"Клип {index + 1}/{total}: {format_ts(segment.start)} - {format_ts(segment.end)} "
             f"({segment.duration:.1f} сек)"
@@ -638,11 +861,18 @@ def render_clips(
         source = Path(clip_sources[index]) if clip_sources else Path(input_path)
         path = crop_paths[index] if crop_paths else None
         if crop_mode == "auto" and crop_paths is None:
-            path = reframe.build_crop_path(source, segment.start, segment.end, log=log)
+            try:
+                path = reframe.build_crop_path(source, segment.start, segment.end, log=log)
+            except CancelledError:
+                raise
+            except Exception as exc:
+                # Сбой детектора лиц никогда не роняет клип: безопасный кроп по центру.
+                log(f"Умный кроп недоступен ({exc}) — безопасный кроп по центру")
+                path = None
         mode_i, path_i = resolve_crop_mode(crop_mode, path)
         if crop_mode == "auto" and mode_i != "auto":
             log(f"Клип {index + 1}: умный кроп откатился на '{mode_i}' (лиц нет или мало)")
-        measured = measure_loudness(ffmpeg, source, segment)
+        measured = measure_loudness(ffmpeg, source, segment, audio_stream_index=audio_stream_index)
         audio_filter = build_audio_filter(measured, segment.duration)
         banner_i = banner
         plan_i = None
@@ -661,14 +891,20 @@ def render_clips(
 
         def _attempt_render(enc_name: str, preset_name: str | None) -> None:
             cens_i = censor_intervals_list[index] if censor_intervals_list else None
+            raw_sub = subtitle_paths[index] if subtitle_paths else None
+            safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(raw_sub)
+            safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
             cmd = build_command(
                 ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
-                subtitles=subtitle_paths[index] if subtitle_paths else None,
-                audio_filter=audio_filter, fonts_dir=fonts_dir, crop_path=path_i,
+                subtitles=safe_sub,
+                audio_filter=audio_filter, fonts_dir=safe_fonts, crop_path=path_i,
                 split=split, timed_plan=plan_i, banner_has_audio=banner_has_audio,
                 duck_volume=duck_volume, banner_audio_volume=banner_audio_volume,
                 ffmpeg_threads=ffmpeg_threads, ffmpeg_preset=preset_name,
                 censor_intervals=cens_i,
+                pre_crop=pre_crop,
+                retention_video=retention_video_path,
+                audio_stream_index=audio_stream_index,
             )
             try:
                 renderer.render_clip(
@@ -680,6 +916,9 @@ def render_clips(
             except BaseException:
                 staged.unlink(missing_ok=True)
                 raise
+            finally:
+                if tmp_sub_cleanup is not None:
+                    tmp_sub_cleanup.unlink(missing_ok=True)
 
         try:
             try:

@@ -1,10 +1,8 @@
 """Проверка окружения: поиск FFmpeg/ffprobe и определение доступности NVIDIA NVENC."""
 from __future__ import annotations
 
-import shutil
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from core import runtime

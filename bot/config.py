@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from core import runtime
+from core import paths, runtime
 
 LAST_SETTINGS_PATH = runtime.bot_last_settings_path()
 PRESETS_PATH = runtime.presets_path()
@@ -120,7 +120,7 @@ def list_banners(cfg: BotConfig) -> list[str]:
     if not cfg.banners_dir.is_dir():
         return []
     return sorted(p.name for p in cfg.banners_dir.iterdir()
-                  if p.is_file() and p.suffix.lower() in (".png", ".gif", ".webm", ".mp4", ".mov"))
+                  if p.is_file() and p.suffix.lower() in paths.BANNER_EXTENSIONS)
 
 
 def list_presets() -> list[str]:

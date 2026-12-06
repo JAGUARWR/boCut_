@@ -5,7 +5,7 @@ import asyncio
 import logging
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from aiogram import F, Router
@@ -17,10 +17,11 @@ from bot import clips_store, keyboards as kb
 from bot.config import (BotConfig, fix_missing_banner, list_banners, list_presets,
                         load_last_settings, preset_region, save_last_settings)
 from bot.worker import Job, Worker
-from core import ai, paths, publisher, webcam_detect
+from core import ai, paths, publisher, runtime, webcam_detect
 from core.downloader import grab_frame
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
+from studio.server.db import StudioDB
 from utils.system_check import PROJECT_ROOT
 
 log = logging.getLogger("bot.handlers")
@@ -173,7 +174,7 @@ async def _auto_webcam(
             if not png.is_file():
                 grab_frame(d.src, t, png, ff_dir, log=lambda m: log.info(m))
                 if not frames:
-                    img = cv2.imread(str(png))
+                    img = runtime.cv2_imread_unicode(png)
                     if img is not None:
                         frames = [img]
             return webcam_detect.detect_webcam_with_fallback(
@@ -205,6 +206,104 @@ async def _auto_webcam(
 
 
 # ------------------------------------------------------------------ команды
+PROJECTS_PAGE_SIZE = 8
+
+
+def _projects_db() -> StudioDB:
+    return StudioDB()
+
+
+def _render_projects_text(projects: list[dict], total: int, page: int, total_pages: int) -> str:
+    if not projects:
+        return (
+            "📂 Пока нет экспортированных проектов.\n"
+            "Откройте любой проект в boCut Studio и нажмите «📤 Отправить в бота»."
+        )
+    lines = [f"📂 Мои проекты ({total}, стр. {page + 1}/{max(1, total_pages)}):"]
+    for proj in projects:
+        created = str(proj.get("created_at") or "")[:10]
+        cnt = int(proj.get("clip_count") or 0)
+        tag = str(proj.get("tag") or "").strip()
+        lines.append(f"• {proj['name']} · {cnt} клипов · {created} {tag}".rstrip())
+    return "\n".join(lines)
+
+
+async def _show_projects_list(message: Message, page: int = 0, edit: bool = False) -> None:
+    db = _projects_db()
+    page = max(0, int(page))
+    offset = page * PROJECTS_PAGE_SIZE
+    projects, total = db.list_tg_projects(limit=PROJECTS_PAGE_SIZE, offset=offset)
+    total_pages = max(1, (total + PROJECTS_PAGE_SIZE - 1) // PROJECTS_PAGE_SIZE)
+    if page >= total_pages and total > 0:
+        page = total_pages - 1
+        projects, total = db.list_tg_projects(limit=PROJECTS_PAGE_SIZE, offset=page * PROJECTS_PAGE_SIZE)
+    text = _render_projects_text(projects, total, page, total_pages)
+    markup = kb.projects_list_keyboard(projects, page, total_pages)
+    if edit:
+        try:
+            await message.edit_text(text, reply_markup=markup)
+            return
+        except TelegramBadRequest:
+            pass
+    await message.answer(text, reply_markup=markup)
+
+
+async def _project_callback(callback: CallbackQuery, parts: list[str]) -> bool:
+    act = parts[0] if parts else ""
+    if act == "noop":
+        await callback.answer()
+        return True
+    if act == "pjp":
+        page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        await callback.answer()
+        if callback.message:
+            await _show_projects_list(callback.message, page=page, edit=True)
+        return True
+    if act == "pdel" and len(parts) >= 2 and parts[1].isdigit():
+        tg_pid = int(parts[1])
+        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        deleted = _projects_db().delete_tg_project(tg_pid)
+        await callback.answer("Проект удалён" if deleted else "Проект не найден")
+        if callback.message:
+            await callback.message.answer(
+                "🗑 Проект удалён из списка." if deleted else "Проект уже удалён."
+            )
+            await _show_projects_list(callback.message, page=page, edit=False)
+        return True
+    if act == "pj" and len(parts) >= 2 and parts[1].isdigit():
+        tg_pid = int(parts[1])
+        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        db = _projects_db()
+        proj = db.get_tg_project(tg_pid)
+        if not proj:
+            await callback.answer("Проект не найден", show_alert=True)
+            return True
+        clips = db.list_tg_project_clips(tg_pid)
+        await callback.answer(f"Отправляю: {proj['name']}")
+        if not callback.message:
+            return True
+        await callback.message.answer(
+            f"📁 Проект: {proj['name']} ({len(clips)} клипов) · {proj.get('tag') or ''}".strip()
+        )
+        sent = 0
+        for item in clips:
+            caption = (item.get("caption") or item.get("title") or "")[:1024]
+            fid = str(item.get("file_id") or "").strip()
+            fpath = str(item.get("file_path") or "").strip()
+            if fid:
+                await callback.message.answer_video(video=fid, caption=caption)
+                sent += 1
+            elif fpath and Path(fpath).is_file():
+                await callback.message.answer_video(video=FSInputFile(fpath), caption=caption)
+                sent += 1
+        await callback.message.answer(
+            f"✅ Отправлено клипов: {sent}/{len(clips)}",
+            reply_markup=kb.project_actions_keyboard(tg_pid, page=page),
+        )
+        return True
+    return False
+
+
 @router.message(Command("start", "help"))
 async def cmd_start(message: Message, worker: Worker, sysinfo) -> None:
     await message.answer(
@@ -212,9 +311,18 @@ async def cmd_start(message: Message, worker: Worker, sysinfo) -> None:
         "Пришлите ссылку (YouTube, Twitch VOD, Kick) - появится карточка настроек: "
         "режим, формат, вебка, баннер, клипы, субтитры. ⚡ - быстрый старт с прошлыми "
         "настройками.\n"
+        "/projects или кнопка «📂 Мои проекты» — каталог проектов из Studio,\n"
         "/status - очередь и диск, /cancel - отмена текущей задачи, /clean - очистка temp, "
         "/accounts - аккаунты Zernio для автопостинга.\n"
-        f"Кодировщик: {'NVENC' if sysinfo.nvenc else 'CPU x264'}.")
+        f"Кодировщик: {'NVENC' if sysinfo.nvenc else 'CPU x264'}.",
+        reply_markup=kb.main_menu_keyboard(),
+    )
+
+
+@router.message(Command("projects"))
+@router.message(F.text == "📂 Мои проекты")
+async def cmd_projects(message: Message) -> None:
+    await _show_projects_list(message, page=0, edit=False)
 
 
 @router.message(Command("accounts"))
@@ -460,6 +568,8 @@ async def on_callback(callback: CallbackQuery, worker: Worker, bot_cfg: BotConfi
                       sysinfo) -> None:
     data = callback.data or ""
     if await _clip_callback(callback, data.split(":")):
+        return
+    if await _project_callback(callback, data.split(":")):
         return
     key, _, idx_s = data.partition(":")
     idx = int(idx_s) if idx_s.isdigit() else None

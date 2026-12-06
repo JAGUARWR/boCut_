@@ -15,10 +15,9 @@ from __future__ import annotations
 import json
 import math
 import os
-from pathlib import Path
 from typing import Callable
 
-from core import runtime
+from core import network, runtime
 from core.processor import CancelledError
 from core.splitter import Segment, format_ts
 
@@ -29,8 +28,36 @@ DEFAULT_MODEL = "qwen3.8-flash"
 MODEL_CHOICES = ["qwen3.8-flash", "qwen3.7-plus", "qwen3.8-max", "qwen3.8-omni-flash"]
 DEFAULT_VL_MODEL = "qwen3-vl-flash"
 VL_MODEL_CHOICES = ["qwen3-vl-flash", "qwen3-vl-plus"]
+
+# Провайдеры ИИ: qwen (DashScope / Token Plan), gemini (Google OpenAI-совместимый
+# эндпоинт) и custom (любой OpenAI-совместимый шлюз с произвольной моделью).
+LLM_PROVIDERS = ("qwen", "gemini", "custom")
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL_CHOICES = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+# Подсказки для свободного поля модели custom-шлюза (не ограничивают ввод).
+CUSTOM_MODEL_HINTS = ["gpt-4o-mini", "deepseek-chat", "claude-3-5-haiku", "gemini-2.5-flash"]
+
 MIN_HIGHLIGHT_SECONDS = 5.0
 IMPROVE_BATCH_SIZE = 60
+
+
+def _normalize_provider(value: str | None) -> str:
+    clean = (value or "").strip().lower()
+    return clean if clean in LLM_PROVIDERS else "qwen"
+
+
+def _clean_base_url(value: str | None) -> str:
+    """Нормализует URL шлюза: убирает хвостовой /chat/completions и пробелы."""
+    url = (value or "").strip()
+    if not url:
+        return ""
+    low = url.lower()
+    for suffix in ("/chat/completions", "/chat/completions/"):
+        if low.endswith(suffix):
+            url = url[: -len(suffix)]
+            break
+    return url.rstrip("/")
 
 
 def _clean_key(value: str | None) -> str:
@@ -48,24 +75,53 @@ def load_config() -> dict:
             cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             cfg = {}
-    dash_key = _clean_key(os.environ.get("DASHSCOPE_API_KEY"))
-    if dash_key:
-        cfg["api_key"] = dash_key
-        # Ключ Token Plan (sk-sp-) живёт только на token-plan-хостах, обычный
-        # DashScope-ключ - на Model Studio. Явно заданный в config/UI base_url
-        # не перетираем.
-        if dash_key.startswith("sk-sp-"):
-            default_host = DEFAULT_BASE_URL
-        else:
-            default_host = os.environ.get("DASHSCOPE_BASE_URL") or DEFAULT_DASHSCOPE_URL
-        if not cfg.get("base_url") or cfg["base_url"] in (DEFAULT_BASE_URL, DEFAULT_DASHSCOPE_URL):
-            cfg["base_url"] = default_host
+    provider = _normalize_provider(os.environ.get("LLM_PROVIDER") or cfg.get("provider"))
+    cfg["provider"] = provider
+
+    # Ключ: LLM_API_KEY -> (GEMINI_API_KEY для gemini) -> DASHSCOPE_API_KEY ->
+    # config.local.json -> BAILIAN_TOKEN_PLAN_API_KEY. Замаскированные игнорируются.
+    env_key = _clean_key(os.environ.get("LLM_API_KEY"))
+    if not env_key and provider == "gemini":
+        env_key = _clean_key(os.environ.get("GEMINI_API_KEY"))
+    if not env_key:
+        env_key = _clean_key(os.environ.get("DASHSCOPE_API_KEY"))
+    if env_key:
+        cfg["api_key"] = env_key
     elif not cfg.get("api_key"):
-        env_key = _clean_key(os.environ.get("BAILIAN_TOKEN_PLAN_API_KEY"))
-        if env_key:
-            cfg["api_key"] = env_key
-    cfg.setdefault("base_url", DEFAULT_BASE_URL)
-    cfg.setdefault("model", os.environ.get("DASHSCOPE_MODEL") or DEFAULT_MODEL)
+        fallback_key = _clean_key(os.environ.get("BAILIAN_TOKEN_PLAN_API_KEY"))
+        if fallback_key:
+            cfg["api_key"] = fallback_key
+
+    # Base URL: явный LLM_BASE_URL / config.base_url приоритетнее автовыбора.
+    active_key = str(cfg.get("api_key") or "")
+    if provider == "gemini":
+        auto_base = GEMINI_BASE_URL
+    elif provider == "custom":
+        auto_base = ""
+    else:  # qwen
+        # Ключ Token Plan (sk-sp-) живёт только на token-plan-хостах, обычный
+        # DashScope-ключ — на Model Studio.
+        if active_key.startswith("sk-sp-") or not active_key:
+            auto_base = DEFAULT_BASE_URL
+        else:
+            auto_base = os.environ.get("DASHSCOPE_BASE_URL") or DEFAULT_DASHSCOPE_URL
+    explicit_base = _clean_base_url(os.environ.get("LLM_BASE_URL")) or str(cfg.get("base_url") or "")
+    if provider == "qwen" and explicit_base in (DEFAULT_BASE_URL, DEFAULT_DASHSCOPE_URL):
+        explicit_base = ""
+    if provider == "custom":
+        explicit_base = _clean_base_url(explicit_base)
+    cfg["base_url"] = explicit_base or auto_base or DEFAULT_BASE_URL
+
+    # Модель: произвольная строка без жёсткого валидатора/enum.
+    model = (os.environ.get("LLM_MODEL") or "").strip() or str(cfg.get("model") or "")
+    if not model:
+        if provider == "gemini":
+            model = (os.environ.get("GEMINI_MODEL") or "").strip() or DEFAULT_GEMINI_MODEL
+        else:
+            model = (os.environ.get("DASHSCOPE_MODEL") or "").strip()
+            if not model and provider == "qwen":
+                model = DEFAULT_MODEL
+    cfg["model"] = model
     cfg.setdefault("vl_model", os.environ.get("DASHSCOPE_VL_MODEL") or DEFAULT_VL_MODEL)
     return cfg
 
@@ -76,6 +132,82 @@ def save_config(cfg: dict) -> None:
 
 def has_key(cfg: dict) -> bool:
     return bool(cfg.get("api_key"))
+
+
+def _make_openai_client(cfg: dict):
+    """OpenAI-совместимый клиент с активным прокси (Gemini/шлюзы из РФ ходят через VPN)."""
+    from openai import OpenAI
+
+    kwargs: dict = {
+        "api_key": cfg["api_key"],
+        "base_url": cfg["base_url"],
+        "timeout": 180.0,
+        "max_retries": 2,
+    }
+    proxy = network.resolve_active_proxy()
+    if proxy:
+        import httpx
+
+        kwargs["http_client"] = httpx.Client(proxy=proxy, timeout=180.0)
+    return OpenAI(**kwargs)
+
+
+def test_connection(cfg: dict | None = None) -> dict:
+    """Минимальный тестовый запрос (max_tokens=5) к выбранному провайдеру/модели.
+
+    Возвращает {"ok": True, ...} либо {"ok": False, "error": точный текст ошибки}.
+    """
+    cfg = cfg if cfg is not None else load_config()
+    provider = cfg.get("provider") or "qwen"
+    if not has_key(cfg):
+        return {"ok": False, "error": "API-ключ не задан", "provider": provider}
+    if not cfg.get("base_url"):
+        return {"ok": False, "error": "Не указан URL шлюза", "provider": provider}
+    if not cfg.get("model"):
+        return {"ok": False, "error": "Не указана модель", "provider": provider}
+    try:
+        client = _make_openai_client(cfg)
+        resp = client.chat.completions.create(
+            model=cfg["model"],
+            messages=[{"role": "user", "content": "ping"}],
+            max_tokens=5,
+        )
+        reply = ""
+        if resp.choices and resp.choices[0].message.content:
+            reply = resp.choices[0].message.content.strip()[:80]
+        return {"ok": True, "provider": provider, "model": cfg["model"], "reply": reply}
+    except Exception as exc:
+        return {"ok": False, "provider": provider, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+
+
+def apply_test_overrides(cfg: dict, req: dict | None) -> dict:
+    """Накладывает правки из UI (провайдер/ключ/URL/модель) на конфиг для тест-запроса."""
+    if not req:
+        return cfg
+    cfg = dict(cfg)
+    if req.get("provider"):
+        cfg["provider"] = _normalize_provider(req["provider"])
+    key = _clean_key(req.get("api_key"))
+    if key:
+        cfg["api_key"] = key
+    if str(req.get("model") or "").strip():
+        cfg["model"] = str(req["model"]).strip()
+    provider = cfg.get("provider") or "qwen"
+    base = _clean_base_url(req.get("base_url"))
+    if base:
+        cfg["base_url"] = base
+    elif req.get("provider"):
+        # Провайдер сменился без явного URL — автовыбор хоста.
+        if provider == "gemini":
+            cfg["base_url"] = GEMINI_BASE_URL
+        elif provider == "custom":
+            cfg["base_url"] = ""
+        else:
+            k = str(cfg.get("api_key") or "")
+            cfg["base_url"] = DEFAULT_BASE_URL if (k.startswith("sk-sp-") or not k) else DEFAULT_DASHSCOPE_URL
+    if not cfg.get("model"):
+        cfg["model"] = DEFAULT_GEMINI_MODEL if provider == "gemini" else (DEFAULT_MODEL if provider == "qwen" else "")
+    return cfg
 
 
 def _parse_json(raw: str) -> dict:
@@ -89,14 +221,7 @@ def _parse_json(raw: str) -> dict:
 
 
 def _chat(cfg: dict, system: str, user: str) -> str:
-    from openai import OpenAI
-
-    client = OpenAI(
-        api_key=cfg["api_key"],
-        base_url=cfg["base_url"],
-        timeout=180.0,
-        max_retries=2,
-    )
+    client = _make_openai_client(cfg)
     omni = "omni" in cfg["model"]
     kwargs: dict = {
         "model": cfg["model"],
@@ -443,14 +568,7 @@ def _image_data_uri(image_path) -> str:
 
 
 def _vl_chat(cfg: dict, system: str, user: str, image_uri: str) -> str:
-    from openai import OpenAI
-
-    client = OpenAI(
-        api_key=cfg["api_key"],
-        base_url=cfg["base_url"],
-        timeout=180.0,
-        max_retries=2,
-    )
+    client = _make_openai_client(cfg)
     kwargs: dict = {
         "model": cfg.get("vl_model") or DEFAULT_VL_MODEL,
         "messages": [

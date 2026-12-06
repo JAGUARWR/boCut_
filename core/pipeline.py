@@ -10,17 +10,18 @@ UI и бот передают сюда только JobConfig и колбэки;
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 from typing import Callable
 
-from core import ai, local_analyze, paths, runtime, splitter
-from core.downloader import download_audio, download_sections, download_video
-from core.processor import (BannerSettings, Renderer, SplitSettings, render_clips,
-                             split_heights)
-from core.transcriber import (build_karaoke_cues, group_words, phrases_to_events,
+from core import ai, local_analyze, paths, runtime, source_cache, splitter
+from core.downloader import (download_audio, download_sections, download_video,
+                             probe_media_metadata)
+from core.processor import (BannerSettings, Renderer, SplitSettings, detect_letterbox_crop,
+                             render_clips, split_heights)
+from core.transcriber import (Word, build_karaoke_cues, group_words, phrases_to_events,
                               transcribe_words, write_ass_events, write_ass_hook,
                               write_ass_karaoke)
-from utils.system_check import PROJECT_ROOT
 
 
 @dataclass
@@ -73,6 +74,18 @@ class JobConfig:
     whisper_compute: str = "int8"
     whisper_threads: int = 0
     ram_warning: str = ""
+    retention_preset: str | None = None
+    audio_stream_index: int | None = None
+    movie_autocrop: bool = False
+    movie_split_mode: str = "highlights"  # highlights | parts
+    movie_part_len: float = 75.0
+    movie_start_min: float = 0.0
+    movie_start_part: int = 1
+    movie_part_badge: bool = True
+    movie_title: str = ""
+    max_quality: str = "1080p"          # 720p | 1080p | max
+    auto_vod_minutes: int = 25          # авто-переключение длинных видео (>N мин) в VOD-схему; 0 = выкл
+    clips_dir: Path | None = None       # подпапка clips/ для готовых .mp4 (если None -> out_dir)
 
     @property
     def is_url(self) -> bool:
@@ -96,6 +109,12 @@ def run_job(
     renderer: Renderer | None = None,
     on_plan_ready: Callable[[Path, list[dict], list, list, list[Path] | None], None] | None = None,
     on_webcam_detected: Callable[[tuple[float, float, float, float]], None] | None = None,
+    checkpoint: dict | None = None,
+    on_checkpoint: Callable[[dict], None] | None = None,
+    work_dir: Path | None = None,
+    skip_existing_clips: bool = False,
+    register_process: Callable | None = None,
+    unregister_process: Callable | None = None,
 ) -> JobResult:
     """on_progress(stage, fraction): fraction None = неопределённый прогресс.
 
@@ -103,6 +122,15 @@ def run_job(
     """
     log = log or (lambda _msg: None)
     on_progress = on_progress or (lambda _stage, _fraction: None)
+    cp = dict(checkpoint or {})
+
+    def _emit_cp(**updates) -> None:
+        cp.update(updates)
+        if on_checkpoint is not None:
+            on_checkpoint(dict(cp))
+
+    job_temp = Path(work_dir) if work_dir is not None else paths.TEMP_DIR
+    job_temp.mkdir(parents=True, exist_ok=True)
     temp_files: list[Path] = []
     log(
         f"Профиль [{config.performance_mode}]: видео={config.encoder}"
@@ -111,28 +139,81 @@ def run_job(
     )
     ffmpeg_dir = Path(config.ffmpeg).parent
     src = config.src
+    effective_source_mode = str(cp.get("effective_source_mode") or config.source_mode)
 
-    if config.is_url and config.source_mode == "stream":
+    cached_media_raw = str(cp.get("media_path") or "").strip() if cp.get("downloaded") else ""
+    cached_media = Path(cached_media_raw) if cached_media_raw else None
+    if (
+        config.is_url
+        and effective_source_mode == "video"
+        and int(config.auto_vod_minutes or 0) > 0
+        and not cp.get("downloaded")
+    ):
+        on_progress("Проверка длительности видео…", 0.01)
+        try:
+            probe_meta = probe_media_metadata(src, timeout=10.0)
+        except Exception:
+            probe_meta = {}
+        probe_dur = float(probe_meta.get("duration") or 0.0)
+        threshold_min = int(config.auto_vod_minutes)
+        if probe_dur > float(threshold_min) * 60.0:
+            effective_source_mode = "stream"
+            _emit_cp(effective_source_mode="stream")
+            log(f"Видео длиннее {threshold_min} мин — включён быстрый режим (качаем только звук и нужные моменты)")
+
+    if (
+        config.is_url
+        and cached_media is not None
+        and cached_media.is_file()
+        and not cached_media.name.endswith((".part", ".ytdl"))
+        and cached_media.stat().st_size > 0
+    ):
+        video_path = cached_media
+        temp_files.append(video_path)
+        log(f"Чекпоинт: исходник найден на диске ({video_path.name}), пропускаю скачивание")
+        on_progress("Исходник найден на диске…", 0.2)
+    elif config.is_url and effective_source_mode == "stream":
         # Экономный VOD-пайплайн: шаг 1 - только звук для анализа.
         on_progress("Скачивание аудио…", 0.02)
         video_path = download_audio(
-            src, paths.TEMP_DIR, ffmpeg_dir,
+            src, job_temp, ffmpeg_dir,
             log=log, cancel_event=cancel_event,
             status_cb=lambda msg, frac: on_progress(msg, 0.02 + (frac or 0.0) * 0.18),
+            register_process=register_process,
+            unregister_process=unregister_process,
         )
         temp_files.append(video_path)
+        _emit_cp(downloaded=True, media_path=str(video_path), effective_source_mode=effective_source_mode)
         log(f"Аудио стрима сохранено: {video_path}")
     elif config.is_url:
         on_progress("Скачивание видео…", 0.02)
         video_path = download_video(
-            src, paths.TEMP_DIR, ffmpeg_dir,
+            src, job_temp, ffmpeg_dir,
             log=log, cancel_event=cancel_event,
             status_cb=lambda msg, frac: on_progress(msg, 0.02 + (frac or 0.0) * 0.18),
+            register_process=register_process,
+            unregister_process=unregister_process,
+            max_quality=config.max_quality,
         )
-        temp_files.append(video_path)
+        cache_key = source_cache.canonical_source_key(src)
+        try:
+            in_cache = video_path.resolve(strict=False).is_relative_to(
+                source_cache.source_cache_dir().resolve(strict=False)
+            )
+        except OSError:
+            in_cache = False
+        if not in_cache:
+            temp_files.append(video_path)
+        _emit_cp(
+            downloaded=True,
+            media_path=str(video_path),
+            source_cache_key=cache_key,
+            effective_source_mode=effective_source_mode,
+        )
         log(f"Видео сохранено: {video_path}")
     else:
         video_path = Path(src)
+        _emit_cp(downloaded=True, media_path=str(video_path))
 
     on_progress("Анализ видео…", 0.2)
     duration = splitter.probe_duration(config.ffprobe, video_path)
@@ -140,77 +221,197 @@ def run_job(
     cfg = ai.load_config()
     events = None
     words = None
-    if config.subs_enabled or config.mode in ("ai", "local"):
-        if config.ram_warning and config.sub_model == "large-v3":
-            log(f"⚠️ {config.ram_warning} Модель large-v3 может вызвать нехватку памяти.")
-        on_progress("Транскрибация речи…", 0.25)
-        words = transcribe_words(
-            video_path, config.sub_model, config.sub_lang,
-            log=log, cancel_event=cancel_event, duration=duration,
-            progress=lambda msg, f: on_progress(msg, 0.25 + f * 0.25),
-            device=config.whisper_device,
-            compute_type=config.whisper_compute,
-            cpu_threads=config.whisper_threads,
-        )
-        events = phrases_to_events(group_words(words))
+    is_movies = config.source_mode == "movies"
+    is_movie_parts = is_movies and config.movie_split_mode == "parts"
+    needs_transcribe = config.subs_enabled or ((not is_movie_parts) and config.mode in ("ai", "local"))
+    if needs_transcribe:
+        whisper_src = video_path
+        if config.audio_stream_index is not None and config.audio_stream_index > 0:
+            saved_wav = str(cp.get("whisper_audio_path") or "").strip()
+            if saved_wav and Path(saved_wav).is_file() and Path(saved_wav).stat().st_size > 100:
+                whisper_src = Path(saved_wav)
+            else:
+                on_progress(f"Извлечение аудиодорожки #{config.audio_stream_index + 1}…", 0.22)
+                log(f"Извлекаю аудиодорожку #{config.audio_stream_index + 1} напрямую без копирования видео…")
+                whisper_src = splitter.extract_audio_track_for_whisper(
+                    config.ffmpeg,
+                    video_path,
+                    config.audio_stream_index,
+                    job_temp / f"track_{int(config.audio_stream_index)}.wav",
+                )
+                _emit_cp(whisper_audio_path=str(whisper_src))
+
+        loaded_words: list[Word] | None = None
+        if cp.get("transcribed"):
+            tpath_raw = str(cp.get("transcript_path") or "").strip()
+            raw_words_data = None
+            if tpath_raw and Path(tpath_raw).is_file():
+                try:
+                    raw_words_data = json.loads(Path(tpath_raw).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raw_words_data = None
+            if not raw_words_data and isinstance(cp.get("words"), list):
+                raw_words_data = cp.get("words")
+            if isinstance(raw_words_data, list):
+                loaded_words = [
+                    Word(
+                        float(w["start"]),
+                        float(w["end"]),
+                        str(w["word"]),
+                        hidden=bool(w.get("hidden")),
+                        censored=bool(w.get("censored")),
+                    )
+                    for w in raw_words_data
+                    if isinstance(w, dict) and str(w.get("word") or "").strip()
+                ]
+        if loaded_words is not None:
+            words = loaded_words
+            events = phrases_to_events(group_words(words))
+            log(f"Чекпоинт: транскрибация загружена ({len(words)} слов), пропускаю Whisper")
+            on_progress("Транскрибация загружена из чекпоинта", 0.5)
+        else:
+            cached_words_data = None
+            cache_key_tr = (
+                str(cp.get("source_cache_key") or "").strip()
+                or (source_cache.canonical_source_key(src) if config.is_url else "")
+            )
+            if config.is_url and effective_source_mode != "stream" and cache_key_tr:
+                cached_words_data = source_cache.load_cached_transcript(
+                    cache_key_tr, config.sub_model, config.sub_lang
+                )
+            if isinstance(cached_words_data, list):
+                words = [
+                    Word(
+                        float(w["start"]),
+                        float(w["end"]),
+                        str(w["word"]),
+                        hidden=bool(w.get("hidden")),
+                        censored=bool(w.get("censored")),
+                    )
+                    for w in cached_words_data
+                    if isinstance(w, dict) and str(w.get("word") or "").strip()
+                ]
+                events = phrases_to_events(group_words(words))
+                tpath = job_temp / "transcript.json"
+                tpath.write_text(json.dumps(cached_words_data, ensure_ascii=False), encoding="utf-8")
+                _emit_cp(transcribed=True, transcript_path=str(tpath), words=cached_words_data)
+                log(f"Транскрипция найдена в кэше — распознавание пропущено ({len(words)} слов)")
+                on_progress("Транскрипция загружена из кэша", 0.5)
+            else:
+                if config.ram_warning and config.sub_model == "large-v3":
+                    log(f"⚠️ {config.ram_warning} Модель large-v3 может вызвать нехватку памяти.")
+                on_progress("Транскрибация речи…", 0.25)
+                words = transcribe_words(
+                    whisper_src, config.sub_model, config.sub_lang,
+                    log=log, cancel_event=cancel_event, duration=duration,
+                    progress=lambda msg, f: on_progress(msg, 0.25 + f * 0.25),
+                    device=config.whisper_device,
+                    compute_type=config.whisper_compute,
+                    cpu_threads=config.whisper_threads,
+                )
+                events = phrases_to_events(group_words(words))
+                tpath = job_temp / "transcript.json"
+                words_payload = [
+                    {"word": w.text, "start": round(w.start, 3), "end": round(w.end, 3)}
+                    for w in words
+                ]
+                tpath.write_text(json.dumps(words_payload, ensure_ascii=False), encoding="utf-8")
+                if config.is_url and effective_source_mode != "stream" and cache_key_tr:
+                    source_cache.save_cached_transcript(
+                        cache_key_tr, config.sub_model, config.sub_lang, words_payload
+                    )
+                _emit_cp(transcribed=True, transcript_path=str(tpath), words=words_payload)
 
     titles: list[tuple[str, float | None]] = []
-    if config.mode == "duration":
-        segments = splitter.equal_segments(duration, config.clip_len)
-    elif config.mode == "timecodes":
-        segments = splitter.parse_timecodes(config.timecodes)
-        beyond = [s for s in segments if s.end > duration + 0.5]
-        if beyond:
-            raise ValueError(
-                f"таймкоды выходят за пределы видео ({splitter.format_ts(duration)})")
-    elif config.mode == "loudness":
-        log("Поиск пауз по громкости (silencedetect)…")
-        segments = splitter.loudness_segments(
-            config.ffmpeg, config.ffprobe, video_path, config.clip_len)
-    elif config.mode == "local":
-        if not words:
-            raise ValueError("В видео не распознана речь - локальный скоринг невозможен")
-        on_progress("Локальный скоринг моментов…", 0.5)
-        candidates = local_analyze.find_local(
-            words, duration, count=config.ai_count, media=video_path,
-            log=log, cancel_event=cancel_event)
-        if not candidates:
-            raise ValueError("Не нашлось связных фрагментов. Попробуйте режим по длительности.")
-        for c in candidates:
-            log(f"Локальный: {splitter.format_ts(c.start)} - "
-                f"{splitter.format_ts(c.end)} score={c.score:.2f} {c.title}")
-        segments = [c.segment for c in candidates]
-        titles = [(c.title, c.score) for c in candidates]
+    badges: list[str] = []
+    saved_plan = cp.get("segments_plan") if cp.get("segments_ready") else None
+    if isinstance(saved_plan, list) and len(saved_plan) > 0:
+        segments = [splitter.Segment(float(item["start"]), float(item["end"])) for item in saved_plan]
+        titles = [(str(item.get("title") or ""), item.get("score")) for item in saved_plan]
+        badges = [str(item.get("badge") or "") for item in saved_plan]
+        log(f"Чекпоинт: найдены выбранные моменты ({len(segments)} шт.), пропускаю поиск")
     else:
-        if not events:
-            raise ValueError("В видео не распознана речь - ИИ-хайлайты невозможны")
-        if config.hybrid:
-            on_progress("Локальный отбор кандидатов…", 0.5)
+        if is_movie_parts:
+            movie_name = (config.movie_title or Path(src).stem).strip()
+            parts = splitter.build_movie_parts(
+                duration,
+                part_len=config.movie_part_len,
+                start_minute=config.movie_start_min,
+                start_part=config.movie_start_part,
+                movie_title=movie_name,
+            )
+            segments = [p["segment"] for p in parts]
+            titles = [(p["title"], None) for p in parts]
+            badges = [p["badge"] if config.movie_part_badge else "" for p in parts]
+        elif config.mode == "duration":
+            segments = splitter.equal_segments(duration, config.clip_len)
+        elif config.mode == "timecodes":
+            segments = splitter.parse_timecodes(config.timecodes)
+            beyond = [s for s in segments if s.end > duration + 0.5]
+            if beyond:
+                raise ValueError(
+                    f"таймкоды выходят за пределы видео ({splitter.format_ts(duration)})")
+        elif config.mode == "loudness":
+            log("Поиск пауз по громкости (silencedetect)…")
+            segments = splitter.loudness_segments(
+                config.ffmpeg, config.ffprobe, video_path, config.clip_len)
+        elif config.mode == "local":
+            if not words:
+                raise ValueError("В видео не распознана речь - локальный скоринг невозможен")
+            on_progress("Локальный скоринг моментов…", 0.5)
             candidates = local_analyze.find_local(
-                words, duration, count=max(config.ai_count * 2, config.ai_count + 3),
-                media=video_path, log=log, cancel_event=cancel_event)
-            if candidates:
-                picked = ai.select_highlights(candidates, config.ai_count, cfg,
-                                              log=log, cancel_event=cancel_event)
-                segments = [c.segment for c in picked]
-                titles = [(c.title, c.score) for c in picked]
+                words, duration, count=config.ai_count, media=video_path,
+                log=log, cancel_event=cancel_event)
+            if not candidates:
+                raise ValueError("Не нашлось связных фрагментов. Попробуйте режим по длительности.")
+            for c in candidates:
+                log(f"Локальный: {splitter.format_ts(c.start)} - "
+                    f"{splitter.format_ts(c.end)} score={c.score:.2f} {c.title}")
+            segments = [c.segment for c in candidates]
+            titles = [(c.title, c.score) for c in candidates]
+        else:
+            if not events:
+                raise ValueError("В видео не распознана речь - ИИ-хайлайты невозможны")
+            if config.hybrid:
+                on_progress("Локальный отбор кандидатов…", 0.5)
+                candidates = local_analyze.find_local(
+                    words, duration, count=max(config.ai_count * 2, config.ai_count + 3),
+                    media=video_path, log=log, cancel_event=cancel_event)
+                if candidates:
+                    picked = ai.select_highlights(candidates, config.ai_count, cfg,
+                                                  log=log, cancel_event=cancel_event)
+                    segments = [c.segment for c in picked]
+                    titles = [(c.title, c.score) for c in picked]
+                else:
+                    log("Локальных кандидатов нет - ИИ ищет по расшифровке")
+                    segments = ai.find_highlights(events, config.ai_count, duration, cfg,
+                                                  log=log, cancel_event=cancel_event)
             else:
-                log("Локальных кандидатов нет - ИИ ищет по расшифровке")
+                on_progress("ИИ ищет хайлайты…", 0.5)
                 segments = ai.find_highlights(events, config.ai_count, duration, cfg,
                                               log=log, cancel_event=cancel_event)
-        else:
-            on_progress("ИИ ищет хайлайты…", 0.5)
-            segments = ai.find_highlights(events, config.ai_count, duration, cfg,
-                                          log=log, cancel_event=cancel_event)
-    if words and config.mode in ("local", "ai"):
-        # Свободные таймкоды ИИ и края окон приводим к целым предложениям:
-        # старт с запасом, конец с хвостом после мысли.
-        sents = local_analyze.build_sentences(words)
-        segments = [
-            splitter.Segment(*local_analyze.snap_to_sentences(
-                s.start, s.end, sents, duration))
-            for s in segments
-        ]
+        if not is_movie_parts and words and config.mode in ("local", "ai"):
+            # Свободные таймкоды ИИ и края окон приводим к целым предложениям:
+            # старт с запасом, конец с хвостом после мысли.
+            sents = local_analyze.build_sentences(words)
+            segments = [
+                splitter.Segment(*local_analyze.snap_to_sentences(
+                    s.start, s.end, sents, duration))
+                for s in segments
+            ]
+        _emit_cp(
+            segments_ready=True,
+            segments_plan=[
+                {
+                    "start": round(s.start, 3),
+                    "end": round(s.end, 3),
+                    "title": titles[i][0] if i < len(titles) else "",
+                    "score": titles[i][1] if i < len(titles) else None,
+                    "badge": badges[i] if i < len(badges) else "",
+                }
+                for i, s in enumerate(segments)
+            ],
+        )
     log(f"Длительность: {splitter.format_ts(duration)}, клипов: {len(segments)}")
 
     def excerpt(seg) -> str:
@@ -223,6 +424,7 @@ def run_job(
         {"index": i, "start": s.start, "end": s.end, "duration": s.duration,
          "title": titles[i][0] if i < len(titles) else "",
          "score": titles[i][1] if i < len(titles) else None,
+         "top_badge": badges[i] if i < len(badges) else "",
          "text": excerpt(s)}
         for i, s in enumerate(segments)
     ]
@@ -271,7 +473,7 @@ def run_job(
         if config.hook_enabled and config.hook_text.strip() else None
     )
     if config.subs_enabled and words:
-        subs_dir = paths.TEMP_DIR / "subs"
+        subs_dir = job_temp / "subs"
 
         def fix_texts(texts: list[str]) -> list[str]:
             on_progress("ИИ обрабатывает субтитры…", 0.6)
@@ -294,12 +496,14 @@ def run_job(
                         if len(fixed.split()) == len(c["words"]):
                             for w, tok in zip(c["words"], fixed.split()):
                                 w["word"] = tok
+                badge_i = (badges[i] if i < len(badges) else "") or None
                 subtitle_paths.append(write_ass_karaoke(
                     cues, subs_dir / f"sub_{i + 1:03d}.ass",
                     accent=config.sub_accent, uppercase=config.sub_caps,
                     size=int(config.sub_size or 96),
                     margin_v=margin_v, font_name=karaoke_font,
-                    hook=hook_cfg, clip_duration=s.duration))
+                    hook=hook_cfg, clip_duration=s.duration,
+                    top_badge=badge_i))
         else:
             phrases_font = config.sub_font or "Arial"
             if phrases_font == "Montserrat ExtraBold":
@@ -311,25 +515,27 @@ def run_job(
                 write_ass_events(events, s.start, s.end,
                                  subs_dir / f"sub_{i + 1:03d}.ass",
                                  margin_v=margin_v, font_name=phrases_font,
-                                 font_size=int(config.sub_size or 72), hook=hook_cfg)
+                                 font_size=int(config.sub_size or 72), hook=hook_cfg,
+                                 top_badge=(badges[i] if i < len(badges) else "") or None)
                 for i, s in enumerate(segments)
             ]
         log(f"Субтитры ({config.sub_style}) подготовлены для {len(subtitle_paths)} клип(ов)")
-    elif hook_cfg is not None:
-        subs_dir = paths.TEMP_DIR / "subs"
+    elif hook_cfg is not None or any(b for b in badges):
+        subs_dir = job_temp / "subs"
         hook_font = config.sub_font or "Montserrat ExtraBold"
         if hook_font == "Montserrat ExtraBold":
             fonts_dir = runtime.fonts_dir()
         subtitle_paths = [
             write_ass_hook(s.duration, subs_dir / f"sub_{i + 1:03d}.ass",
-                           hook=hook_cfg, font_name=hook_font)
+                           hook=hook_cfg, font_name=hook_font,
+                           top_badge=(badges[i] if i < len(badges) else "") or None)
             for i, s in enumerate(segments)
         ]
     elif config.subs_enabled:
         log("Речь не распознана - субтитры пропущены")
 
     clip_sources = None
-    if config.is_url and config.source_mode == "stream":
+    if config.is_url and effective_source_mode == "stream":
         # Шаг 2: видео только фрагментами ±2 с вокруг выбранных клипов.
         # Субтитры уже собраны по исходной шкале; дальше таймкоды клипов
         # становятся относительными начала своего фрагмента.
@@ -337,9 +543,12 @@ def run_job(
         ranges = [(max(0.0, s.start - 2.0), min(duration, s.end + 2.0))
                   for s in segments]
         clip_sources = download_sections(
-            src, paths.TEMP_DIR, ffmpeg_dir, ranges,
+            src, job_temp, ffmpeg_dir, ranges,
             log=log, cancel_event=cancel_event,
             status_cb=lambda msg, frac: on_progress(msg, 0.65 + (frac or 0.0) * 0.15),
+            register_process=register_process,
+            unregister_process=unregister_process,
+            max_quality=config.max_quality,
         )
         temp_files.extend(clip_sources)
         segments = [splitter.Segment(s.start - r[0], s.end - r[0])
@@ -347,45 +556,68 @@ def run_job(
         log(f"Фрагменты скачаны: {len(clip_sources)} шт. (экономный режим)")
 
     if config.crop_mode == "split" and config.split is not None and config.auto_detect_webcam:
-        probe_src = clip_sources[0] if clip_sources else video_path
-        if probe_src is not None and Path(probe_src).is_file():
-            on_progress("Поиск веб-камеры на кадре…", 0.78)
-            try:
-                from core import webcam_detect
+        saved_reg = cp.get("webcam_region")
+        if isinstance(saved_reg, list) and len(saved_reg) == 4:
+            reg = tuple(float(v) for v in saved_reg)
+            config.split = SplitSettings(
+                region=reg,
+                cam_top=config.split.cam_top,
+                cam_pct=config.split.cam_pct,
+                separator=config.split.separator,
+                sep_color=config.split.sep_color,
+            )
+        else:
+            probe_src = clip_sources[0] if clip_sources else video_path
+            if probe_src is not None and Path(probe_src).is_file():
+                on_progress("Поиск веб-камеры на кадре…", 0.78)
+                try:
+                    from core import webcam_detect
 
-                frames = webcam_detect.grab_probe_frames(
-                    probe_src, count=4, ffmpeg_location=ffmpeg_dir, log=log
-                )
-                det = webcam_detect.detect_webcam_with_fallback(frames, log=log) if frames else None
-                if det:
-                    reg = (float(det["cx"]), float(det["cy"]), float(det["cw"]), float(det["ch"]))
-                    config.split = SplitSettings(
-                        region=reg,
-                        cam_top=config.split.cam_top,
-                        cam_pct=config.split.cam_pct,
-                        separator=config.split.separator,
-                        sep_color=config.split.sep_color,
+                    frames = webcam_detect.grab_probe_frames(
+                        probe_src, count=4, ffmpeg_location=ffmpeg_dir, log=log
                     )
-                    log(
-                        f"Авто-вебка до рендера ({det.get('source', 'local')}): "
-                        f"x={reg[0]:.2f} y={reg[1]:.2f} w={reg[2]:.2f} h={reg[3]:.2f}"
-                    )
-                    if on_webcam_detected:
-                        on_webcam_detected(reg)
-                else:
-                    log("Авто-вебка до рендера не найдена — использую выбранную область")
-            except Exception as exc:
-                log(f"Не удалось автоматически определить вебку до рендера: {exc}")
+                    det = webcam_detect.detect_webcam_with_fallback(frames, log=log) if frames else None
+                    if det:
+                        reg = (float(det["cx"]), float(det["cy"]), float(det["cw"]), float(det["ch"]))
+                        config.split = SplitSettings(
+                            region=reg,
+                            cam_top=config.split.cam_top,
+                            cam_pct=config.split.cam_pct,
+                            separator=config.split.separator,
+                            sep_color=config.split.sep_color,
+                        )
+                        _emit_cp(webcam_region=[round(float(v), 4) for v in reg])
+                        log(
+                            f"Авто-вебка до рендера ({det.get('source', 'local')}): "
+                            f"x={reg[0]:.2f} y={reg[1]:.2f} w={reg[2]:.2f} h={reg[3]:.2f}"
+                        )
+                        if on_webcam_detected:
+                            on_webcam_detected(reg)
+                    else:
+                        log("Авто-вебка до рендера не найдена — использую выбранную область")
+                except Exception as exc:
+                    log(f"Не удалось автоматически определить вебку до рендера: {exc}")
+
+    pre_crop: str | None = None
+    if config.movie_autocrop:
+        if "pre_crop" in cp:
+            pre_crop = str(cp.get("pre_crop") or "").strip() or None
+        else:
+            on_progress("Определение чёрных полос…", 0.77)
+            pre_crop = detect_letterbox_crop(config.ffmpeg, config.ffprobe, video_path, duration=duration, log=log)
+            _emit_cp(pre_crop=pre_crop or "")
 
     if on_plan_ready:
         on_plan_ready(video_path, metas, words or [], segments, clip_sources)
 
     on_progress("Рендер клипов…", 0.8)
+    render_target_dir = config.clips_dir if config.clips_dir is not None else config.out_dir
+    render_target_dir.mkdir(parents=True, exist_ok=True)
     results = render_clips(
         config.ffmpeg,
         video_path,
         segments,
-        config.out_dir,
+        render_target_dir,
         config.crop_mode,
         config.encoder,
         banner=config.banner,
@@ -406,5 +638,10 @@ def run_job(
         ffmpeg_threads=config.ffmpeg_threads,
         ffmpeg_preset=config.ffmpeg_preset,
         below_normal=config.below_normal,
+        skip_existing=skip_existing_clips,
+        pre_crop=pre_crop,
+        retention_preset=config.retention_preset,
+        retention_cache_dir=job_temp / "retention_bg",
+        audio_stream_index=config.audio_stream_index,
     )
     return JobResult(paths=results, metas=metas, temp_files=temp_files, duration=duration)

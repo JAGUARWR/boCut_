@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, Cpu, Eye, EyeOff, FolderUp, KeyRound, LogOut, Play, RefreshCw, Save, Send, Square } from "lucide-react";
+import { CheckCircle2, ChevronDown, Cpu, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2 } from "lucide-react";
 import { api, nativePickFile, nativePickFolder } from "../api";
-import type { HealthInfo, StudioSettings, ZernioAccount } from "../types";
+import type { CacheStats, HealthInfo, StudioSettings, ZernioAccount } from "../types";
+import { HelpTip } from "./HelpTip";
 
 interface Props {
   health: HealthInfo | null;
@@ -27,16 +28,24 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [ytLoading, setYtLoading] = useState(false);
   const [ytAuthBusy, setYtAuthBusy] = useState(false);
   const [ytMsg, setYtMsg] = useState("");
+  const [ytErr, setYtErr] = useState("");
   const [botBusy, setBotBusy] = useState(false);
   const [showZernioKey, setShowZernioKey] = useState(false);
   const [zernioBusy, setZernioBusy] = useState(false);
   const [zernioAccounts, setZernioAccounts] = useState<ZernioAccount[]>([]);
   const [zernioStatusMsg, setZernioStatusMsg] = useState("");
+  const [llmTesting, setLlmTesting] = useState(false);
+  const [llmTestMsg, setLlmTestMsg] = useState("");
+  const [llmTestErr, setLlmTestErr] = useState("");
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const [cacheMsg, setCacheMsg] = useState("");
 
   const load = async () => {
     try {
-      const res = await api.getSettings();
+      const [res, st] = await Promise.all([api.getSettings(), api.getCacheStats().catch(() => null)]);
       setForm(res.settings);
+      if (st) setCacheStats(st);
     } catch (e) {
       setErrMsg((e as Error).message);
     }
@@ -58,12 +67,36 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
     setForm((prev) => (prev ? { ...prev, [key]: val } : prev));
   };
 
+  const handleClearSecret = async (
+    key: "DASHSCOPE_API_KEY" | "ZERNIO_API_KEY" | "TG_BOT_TOKEN" | "GEMINI_API_KEY" | "LLM_API_KEY"
+  ) => {
+    setSaving(true);
+    setErrMsg("");
+    try {
+      const res = await api.saveSettings({ [`clear_${key}`]: true });
+      setForm(res.settings);
+      await onHealthRefresh(false);
+      setSavedMsg("Ключ очищен");
+      setTimeout(() => setSavedMsg(""), 3000);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setSavedMsg("");
     setErrMsg("");
     try {
       const res = await api.saveSettings({
+        LLM_PROVIDER: form.LLM_PROVIDER,
+        LLM_API_KEY: form.LLM_API_KEY,
+        LLM_BASE_URL: form.LLM_BASE_URL,
+        LLM_MODEL: form.LLM_MODEL,
+        GEMINI_API_KEY: form.GEMINI_API_KEY,
+        GEMINI_MODEL: form.GEMINI_MODEL,
         DASHSCOPE_API_KEY: form.DASHSCOPE_API_KEY,
         DASHSCOPE_BASE_URL: form.DASHSCOPE_BASE_URL,
         DASHSCOPE_MODEL: form.DASHSCOPE_MODEL,
@@ -73,8 +106,12 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         ZERNIO_API_KEY: form.ZERNIO_API_KEY,
         STORAGE_ROOT: form.STORAGE_ROOT,
         OUTPUT_DIR: form.OUTPUT_DIR,
+        SOURCE_CACHE_MAX_GB: form.SOURCE_CACHE_MAX_GB ?? "20",
+        SOURCE_CACHE_TTL_DAYS: form.SOURCE_CACHE_TTL_DAYS ?? "7",
         YTDLP_COOKIES_BROWSER: form.YTDLP_COOKIES_BROWSER,
         YTDLP_COOKIES_FILE: form.YTDLP_COOKIES_FILE,
+        YTDLP_MAX_QUALITY: form.YTDLP_MAX_QUALITY || "1080p",
+        YTDLP_AUTO_VOD_MINUTES: form.YTDLP_AUTO_VOD_MINUTES ?? "25",
         PERFORMANCE_MODE: form.PERFORMANCE_MODE,
       });
       setForm(res.settings);
@@ -91,12 +128,13 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const handleUpdateYtdlp = async () => {
     setYtLoading(true);
     setYtMsg("");
+    setYtErr("");
     try {
       const res = await api.updateYtdlp();
       await onHealthRefresh();
-      setYtMsg(`yt-dlp обновлён до ${res.version}`);
+      setYtMsg(`✅ Загрузчик yt-dlp обновлён до ${res.version}`);
     } catch (e) {
-      setYtMsg((e as Error).message);
+      setYtErr((e as Error).message);
     } finally {
       setYtLoading(false);
     }
@@ -131,6 +169,32 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
     }
   };
 
+  const handleTestLlm = async () => {
+    setLlmTesting(true);
+    setLlmTestMsg("");
+    setLlmTestErr("");
+    try {
+      const provider = form.LLM_PROVIDER || "qwen";
+      const apiKey =
+        provider === "gemini" ? form.GEMINI_API_KEY : provider === "custom" ? form.LLM_API_KEY : form.DASHSCOPE_API_KEY;
+      const res = await api.testLlm({
+        provider,
+        api_key: apiKey && !apiKey.includes("•") ? apiKey : undefined,
+        base_url: provider === "qwen" ? form.DASHSCOPE_BASE_URL : form.LLM_BASE_URL,
+        model: form.LLM_MODEL,
+      });
+      if (res.ok) {
+        setLlmTestMsg(`✅ Ключ работает (${res.provider || provider}${res.model ? `, ${res.model}` : ""})`);
+      } else {
+        setLlmTestErr(res.error || "Проверка не прошла");
+      }
+    } catch (e) {
+      setLlmTestErr((e as Error).message);
+    } finally {
+      setLlmTesting(false);
+    }
+  };
+
   const handleCheckZernio = async () => {
     setZernioBusy(true);
     setZernioStatusMsg("");
@@ -161,6 +225,42 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   };
 
   const hw = health?.hardware;
+  const provider = form.LLM_PROVIDER || "qwen";
+  const modelPresets =
+    provider === "gemini"
+      ? ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+      : provider === "custom"
+      ? ["gpt-4o-mini", "deepseek-chat", "claude-3-5-haiku", "gemini-2.5-flash"]
+      : ["qwen3.8-flash", "qwen3.7-plus", "qwen3.8-max", "qwen3.8-omni-flash"];
+
+  const renderSecret = (
+    value: string,
+    saved: boolean | undefined,
+    placeholder: string,
+    onChange: (v: string) => void,
+    onClear: () => void
+  ) => (
+    <div className="flex gap-1.5">
+      <input
+        type="password"
+        value={(value || "").includes("•") ? "" : value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={saved ? `Ключ сохранён (${value || "••••"}) — введите новый для замены` : placeholder}
+        className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+      />
+      {saved && (
+        <button
+          type="button"
+          disabled={saving}
+          onClick={onClear}
+          className="px-2.5 rounded-lg bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-[11px] text-slate-300 hover:text-red-300"
+          title="Очистить сохранённый ключ"
+        >
+          Очистить
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#0D0F14]">
@@ -211,6 +311,12 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             <h2 className="text-sm font-semibold text-white flex items-center gap-2">
               <Cpu className="w-4 h-4 text-violet-400" />
               Производительность и железо
+              <HelpTip title="Режимы нагрузки на ПК">
+                <p><strong>Авто:</strong> подбирает оптимальный баланс под ваш CPU, GPU и ОЗУ.</p>
+                <p><strong>Сбалансированный:</strong> рендер через видеокарту с пониженным приоритетом.</p>
+                <p><strong>Тихий (фон):</strong> использует ≤50% потоков и 1 воркер — ПК не тормозит во время нарезки.</p>
+                <p><strong>Максимум:</strong> максимальная скорость без ограничений.</p>
+              </HelpTip>
             </h2>
             {hw?.plan?.summary && (
               <span className="text-[11px] font-medium text-emerald-400">{hw.plan.summary}</span>
@@ -291,56 +397,138 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           )}
         </section>
 
-        {/* Qwen API */}
+        {/* ИИ-провайдер */}
         <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-white">Qwen API (необязательно)</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-white">ИИ-провайдер (необязательно)</h2>
+            <HelpTip title="Провайдеры ИИ">
+              <p><strong>Qwen (DashScope):</strong> модели Qwen для хайлайтов и субтитров.</p>
+              <p><strong>Google Gemini:</strong> запросы идут через системный прокси/VPN.</p>
+              <p><strong>Свой шлюз:</strong> любой OpenAI-совместимый URL и произвольная модель.</p>
+            </HelpTip>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            {([
+              { id: "qwen", label: "Qwen (DashScope)" },
+              { id: "gemini", label: "Google Gemini" },
+              { id: "custom", label: "OpenAI / Свой шлюз" },
+            ] as Array<{ id: StudioSettings["LLM_PROVIDER"]; label: string }>).map((p) => {
+              const active = provider === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => updateField("LLM_PROVIDER", p.id)}
+                  className={`p-2 rounded-xl border text-xs font-medium transition ${
+                    active
+                      ? "bg-violet-600/20 border-violet-500 text-white"
+                      : "bg-[#0D0F14] border-[#232838] text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
-                DASHSCOPE_API_KEY {form.DASHSCOPE_API_KEY_SET && <span className="text-emerald-400">· задан</span>}
+                {provider === "gemini" ? "GEMINI_API_KEY" : provider === "custom" ? "LLM_API_KEY (шлюз)" : "DASHSCOPE_API_KEY"}
+                {(provider === "gemini"
+                  ? form.GEMINI_API_KEY_SET || form.GEMINI_API_KEY_configured
+                  : provider === "custom"
+                  ? form.LLM_API_KEY_SET || form.LLM_API_KEY_configured
+                  : form.DASHSCOPE_API_KEY_SET || form.DASHSCOPE_API_KEY_configured) && (
+                  <span className="text-emerald-400"> · сохранён</span>
+                )}
+              </label>
+              {provider === "gemini" ? (
+                renderSecret(
+                  form.GEMINI_API_KEY, form.GEMINI_API_KEY_SET || form.GEMINI_API_KEY_configured,
+                  "Ключ Google AI Studio (AIza…)",
+                  (v) => updateField("GEMINI_API_KEY", v), () => void handleClearSecret("GEMINI_API_KEY")
+                )
+              ) : provider === "custom" ? (
+                renderSecret(
+                  form.LLM_API_KEY, form.LLM_API_KEY_SET || form.LLM_API_KEY_configured,
+                  "API-ключ шлюза",
+                  (v) => updateField("LLM_API_KEY", v), () => void handleClearSecret("LLM_API_KEY")
+                )
+              ) : (
+                renderSecret(
+                  form.DASHSCOPE_API_KEY, form.DASHSCOPE_API_KEY_SET || form.DASHSCOPE_API_KEY_configured,
+                  "Вставьте новый ключ sk-…",
+                  (v) => updateField("DASHSCOPE_API_KEY", v), () => void handleClearSecret("DASHSCOPE_API_KEY")
+                )
+              )}
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {provider === "custom" ? "URL шлюза (Base URL)" : "Base URL (необязательно)"}
               </label>
               <input
                 type="text"
-                value={form.DASHSCOPE_API_KEY}
-                onChange={(e) => updateField("DASHSCOPE_API_KEY", e.target.value)}
-                placeholder="Вставьте новый ключ sk-…"
+                value={provider === "qwen" ? form.DASHSCOPE_BASE_URL : form.LLM_BASE_URL}
+                onChange={(e) => updateField(provider === "qwen" ? "DASHSCOPE_BASE_URL" : "LLM_BASE_URL", e.target.value)}
+                placeholder={
+                  provider === "gemini"
+                    ? "Пусто = generativelanguage.googleapis.com"
+                    : provider === "custom"
+                    ? "https://your-gateway/v1"
+                    : "Пусто = автовыбор"
+                }
                 className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
             </div>
+
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">DASHSCOPE_BASE_URL</label>
+              <label className="block text-[11px] text-slate-400 mb-1">Модель (любая)</label>
               <input
                 type="text"
-                value={form.DASHSCOPE_BASE_URL}
-                onChange={(e) => updateField("DASHSCOPE_BASE_URL", e.target.value)}
-                placeholder="Пусто = автовыбор"
+                list="llm-model-presets"
+                value={form.LLM_MODEL}
+                onChange={(e) => updateField("LLM_MODEL", e.target.value)}
+                placeholder="Введите или выберите модель"
                 className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Модель текста</label>
-              <select
-                value={form.DASHSCOPE_MODEL}
-                onChange={(e) => updateField("DASHSCOPE_MODEL", e.target.value)}
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
-              >
-                {["qwen3.8-flash", "qwen3.7-plus", "qwen3.8-max", "qwen3.8-omni-flash"].map((m) => (
-                  <option key={m} value={m}>{m}</option>
+              <datalist id="llm-model-presets">
+                {modelPresets.map((m) => (
+                  <option key={m} value={m} />
                 ))}
-              </select>
+              </datalist>
             </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">VL-модель (вебка)</label>
-              <select
-                value={form.DASHSCOPE_VL_MODEL}
-                onChange={(e) => updateField("DASHSCOPE_VL_MODEL", e.target.value)}
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
-              >
-                {["qwen3-vl-flash", "qwen3-vl-plus"].map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </select>
-            </div>
+
+            {provider === "qwen" && (
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">VL-модель (вебка)</label>
+                <select
+                  value={form.DASHSCOPE_VL_MODEL}
+                  onChange={(e) => updateField("DASHSCOPE_VL_MODEL", e.target.value)}
+                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                >
+                  {["qwen3-vl-flash", "qwen3-vl-plus"].map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={llmTesting}
+              onClick={handleTestLlm}
+              className="px-3.5 py-2 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-xs font-medium text-violet-200 flex items-center gap-1.5 transition disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${llmTesting ? "animate-spin" : ""}`} />
+              {llmTesting ? "Проверка…" : "🔍 Проверить ИИ-ключ"}
+            </button>
+            {llmTestMsg && <span className="text-xs text-emerald-400">{llmTestMsg}</span>}
+            {llmTestErr && <span className="text-xs text-red-400">{llmTestErr}</span>}
           </div>
         </section>
 
@@ -372,14 +560,20 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             <div className="md:col-span-2">
               <label className="block text-[11px] text-slate-400 mb-1">
                 ZERNIO_API_KEY{" "}
-                {form.ZERNIO_API_KEY_SET && <span className="text-emerald-400">· задан</span>}
+                {(form.ZERNIO_API_KEY_SET || form.ZERNIO_API_KEY_configured) && (
+                  <span className="text-emerald-400">· сохранён</span>
+                )}
               </label>
               <div className="flex gap-1.5">
                 <input
                   type={showZernioKey ? "text" : "password"}
-                  value={form.ZERNIO_API_KEY || ""}
+                  value={(form.ZERNIO_API_KEY || "").includes("•") ? "" : form.ZERNIO_API_KEY || ""}
                   onChange={(e) => updateField("ZERNIO_API_KEY", e.target.value)}
-                  placeholder="Вставьте API-ключ Zernio (zk_…)"
+                  placeholder={
+                    (form.ZERNIO_API_KEY_SET || form.ZERNIO_API_KEY_configured)
+                      ? `Ключ сохранён (${form.ZERNIO_API_KEY || "••••"}) — введите новый для замены`
+                      : "Вставьте API-ключ Zernio (zk_…)"
+                  }
                   className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-fuchsia-500"
                 />
                 <button
@@ -390,6 +584,17 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 >
                   {showZernioKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
+                {(form.ZERNIO_API_KEY_SET || form.ZERNIO_API_KEY_configured) && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleClearSecret("ZERNIO_API_KEY")}
+                    className="px-2.5 rounded-lg bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-[11px] text-slate-300 hover:text-red-300"
+                    title="Очистить сохранённый ключ"
+                  >
+                    Очистить
+                  </button>
+                )}
               </div>
             </div>
             <button
@@ -451,22 +656,27 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               onClick={async () => {
                 setYtAuthBusy(true);
                 setYtMsg("");
+                setYtErr("");
                 try {
                   const res = await api.youtubeLogin();
                   await load();
                   await onHealthRefresh(false);
+                  if (!res.logged_in) {
+                    setYtErr(res.error || "Вход в YouTube не завершён — авторизуйтесь в открытом окне перед закрытием.");
+                    return;
+                  }
                   setYtMsg(`✅ Вход в YouTube выполнен (сохранено куки: ${res.cookies_count})`);
                 } catch (e) {
-                  setYtMsg((e as Error).message);
+                  setYtErr((e as Error).message);
                 } finally {
                   setYtAuthBusy(false);
                 }
               }}
               className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0D0F14] font-semibold text-xs flex items-center gap-2 transition disabled:opacity-50"
             >
-              <KeyRound className="w-4 h-4" />
+              {ytAuthBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
               {ytAuthBusy
-                ? "Окно входа открыто…"
+                ? "Открываем окно входа…"
                 : health?.youtube_auth_ok
                 ? "🔑 Перевойти в YouTube"
                 : "🔑 Войти в YouTube"}
@@ -479,13 +689,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 onClick={async () => {
                   setYtAuthBusy(true);
                   setYtMsg("");
+                  setYtErr("");
                   try {
                     await api.youtubeLogout();
                     await load();
                     await onHealthRefresh(false);
                     setYtMsg("Сессия YouTube очищена");
                   } catch (e) {
-                    setYtMsg((e as Error).message);
+                    setYtErr((e as Error).message);
                   } finally {
                     setYtAuthBusy(false);
                   }
@@ -497,7 +708,55 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               </button>
             )}
 
-            {ytMsg && <span className="text-xs text-slate-300">{ytMsg}</span>}
+            {ytMsg && <span className="text-xs text-emerald-400">{ytMsg}</span>}
+            {ytErr && <span className="text-xs text-red-400">{ytErr}</span>}
+
+            <button
+              type="button"
+              disabled={ytLoading || ytAuthBusy}
+              onClick={handleUpdateYtdlp}
+              className="px-3 py-2 rounded-xl bg-[#0D0F14] hover:bg-violet-600/20 border border-[#232838] text-xs text-slate-200 flex items-center gap-1.5 transition disabled:opacity-50"
+              title="Скачать свежую версию yt-dlp.exe без переустановки boCut"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${ytLoading ? "animate-spin" : ""}`} />
+              {ytLoading ? "Обновление yt-dlp…" : "🔄 Обновить загрузчик (yt-dlp)"}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-400 mb-1">
+                <span>Максимальное качество загрузки</span>
+                <HelpTip title="Качество скачиваемого видео">
+                  По умолчанию скачивается не выше 1080p — этого достаточно для Shorts/Reels 1080×1920 и экономит трафик и время (4K не выкачивается зря).
+                </HelpTip>
+              </label>
+              <select
+                value={form.YTDLP_MAX_QUALITY || "1080p"}
+                onChange={(e) => updateField("YTDLP_MAX_QUALITY", e.target.value as "720p" | "1080p" | "max")}
+                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+              >
+                <option value="720p">720p (быстрее)</option>
+                <option value="1080p">1080p (по умолчанию)</option>
+                <option value="max">Макс (вплоть до 4K)</option>
+              </select>
+            </div>
+            <div>
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-400 mb-1">
+                <span>Авто быстрый VOD-режим длинных видео (мин)</span>
+                <HelpTip title="Быстрый режим для длинных видео">
+                  Если видео в режиме «Видео / YouTube» длиннее порога (по умолчанию 25 мин), boCut сначала скачает только звук, найдёт лучшие моменты и вырежет только нужные фрагменты. Поставьте 0, чтобы отключить.
+                </HelpTip>
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={300}
+                value={form.YTDLP_AUTO_VOD_MINUTES ?? "25"}
+                onChange={(e) => updateField("YTDLP_AUTO_VOD_MINUTES", e.target.value)}
+                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+              />
+            </div>
           </div>
 
           <p className="text-[11px] text-slate-400">
@@ -512,19 +771,29 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             <div className="pt-3 space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Куки из браузера</label>
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-400 mb-1">
+                    <span>Куки из браузера</span>
+                    <HelpTip title="Куки из браузера (DPAPI)">
+                      В современных Chrome и Edge на Windows прямое чтение куки обычно заблокировано защитой DPAPI (App-Bound Encryption). Рекомендуем оставить «Выкл» и использовать кнопку «🔑 Войти в YouTube» выше или файл cookies.txt.
+                    </HelpTip>
+                  </label>
                   <select
                     value={form.YTDLP_COOKIES_BROWSER || ""}
                     onChange={(e) => updateField("YTDLP_COOKIES_BROWSER", e.target.value)}
                     className="w-full bg-[#151821] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
                   >
-                    <option value="">Выкл</option>
+                    <option value="">Выкл (рекомендуется)</option>
                     <option value="firefox">firefox</option>
-                    <option value="edge">edge</option>
-                    <option value="chrome">chrome</option>
+                    <option value="edge">edge (Windows DPAPI может блокировать)</option>
+                    <option value="chrome">chrome (Windows DPAPI может блокировать)</option>
                     <option value="brave">brave</option>
                     <option value="opera">opera</option>
                   </select>
+                  {["chrome", "edge", "brave", "opera"].includes((form.YTDLP_COOKIES_BROWSER || "").toLowerCase()) && (
+                    <p className="mt-1 text-[11px] text-amber-400">
+                      ⚠️ В новых Chrome/Edge на Windows чтение куки обычно заблокировано DPAPI — лучше «Выкл» и кнопка «🔑 Войти в YouTube».
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">Файл cookies.txt</label>
@@ -556,7 +825,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   onClick={handleUpdateYtdlp}
                   className="px-3 py-1.5 rounded-xl bg-[#1C2130] hover:bg-violet-600/25 border border-[#232838] text-xs text-slate-200 disabled:opacity-50"
                 >
-                  {ytLoading ? "Обновление…" : "Обновить yt-dlp"}
+                  {ytLoading ? "Обновление…" : "🔄 Обновить загрузчик (yt-dlp)"}
                 </button>
               </div>
             </div>
@@ -574,15 +843,35 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
-                TG_BOT_TOKEN {form.TG_BOT_TOKEN_SET && <span className="text-emerald-400">· задан</span>}
+                TG_BOT_TOKEN{" "}
+                {(form.TG_BOT_TOKEN_SET || form.TG_BOT_TOKEN_configured) && (
+                  <span className="text-emerald-400">· сохранён</span>
+                )}
               </label>
-              <input
-                type="text"
-                value={form.TG_BOT_TOKEN}
-                onChange={(e) => updateField("TG_BOT_TOKEN", e.target.value)}
-                placeholder="Токен от @BotFather"
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
-              />
+              <div className="flex gap-1.5">
+                <input
+                  type="password"
+                  value={(form.TG_BOT_TOKEN || "").includes("•") ? "" : form.TG_BOT_TOKEN}
+                  onChange={(e) => updateField("TG_BOT_TOKEN", e.target.value)}
+                  placeholder={
+                    (form.TG_BOT_TOKEN_SET || form.TG_BOT_TOKEN_configured)
+                      ? `Ключ сохранён (${form.TG_BOT_TOKEN || "••••"}) — введите новый для замены`
+                      : "Токен от @BotFather"
+                  }
+                  className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                />
+                {(form.TG_BOT_TOKEN_SET || form.TG_BOT_TOKEN_configured) && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleClearSecret("TG_BOT_TOKEN")}
+                    className="px-2.5 rounded-lg bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-[11px] text-slate-300 hover:text-red-300"
+                    title="Очистить сохранённый токен"
+                  >
+                    Очистить
+                  </button>
+                )}
+              </div>
             </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">TG_ALLOWED_USER_IDS</label>
@@ -652,6 +941,82 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               />
             </div>
           </div>
+        </section>
+
+        <section className="rounded-2xl bg-[#151821] border border-[#232838] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-violet-400" />
+              Кэш исходных видео
+            </h2>
+            <button
+              type="button"
+              disabled={cacheBusy}
+              onClick={async () => {
+                if (!window.confirm("Очистить кэш скачанных исходников? Активные задачи не будут затронуты.")) {
+                  return;
+                }
+                setCacheBusy(true);
+                setCacheMsg("");
+                try {
+                  const res = await api.clearSourceCache();
+                  setCacheStats(res.stats);
+                  const freedGb = (res.freed_bytes / (1024 ** 3)).toFixed(2);
+                  setCacheMsg(`Очищено записей: ${res.cleared_count} (освобождено ${freedGb} ГБ)`);
+                } catch (e) {
+                  setErrMsg((e as Error).message);
+                } finally {
+                  setCacheBusy(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg bg-red-950/40 hover:bg-red-900/50 border border-red-800/40 text-xs text-red-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {cacheBusy ? "Очистка…" : "Очистить кэш"}
+            </button>
+          </div>
+          <div className="text-xs text-slate-300 flex flex-wrap items-center gap-3">
+            <span>
+              Занято:{" "}
+              <strong>{((cacheStats?.total_bytes ?? 0) / (1024 ** 3)).toFixed(2)} ГБ</strong>{" "}
+              из {form.SOURCE_CACHE_MAX_GB ?? cacheStats?.max_gb ?? 20} ГБ, файлов:{" "}
+              <strong>{cacheStats?.count ?? 0}</strong>
+            </span>
+            {cacheStats?.path && (
+              <span className="text-[11px] text-slate-500 truncate max-w-full" title={cacheStats.path}>
+                ({cacheStats.path})
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Максимум кэша, ГБ (0 = без лимита)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                value={form.SOURCE_CACHE_MAX_GB ?? "20"}
+                onChange={(e) => updateField("SOURCE_CACHE_MAX_GB", e.target.value)}
+                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Хранить дней (0 = бессрочно)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                value={form.SOURCE_CACHE_TTL_DAYS ?? "7"}
+                onChange={(e) => updateField("SOURCE_CACHE_TTL_DAYS", e.target.value)}
+                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+          {cacheMsg && <div className="text-xs text-emerald-400">{cacheMsg}</div>}
         </section>
 
         {errMsg && (

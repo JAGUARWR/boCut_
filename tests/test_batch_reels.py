@@ -107,7 +107,7 @@ class TestBatchReelsApi(unittest.TestCase):
         )
         self._space_patch = mock.patch.object(studio_app.paths, "check_free_space", return_value=[])
         self._space_patch.start()
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, headers={"X-API-Token": self.app.state.api_token})
 
     def tearDown(self):
         self._space_patch.stop()

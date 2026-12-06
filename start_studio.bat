@@ -19,4 +19,12 @@ if not exist "studio\web\dist\index.html" (
     call studio\build_web.bat
 )
 
+set "PY_CLI=.venv\Scripts\python.exe"
+if exist "%PY_CLI%" (
+    for /f "delims=" %%T in ('"%PY_CLI%" -c "import secrets; print(secrets.token_urlsafe(32))"') do (
+        set "BOCUT_API_TOKEN=%%T"
+        set "VITE_BOCUT_API_TOKEN=%%T"
+    )
+)
+
 start "" ".venv\Scripts\pythonw.exe" -m studio.desktop

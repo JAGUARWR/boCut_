@@ -1,16 +1,18 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { api, nativePickVideo, nativeRevealFile } from "./api";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { api, nativePickVideo } from "./api";
 import { BatchReelsModal } from "./components/BatchReelsModal";
 import { ClipEditorModal } from "./components/ClipEditorModal";
 import { ClipsGrid } from "./components/ClipsGrid";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { ProjectsView } from "./components/ProjectsView";
 import { PublishModal } from "./components/PublishModal";
+import { SendToBotModal } from "./components/SendToBotModal";
 import { SettingsView } from "./components/SettingsView";
 import { type NavTab, SidebarConfig } from "./components/SidebarConfig";
+import { StreamersView } from "./components/StreamersView";
 import { WebcamPickerModal } from "./components/WebcamPickerModal";
 import { WysiwygPreview } from "./components/WysiwygPreview";
-import type { AssetsInfo, Clip, HealthInfo, Preset, Project, StudioConfig } from "./types";
+import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, StudioConfig } from "./types";
 
 const FALLBACK_CONFIG: StudioConfig = {
   source_mode: "video",
@@ -26,6 +28,14 @@ const FALLBACK_CONFIG: StudioConfig = {
   webcam_locked: false,
   separator: false,
   sep_color: "white",
+  retention_preset: "",
+  audio_stream_index: null,
+  movie_autocrop: true,
+  movie_split_mode: "parts",
+  movie_part_len: 75,
+  movie_start_min: 0,
+  movie_start_part: 1,
+  movie_part_badge: true,
   sub_style: "Караоке",
   sub_model: "small",
   sub_lang: null,
@@ -55,6 +65,7 @@ export default function App() {
   const [assets, setAssets] = useState<AssetsInfo | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [queuedJobs, setQueuedJobs] = useState<QueuedJobSummary[]>([]);
 
   const [source, setSource] = useState("");
   const [config, setConfig] = useState<StudioConfig>(FALLBACK_CONFIG);
@@ -72,10 +83,16 @@ export default function App() {
   const [publishTarget, setPublishTarget] = useState<Clip | null>(null);
   const [publishNotice, setPublishNotice] = useState("");
   const [batchOpen, setBatchOpen] = useState(false);
+  const [sendToBotOpen, setSendToBotOpen] = useState(false);
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
   const [editorClipId, setEditorClipId] = useState<string | null>(null);
   const [testRendering, setTestRendering] = useState(false);
   const [testRenderError, setTestRenderError] = useState("");
+  const [audioTracks, setAudioTracks] = useState<AudioTrackInfo[]>([]);
+  const [audioTracksLoading, setAudioTracksLoading] = useState(false);
+  const [batchRerender, setBatchRerender] = useState<BatchRerenderStatus | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
+  const initialBootPickedRef = useRef(false);
 
   const refreshHealth = async (refreshHw = false) => {
     try {
@@ -85,45 +102,102 @@ export default function App() {
     }
   };
 
-  const refreshProjects = async () => {
+  const refreshProjects = async (): Promise<Project[]> => {
     try {
       const res = await api.listProjects();
       setProjects(res.projects);
+      if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
+      return res.projects;
     } catch {
       /* ignore */
+      return [];
     }
   };
 
   useEffect(() => {
-    refreshHealth();
-    refreshProjects();
-    api.assets().then((a) => {
-      setAssets(a);
-      setConfig((prev) => ({ ...a.default_config, ...prev }));
-    }).catch(() => {});
-    api.listPresets().then((r) => setPresets(r.presets)).catch(() => {});
+    if (activeProject?.id) {
+      try {
+        localStorage.setItem("bocut_active_project_id", activeProject.id);
+      } catch {
+        /* ignore storage restrictions */
+      }
+    }
+  }, [activeProject?.id]);
+
+  useEffect(() => {
+    let alive = true;
+    api.initSession().finally(() => {
+      if (!alive) return;
+      setSessionReady(true);
+      refreshHealth();
+      refreshProjects().then(async (list) => {
+        if (!alive || initialBootPickedRef.current || list.length === 0) return;
+        initialBootPickedRef.current = true;
+        const activeStatuses = new Set(["running", "downloading", "transcribing", "scoring", "rendering"]);
+        const savedId = (() => {
+          try {
+            return localStorage.getItem("bocut_active_project_id") || "";
+          } catch {
+            return "";
+          }
+        })();
+        const target =
+          list.find((p) => activeStatuses.has(p.status)) ||
+          list.find((p) => p.status === "queued") ||
+          (savedId ? list.find((p) => p.id === savedId) : undefined);
+        if (target) {
+          try {
+            const detail = await api.getProject(target.id);
+            setActiveProject(detail.project);
+            setClips(detail.clips);
+            setProjectLogs(detail.logs || []);
+            setBatchRerender(detail.batch_rerender || null);
+            if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
+            setSource(detail.project.source_url_or_path);
+          } catch {
+            /* ignore */
+          }
+        }
+      });
+      api.assets().then((a) => {
+        setAssets(a);
+        setConfig((prev) => ({ ...a.default_config, ...prev }));
+      }).catch(() => {});
+      api.listPresets().then((r) => setPresets(r.presets)).catch(() => {});
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
-  // Polling каждые 1.2 с, пока проект или один из клипов в рендере
+  // Polling каждые 1.2 с, пока проект или один из клипов в рендере (или есть очередь)
   const shouldPoll = useMemo(() => {
+    if (queuedJobs.length > 0) return true;
+    if (batchRerender && (batchRerender.status === "running" || batchRerender.status === "restoring")) return true;
     if (!activeProject) return false;
     if (activeProject.status === "queued" || activeProject.status === "running") return true;
     return clips.some((c) => c.status === "rendering" || c.status === "pending");
-  }, [activeProject, clips]);
+  }, [activeProject, clips, queuedJobs.length, batchRerender]);
 
   useEffect(() => {
-    if (!shouldPoll || !activeProject) return;
+    if (!shouldPoll) return;
     const timer = setInterval(async () => {
       try {
-        const res = await api.getProject(activeProject.id);
-        setActiveProject(res.project);
-        setClips(res.clips);
-        if (res.logs) setProjectLogs(res.logs);
-        if (res.project.config?.webcam_locked && !config.webcam_locked && res.project.config?.webcam_region) {
-          patchConfig({
-            webcam_region: res.project.config.webcam_region,
-            webcam_locked: true,
-          });
+        if (activeProject) {
+          const res = await api.getProject(activeProject.id);
+          setActiveProject(res.project);
+          setClips(res.clips);
+          if (res.logs) setProjectLogs(res.logs);
+          setBatchRerender(res.batch_rerender || null);
+          if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
+          if (res.project.config?.webcam_locked && !config.webcam_locked && res.project.config?.webcam_region) {
+            patchConfig({
+              webcam_region: res.project.config.webcam_region,
+              webcam_locked: true,
+            });
+          }
+        } else {
+          await refreshProjects();
         }
       } catch {
         /* ignore */
@@ -133,20 +207,74 @@ export default function App() {
   }, [shouldPoll, activeProject]);
 
   const patchConfig = (patch: Partial<StudioConfig>) => {
-    setConfig((prev) => ({ ...prev, ...patch }));
+    setConfig((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.source_mode === "movies") {
+        if (next.crop_mode === "split") next.crop_mode = "blur";
+        next.retention_preset = "";
+        if (next.movie_autocrop === undefined) next.movie_autocrop = true;
+      }
+      return next;
+    });
+    if (patch.source_mode === "movies" && /^https?:\/\//i.test(source.trim())) {
+      setSource("");
+      setAudioTracks([]);
+    }
   };
 
-  const selectedClip = useMemo(
-    () => clips.find((c) => c.id === selectedClipId) || null,
-    [clips, selectedClipId]
-  );
+  useEffect(() => {
+    const trimmed = source.trim();
+    const isLocalFile = Boolean(trimmed) && !/^https?:\/\//i.test(trimmed);
+    if (!isLocalFile || config.source_mode !== "movies") {
+      if (!isLocalFile) setAudioTracks([]);
+      return;
+    }
+    let cancelled = false;
+    setAudioTracksLoading(true);
+    api
+      .probeAudioTracks(trimmed)
+      .then((res) => {
+        if (cancelled) return;
+        setAudioTracks(res.tracks || []);
+        setConfig((prev) => ({
+          ...prev,
+          audio_stream_index: prev.audio_stream_index ?? res.default_track ?? null,
+        }));
+      })
+      .catch(() => {
+        if (!cancelled) setAudioTracks([]);
+      })
+      .finally(() => {
+        if (!cancelled) setAudioTracksLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [source, config.source_mode]);
+
+  const refreshBanners = async () => {
+    const res = await api.listBanners();
+    setAssets((prev) => (prev ? { ...prev, banners: res.banners } : prev));
+  };
+
+  const handleUploadBanner = async (file: File) => {
+    const res = await api.uploadBanner(file);
+    setAssets((prev) => (prev ? { ...prev, banners: res.banners } : prev));
+    if (res.uploaded?.name) {
+      patchConfig({ banner_file: res.uploaded.name });
+    }
+  };
+
+  const handleOpenBannersFolder = async () => {
+    await api.openBannersFolder();
+  };
 
   const updateSource = (nextSource: string) => {
     setSource(nextSource);
     setWebcamFrameUrl(null);
     setWebcamStatus("");
-    if (config.webcam_locked) {
-      patchConfig({ webcam_locked: false });
+    if (config.webcam_locked || config.audio_stream_index != null) {
+      patchConfig({ webcam_locked: false, audio_stream_index: null });
     }
   };
 
@@ -168,6 +296,7 @@ export default function App() {
       const res = await api.createProject(source.trim(), config);
       setActiveProject(res.project);
       setClips(res.clips);
+      if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
       setProjectLogs([]);
       setSelectedClipId(null);
       setSelectedBatchIds([]);
@@ -178,14 +307,114 @@ export default function App() {
     }
   };
 
+  const selectedClip = useMemo(
+    () => clips.find((c) => c.id === selectedClipId) || null,
+    [clips, selectedClipId]
+  );
+
   const handleCancelProject = async () => {
     if (!activeProject) return;
     try {
       const res = await api.cancelProject(activeProject.id);
       setActiveProject(res.project);
+      if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
+      refreshProjects();
     } catch (e) {
       setErrorMsg((e as Error).message);
     }
+  };
+
+  const handlePrioritizeProject = async (projectId: string, forceNow: boolean) => {
+    setErrorMsg("");
+    try {
+      const res = await api.prioritizeJob(projectId, forceNow);
+      if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
+      if (forceNow || activeProject?.id === projectId) {
+        try {
+          const detail = await api.getProject(projectId);
+          setActiveProject(detail.project);
+          setClips(detail.clips);
+          setProjectLogs(detail.logs || []);
+          if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
+          setSource(detail.project.source_url_or_path);
+        } catch {
+          setActiveProject(res.project);
+        }
+        setSelectedClipId(null);
+        setPreviewUrl(null);
+        setTab("studio");
+      }
+      await refreshProjects();
+    } catch (e) {
+      setErrorMsg((e as Error).message);
+    }
+  };
+
+  const handleClearQueue = async () => {
+    setErrorMsg("");
+    try {
+      const res = await api.clearQueue();
+      setProjects(res.projects);
+      setQueuedJobs(res.queued_jobs || []);
+      if (activeProject && res.cleared_ids.includes(activeProject.id)) {
+        const detail = await api.getProject(activeProject.id);
+        setActiveProject(detail.project);
+      }
+    } catch (e) {
+      setErrorMsg((e as Error).message);
+    }
+  };
+
+  const handleCancelQueuedJob = async (projectId: string) => {
+    setErrorMsg("");
+    try {
+      const res = await api.cancelProject(projectId);
+      if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
+      if (activeProject?.id === projectId) {
+        setActiveProject(res.project);
+      }
+      await refreshProjects();
+    } catch (e) {
+      setErrorMsg((e as Error).message);
+    }
+  };
+
+  const handleResumeProject = async (projectId: string, restart = false) => {
+    setErrorMsg("");
+    try {
+      const res = await api.resumeJob(projectId, restart);
+      setActiveProject(res.project);
+      setSource(res.project.source_url_or_path);
+      if (restart) {
+        setClips([]);
+        setProjectLogs([]);
+        setSelectedClipId(null);
+        setSelectedBatchIds([]);
+        setPreviewUrl(null);
+      } else {
+        try {
+          const detail = await api.getProject(projectId);
+          setActiveProject(detail.project);
+          setClips(detail.clips);
+          setProjectLogs(detail.logs || []);
+          if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
+        } catch {
+          /* ignore */
+        }
+      }
+      setTab("studio");
+      void refreshProjects();
+    } catch (e) {
+      setErrorMsg((e as Error).message);
+    }
+  };
+
+  const handleRenameProject = async (projectId: string, title: string) => {
+    const res = await api.renameProject(projectId, title);
+    if (activeProject?.id === projectId) {
+      setActiveProject(res.project);
+    }
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, ...res.project } : p)));
   };
 
   const handleRerenderClip = async (clipId: string) => {
@@ -320,6 +549,14 @@ export default function App() {
     }
   };
 
+  if (!sessionReady) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-[#0D0F14] text-xs text-slate-400">
+        Инициализация защищённой сессии boCut Studio…
+      </div>
+    );
+  }
+
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-[#0D0F14] text-slate-100">
       <SidebarConfig
@@ -328,6 +565,9 @@ export default function App() {
         config={config}
         onChange={patchConfig}
         assets={assets}
+        onRefreshBanners={refreshBanners}
+        onUploadBanner={handleUploadBanner}
+        onOpenBannersFolder={handleOpenBannersFolder}
         presets={presets}
         onSavePreset={async (name) => {
           const res = await api.savePreset(name, config);
@@ -364,12 +604,60 @@ export default function App() {
             }}
             onStartProject={handleStartProject}
             onCancelProject={handleCancelProject}
+            onResumeProject={(restart) => {
+              if (activeProject) void handleResumeProject(activeProject.id, restart);
+            }}
+            onPrioritizeProject={handlePrioritizeProject}
+            onClearQueue={handleClearQueue}
+            onCancelQueuedJob={handleCancelQueuedJob}
+            queuedJobs={queuedJobs}
+            onRenameProject={async (title) => {
+              if (activeProject) await handleRenameProject(activeProject.id, title);
+            }}
             onRerenderClip={handleRerenderClip}
             onEditClip={(c) => {
               setSelectedClipId(c.id);
               setEditorClipId(c.id);
             }}
-            onRevealClip={nativeRevealFile}
+            onRevealClip={async (c) => {
+              try {
+                await api.revealClipFile(c.id);
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                setErrorMsg(msg);
+                window.alert(msg);
+              }
+            }}
+            onOpenProjectFolder={async (projectId) => {
+              try {
+                await api.openProjectFolder(projectId);
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                setErrorMsg(msg);
+                window.alert(msg);
+              }
+            }}
+            batchRerender={batchRerender}
+            assets={assets}
+            onBatchRerender={async (projectId, clipIds, overrides) => {
+              setErrorMsg("");
+              try {
+                const res = await api.rerenderAllClips(projectId, clipIds, overrides);
+                setBatchRerender(res.batch);
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                setErrorMsg(msg);
+                window.alert(msg);
+              }
+            }}
+            onCancelBatchRerender={async (projectId) => {
+              try {
+                const res = await api.cancelRerenderAll(projectId);
+                if (res.batch) setBatchRerender(res.batch);
+              } catch (e) {
+                setErrorMsg(e instanceof Error ? e.message : String(e));
+              }
+            }}
             onPublishClip={handlePublishClip}
             selectedBatchIds={selectedBatchIds}
             onToggleBatchSelect={toggleBatchSelect}
@@ -379,7 +667,13 @@ export default function App() {
               setPublishNotice("");
               setBatchOpen(true);
             }}
+            onOpenSendToBot={() => {
+              setPublishNotice("");
+              setSendToBotOpen(true);
+            }}
             zernioOk={Boolean(health?.zernio_ok)}
+            audioTracks={audioTracks}
+            audioTracksLoading={audioTracksLoading}
             onYoutubeLoggedIn={() => {
               void refreshHealth(false);
             }}
@@ -403,6 +697,10 @@ export default function App() {
           projects={projects}
           onRefresh={refreshProjects}
           onOpenProject={handleOpenProject}
+          onRenameProject={handleRenameProject}
+          onResumeProject={(id) => handleResumeProject(id, false)}
+          onPrioritizeProject={handlePrioritizeProject}
+          onCancelProject={handleCancelQueuedJob}
           onDeleteProject={async (id) => {
             await api.deleteProject(id);
             if (activeProject?.id === id) {
@@ -410,6 +708,22 @@ export default function App() {
               setClips([]);
             }
             refreshProjects();
+          }}
+        />
+      )}
+
+      {tab === "streamers" && (
+        <StreamersView
+          presets={presets}
+          assets={assets}
+          currentConfig={config}
+          onProjectQueued={(proj) => {
+            void refreshProjects();
+            setActiveProject(proj);
+            setClips([]);
+            setProjectLogs([]);
+            setSelectedClipId(null);
+            setTab("studio");
           }}
         />
       )}
@@ -460,6 +774,21 @@ export default function App() {
         onUpdated={(summary) => {
           void refreshActiveProject();
           if (summary) setPublishNotice(summary);
+        }}
+      />
+
+      <SendToBotModal
+        open={sendToBotOpen}
+        project={activeProject}
+        clips={clips}
+        initialSelectedIds={selectedBatchIds}
+        onClose={() => setSendToBotOpen(false)}
+        onOpenSettings={() => {
+          setSendToBotOpen(false);
+          setTab("settings");
+        }}
+        onCompleted={(summary) => {
+          setPublishNotice(summary);
         }}
       />
 

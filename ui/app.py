@@ -40,7 +40,7 @@ ctk.set_default_color_theme("blue")
 
 APP_NAME = "boCut"
 TG_URL = "https://t.me/studio_bo"
-GITHUB_URL = "https://github.com/JAGUARWR/boCut"
+GITHUB_URL = "https://github.com/JAGUARWR/boCut_"
 ICON_PATH = PROJECT_ROOT / "assets" / "icon.ico"
 DEMO_BANNER_PATH = PROJECT_ROOT / "assets" / "banners" / "demo_banner.png"
 PRESETS_PATH = PROJECT_ROOT / "presets_webcams.json"
@@ -167,6 +167,7 @@ class App(ctk.CTk):
         self._renderer = Renderer()
         self._sysinfo = None
         self._bot_proc: subprocess.Popen | None = None
+        self._bot_log = None
         self._active_tab = "cut"
         self._log_visible = False
 
@@ -1740,16 +1741,23 @@ class App(ctk.CTk):
             )
             return
         try:
-            self._bot_proc = subprocess.Popen(
-                [sys.executable, "-m", "bot.main"],
-                cwd=str(PROJECT_ROOT),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=CREATE_NO_WINDOW,
-            )
+            # stderr бота пишется в файл: нечитаемый PIPE переполняется на 4 КБ
+            # логов, и процесс бота блокируется навсегда (зависание бота).
+            logs_dir = PROJECT_ROOT / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            self._bot_log = open(logs_dir / "bot.log", "a", encoding="utf-8", errors="replace")
+            try:
+                self._bot_proc = subprocess.Popen(
+                    [sys.executable, "-m", "bot.main"],
+                    cwd=str(PROJECT_ROOT),
+                    stdout=subprocess.DEVNULL,
+                    stderr=self._bot_log,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+            except BaseException:
+                self._bot_log.close()
+                self._bot_log = None
+                raise
         except Exception as exc:
             messagebox.showerror("Не удалось запустить бота", str(exc))
             return
@@ -1765,6 +1773,12 @@ class App(ctk.CTk):
                 self._bot_proc.kill()
             self._log("Telegram-бот остановлен")
         self._bot_proc = None
+        if self._bot_log is not None:
+            try:
+                self._bot_log.close()
+            except OSError:
+                pass
+            self._bot_log = None
         self._set_bot_ui(running=False)
 
     def _set_bot_ui(self, running: bool, note: str = "") -> None:
@@ -1786,12 +1800,19 @@ class App(ctk.CTk):
             code = self._bot_proc.poll()
             if code is not None:
                 err = ""
-                if self._bot_proc.stderr:
-                    try:
-                        err = self._bot_proc.stderr.read().strip()
-                    except Exception:
-                        err = ""
+                log_path = PROJECT_ROOT / "logs" / "bot.log"
+                try:
+                    if log_path.is_file():
+                        err = log_path.read_text(encoding="utf-8", errors="replace").strip()[-2000:]
+                except OSError:
+                    err = ""
                 self._bot_proc = None
+                if self._bot_log is not None:
+                    try:
+                        self._bot_log.close()
+                    except OSError:
+                        pass
+                    self._bot_log = None
                 short = err.splitlines()[-1][:80] if err else f"код {code}"
                 self._set_bot_ui(running=False, note=f"Остановлен ({short})")
                 if err:

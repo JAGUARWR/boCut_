@@ -186,10 +186,12 @@ def active_youtube_cookies_file() -> Path | None:
     raw = (os.environ.get("YTDLP_COOKIES_FILE") or "").strip()
     if raw:
         p = Path(raw)
-        if p.is_file():
+        if p.is_file() and p.stat().st_size > 0:
             return p
     auto_file = runtime.youtube_cookies_path()
-    if auto_file.is_file() and has_youtube_auth_cookies(auto_file):
+    if auto_file.is_file() and auto_file.stat().st_size > 0 and (
+        has_youtube_auth_cookies(auto_file) or count_netscape_cookies(auto_file) > 0
+    ):
         return auto_file
     return None
 

@@ -151,9 +151,15 @@ export const WebcamPickerModal: React.FC<Props> = ({
   const handleYoutubeLoginAndRetry = async () => {
     setYtAuthLoading(true);
     setError("");
-    setStatus("Открыто окно входа в YouTube…");
+    setStatus("Открываем окно входа в YouTube…");
     try {
-      await api.youtubeLogin();
+      const loginRes = await api.youtubeLogin();
+      if (!loginRes.logged_in) {
+        setYtNeedAuth(true);
+        setError(loginRes.error || "Вход в YouTube не завершён — авторизуйтесь в открытом окне перед закрытием.");
+        setStatus("");
+        return;
+      }
       onYoutubeLoggedIn?.();
       setYtNeedAuth(false);
       setLoading(true);
@@ -301,12 +307,14 @@ export const WebcamPickerModal: React.FC<Props> = ({
                   </div>
                   <button
                     type="button"
+                    disabled={ytAuthLoading}
                     onClick={handleYoutubeLoginAndRetry}
-                    className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0D0F14] font-semibold text-xs flex items-center justify-center gap-2 transition"
+                    className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-[#0D0F14] font-semibold text-xs flex items-center justify-center gap-2 transition"
                   >
-                    <KeyRound className="w-4 h-4" />
-                    🔑 Войти в YouTube
+                    {ytAuthLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                    {ytAuthLoading ? "Открываем окно входа…" : "🔑 Войти в YouTube"}
                   </button>
+                  {error && <div className="text-[11px] text-red-300">{error}</div>}
                 </div>
               ) : (
                 <span>{error || "Кадр не загружен"}</span>

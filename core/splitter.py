@@ -1,8 +1,10 @@
 """Определение таймкодов нарезки: ручной ввод, равные куски, поиск по пикам громкости."""
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from utils.system_check import run_hidden
 
@@ -139,3 +141,147 @@ def loudness_segments(
         segments.append(Segment(start, end))
         start = end
     return _merge_short_tail(segments)
+
+
+_RU_LANG_CODES = frozenset({"ru", "rus", "russian", "рус"})
+
+
+def parse_ffprobe_audio_tracks(payload: dict) -> dict:
+    """Парсит JSON ffprobe (-select_streams a) и выбирает русскую дорожку по умолчанию."""
+    streams = payload.get("streams") if isinstance(payload, dict) else None
+    if not isinstance(streams, list):
+        return {"tracks": [], "default_track": None}
+
+    tracks: list[dict] = []
+    default_ru: int | None = None
+    for audio_idx, st in enumerate(streams):
+        if not isinstance(st, dict):
+            continue
+        tags = st.get("tags") or {}
+        if not isinstance(tags, dict):
+            tags = {}
+        lang_raw = str(tags.get("language") or tags.get("LANGUAGE") or "").strip()
+        lang_low = lang_raw.lower()
+        title = str(tags.get("title") or tags.get("Title") or "").strip()
+        codec = str(st.get("codec_name") or "").strip().lower()
+        channels = int(st.get("channels") or 0)
+        is_ru = (
+            lang_low in _RU_LANG_CODES
+            or "рус" in title.lower()
+            or "russian" in title.lower()
+            or "дубляж" in title.lower()
+        )
+        parts = [f"Дорожка {audio_idx + 1}"]
+        if lang_raw:
+            parts.append(lang_raw.upper())
+        if title:
+            parts.append(title)
+        meta_bits = [b for b in (codec, f"{channels}ch" if channels else "") if b]
+        label = " · ".join(parts) + (f" ({', '.join(meta_bits)})" if meta_bits else "")
+        tracks.append({
+            "audio_index": audio_idx,
+            "stream_index": int(st.get("index", audio_idx)),
+            "language": lang_low,
+            "title": title,
+            "codec": codec,
+            "channels": channels,
+            "is_russian": is_ru,
+            "label": label,
+        })
+        if is_ru and default_ru is None:
+            default_ru = audio_idx
+
+    default_track = default_ru if default_ru is not None else (0 if tracks else None)
+    return {"tracks": tracks, "default_track": default_track}
+
+
+def probe_audio_tracks(ffprobe: str, path) -> dict:
+    """Возвращает список аудиодорожек файла и индекс дорожки по умолчанию через ffprobe."""
+    result = run_hidden(
+        [
+            ffprobe, "-v", "error", "-select_streams", "a",
+            "-show_entries", "stream=index,codec_name,channels:stream_tags=language,title",
+            "-of", "json", str(path),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    if result.returncode != 0 or not (result.stdout or "").strip():
+        return {"tracks": [], "default_track": None}
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        return {"tracks": [], "default_track": None}
+    return parse_ffprobe_audio_tracks(data)
+
+
+def extract_audio_track_for_whisper(ffmpeg: str, video_path: Path, audio_index: int, out_wav: Path) -> Path:
+    """Извлекает выбранную аудиодорожку в лёгкий 16кГц WAV без копирования исходного видео."""
+    out_wav = Path(out_wav)
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    proc = run_hidden(
+        [
+            ffmpeg, "-y", "-v", "error",
+            "-i", str(video_path),
+            "-map", f"0:a:{int(audio_index)}",
+            "-vn", "-ac", "1", "-ar", "16000",
+            str(out_wav),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+    )
+    if proc.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size < 100:
+        raise RuntimeError(f"Не удалось извлечь аудиодорожку #{audio_index + 1}: {(proc.stderr or '')[-300:]}")
+    return out_wav
+
+
+def build_movie_parts(
+    duration: float,
+    part_len: float = 75.0,
+    start_minute: float = 0.0,
+    start_part: int = 1,
+    movie_title: str = "Фильм",
+) -> list[dict]:
+    """Разбивает фильм по порядку на «Часть 1, Часть 2, ...» начиная с минуты/части."""
+    dur = float(duration)
+    plen = max(10.0, float(part_len or 75.0))
+    if dur <= 0:
+        raise ValueError("Длительность фильма должна быть больше нуля")
+
+    s_min = max(0.0, float(start_minute or 0.0))
+    s_part = max(1, int(start_part or 1))
+    offset = (s_min * 60.0) if s_min > 0 else float((s_part - 1) * plen)
+    if offset >= dur - 1.0:
+        raise ValueError(
+            f"Точка старта ({format_ts(offset)}) выходит за пределы длительности ({format_ts(dur)})"
+        )
+
+    raw_segs: list[Segment] = []
+    cur = offset
+    while cur < dur - 0.1:
+        nxt = min(cur + plen, dur)
+        raw_segs.append(Segment(cur, nxt))
+        cur = nxt
+    segs = _merge_short_tail(raw_segs)
+    base_name = (movie_title or "Фильм").strip() or "Фильм"
+
+    parts: list[dict] = []
+    for i, seg in enumerate(segs):
+        part_num = s_part + i
+        parts.append({
+            "index": i,
+            "part_number": part_num,
+            "segment": Segment(round(seg.start, 3), round(seg.end, 3)),
+            "start": round(seg.start, 3),
+            "end": round(seg.end, 3),
+            "duration": round(seg.duration, 3),
+            "title": f"{base_name} — Часть {part_num}",
+            "badge": f"Часть {part_num}",
+        })
+    return parts

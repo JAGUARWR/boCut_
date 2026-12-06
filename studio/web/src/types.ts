@@ -1,5 +1,23 @@
+export interface RetentionPreset {
+  id: string;
+  name: string;
+  description: string;
+  accent: string;
+}
+
+export interface AudioTrackInfo {
+  audio_index: number;
+  stream_index: number;
+  language: string;
+  title: string;
+  codec: string;
+  channels: number;
+  is_russian: boolean;
+  label: string;
+}
+
 export interface StudioConfig {
-  source_mode: "video" | "stream_vod";
+  source_mode: "video" | "stream_vod" | "movies";
   mode: "local" | "ai" | "duration" | "loudness" | "timecodes";
   clip_len: number;
   timecodes: string;
@@ -12,6 +30,14 @@ export interface StudioConfig {
   webcam_locked?: boolean;
   separator: boolean;
   sep_color: string;
+  retention_preset?: string;
+  audio_stream_index?: number | null;
+  movie_autocrop?: boolean;
+  movie_split_mode?: "highlights" | "parts";
+  movie_part_len?: number;
+  movie_start_min?: number;
+  movie_start_part?: number;
+  movie_part_badge?: boolean;
   sub_style: "Караоке" | "Фразы" | "Выкл";
   sub_model: string;
   sub_lang: string | null;
@@ -33,6 +59,24 @@ export interface StudioConfig {
   hook_size: number;
   hook_color: string;
   hook_y: number;
+  max_quality?: "720p" | "1080p" | "max";
+  auto_vod_minutes?: number;
+}
+
+export interface BlockingJobInfo {
+  id: string;
+  title: string;
+  status: string;
+  progress: number;
+}
+
+export interface QueuedJobSummary {
+  id: string;
+  title: string;
+  status: string;
+  progress: number;
+  source_url_or_path?: string;
+  queue_position: number;
 }
 
 export interface Project {
@@ -41,14 +85,30 @@ export interface Project {
   source_url_or_path: string;
   source_mode: string;
   source_media_path: string;
-  status: "queued" | "running" | "ready" | "cancelled" | "error";
+  output_dir?: string;
+  status:
+    | "queued"
+    | "running"
+    | "downloading"
+    | "transcribing"
+    | "rendering"
+    | "ready"
+    | "cancelled"
+    | "error"
+    | "interrupted"
+    | "failed";
   stage: string;
   progress: number;
   config: StudioConfig;
+  checkpoint?: Record<string, unknown>;
   error_text: string;
   created_at: string;
   clip_count?: number;
   ready_count?: number;
+  queue_order?: number;
+  queue_position?: number | null;
+  queue_total?: number;
+  blocking_job?: BlockingJobInfo | null;
 }
 
 export interface ClipWord {
@@ -135,6 +195,28 @@ export interface Clip {
   banner_window: [number, number] | null;
   published?: PublishRecord[];
   error_text: string;
+  updated_at?: string;
+}
+
+export interface BatchRerenderStatus {
+  job_type: "batch_rerender";
+  project_id: string;
+  status: "queued" | "running" | "restoring" | "done" | "cancelled" | "error";
+  done: number;
+  total: number;
+  errors: number;
+  progress: number;
+  stage: string;
+  cancelled: boolean;
+  error_text: string;
+}
+
+export interface CacheStats {
+  total_bytes: number;
+  count: number;
+  path: string;
+  max_gb: number;
+  ttl_days: number;
 }
 
 export interface Preset {
@@ -222,6 +304,8 @@ export interface HealthInfo {
 export interface BannerAsset {
   name: string;
   ext: string;
+  size?: number;
+  path?: string;
   url: string;
 }
 
@@ -229,26 +313,87 @@ export interface AssetsInfo {
   banners: BannerAsset[];
   fonts: string[];
   accents: { name: string; hex: string }[];
+  retention_presets?: RetentionPreset[];
+  retention_preview_version?: string;
   default_config: StudioConfig;
 }
 
 export interface StudioSettings {
+  LLM_PROVIDER: "qwen" | "gemini" | "custom";
+  LLM_API_KEY: string;
+  LLM_API_KEY_SET?: boolean;
+  LLM_API_KEY_configured?: boolean;
+  LLM_BASE_URL: string;
+  LLM_MODEL: string;
+  GEMINI_API_KEY: string;
+  GEMINI_API_KEY_SET?: boolean;
+  GEMINI_API_KEY_configured?: boolean;
+  GEMINI_MODEL: string;
   DASHSCOPE_API_KEY: string;
   DASHSCOPE_API_KEY_SET: boolean;
+  DASHSCOPE_API_KEY_configured?: boolean;
   DASHSCOPE_BASE_URL: string;
   DASHSCOPE_MODEL: string;
   DASHSCOPE_VL_MODEL: string;
   TG_BOT_TOKEN: string;
   TG_BOT_TOKEN_SET: boolean;
+  TG_BOT_TOKEN_configured?: boolean;
   TG_ALLOWED_USER_IDS: string;
   TG_BANNERS_DIR: string;
   ZERNIO_API_KEY: string;
   ZERNIO_API_KEY_SET: boolean;
+  ZERNIO_API_KEY_configured?: boolean;
   STORAGE_ROOT: string;
   OUTPUT_DIR: string;
   YTDLP_COOKIES_BROWSER: string;
   YTDLP_COOKIES_FILE: string;
+  YTDLP_MAX_QUALITY?: "720p" | "1080p" | "max";
+  YTDLP_AUTO_VOD_MINUTES?: string;
+  SOURCE_CACHE_MAX_GB?: string;
+  SOURCE_CACHE_TTL_DAYS?: string;
   PERFORMANCE_MODE: "auto" | "balanced" | "quiet" | "max";
+}
+
+export interface BotExportItem {
+  clip_id: string;
+  title: string;
+  status: "queued" | "uploading" | "sent" | "error";
+  file_id?: string;
+  error?: string;
+}
+
+export interface BotExportJob {
+  job_id: string;
+  project_id: string;
+  tg_project_id: number | null;
+  tag: string;
+  name: string;
+  chat_id: string;
+  status: "running" | "done" | "cancelled" | "error";
+  total: number;
+  done: number;
+  failed: number;
+  current_clip_id: string | null;
+  error?: string;
+  items: BotExportItem[];
+}
+
+export interface Streamer {
+  id: string;
+  name: string;
+  url: string;
+  platform: "youtube" | "twitch" | string;
+  channel_id: string;
+  last_vod_id: string;
+  last_vod_title: string;
+  last_vod_url: string;
+  last_checked_at: string;
+  auto_start: boolean;
+  check_interval_min: number;
+  preset: Partial<StudioConfig>;
+  new_vod_found: boolean;
+  last_error?: string;
+  created_at: string;
 }
 
 declare global {

@@ -16,7 +16,7 @@ from typing import Callable
 
 import numpy as np
 
-from core import ai, downloader, reframe, splitter
+from core import ai, downloader, reframe, runtime, splitter
 from utils.system_check import _find_binary, run_hidden
 
 MAX_PROBE_WIDTH = 960
@@ -334,7 +334,7 @@ def grab_probe_frames(
 
     if not is_url:
         frames: list[np.ndarray] = []
-        cap = cv2.VideoCapture(src)
+        cap = runtime.cv2_video_capture_unicode(src)
         try:
             if cap.isOpened():
                 fps = cap.get(cv2.CAP_PROP_FPS) or 30.0

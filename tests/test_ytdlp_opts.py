@@ -33,20 +33,21 @@ class TestBuildYtdlpOpts(unittest.TestCase):
             self.assertNotIn("cookiesfrombrowser", opts)
 
     def test_cookies_from_browser_when_no_file(self):
-        with mock.patch.dict(os.environ, {
-            "YTDLP_COOKIES_FILE": "",
-            "YTDLP_COOKIES_BROWSER": "firefox",
-        }):
-            opts = downloader.build_ytdlp_opts()
-        self.assertEqual(opts.get("cookiesfrombrowser"), ("firefox",))
-        self.assertNotIn("cookiefile", opts)
+        with mock.patch.object(downloader.youtube_auth, "active_youtube_cookies_file", return_value=None):
+            with mock.patch.dict(os.environ, {
+                "YTDLP_COOKIES_FILE": "",
+                "YTDLP_COOKIES_BROWSER": "firefox",
+            }):
+                opts = downloader.build_ytdlp_opts()
+            self.assertEqual(opts.get("cookiesfrombrowser"), ("firefox",))
+            self.assertNotIn("cookiefile", opts)
 
-        with mock.patch.dict(os.environ, {
-            "YTDLP_COOKIES_FILE": "",
-            "YTDLP_COOKIES_BROWSER": "Выкл",
-        }):
-            opts_off = downloader.build_ytdlp_opts()
-        self.assertNotIn("cookiesfrombrowser", opts_off)
+            with mock.patch.dict(os.environ, {
+                "YTDLP_COOKIES_FILE": "",
+                "YTDLP_COOKIES_BROWSER": "Выкл",
+            }):
+                opts_off = downloader.build_ytdlp_opts()
+            self.assertNotIn("cookiesfrombrowser", opts_off)
 
     def test_js_runtimes_node_when_no_deno(self):
         def only_node(name: str):
@@ -55,7 +56,7 @@ class TestBuildYtdlpOpts(unittest.TestCase):
         with mock.patch.object(downloader.shutil, "which", side_effect=only_node):
             opts = downloader.build_ytdlp_opts()
         self.assertEqual(opts.get("js_runtimes"), {"node": {}})
-        self.assertEqual(opts.get("sleep_interval_requests"), 1)
+        self.assertNotIn("sleep_interval_requests", opts)
 
         with mock.patch.object(downloader.shutil, "which", return_value="C:/deno/deno.exe"):
             opts_deno = downloader.build_ytdlp_opts()
@@ -264,7 +265,13 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
         })
         args = downloader._build_cli_args(opts)
         self.assertNotIn("--sleep-interval-requests", args)
-        self.assertIn("--sleep-requests", args)
+        self.assertNotIn("--sleep-requests", args)
+        self.assertNotIn("--limit-rate", args)
+        self.assertIn("--force-ipv4", args)
+        self.assertIn("--http-chunk-size", args)
+        self.assertIn("10M", args)
+        self.assertIn("--continue", args)
+        self.assertTrue(opts.get("continuedl"))
 
         probe_args = downloader._build_cli_args(opts, is_probe=True)
         self.assertNotIn("--sleep-requests", probe_args)
@@ -285,6 +292,229 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
             combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
             self.assertNotIn("no such option", combined.lower(), combined)
             self.assertEqual(proc.returncode, 0, f"yt-dlp.exe завершился с ошибкой:\n{combined}")
+
+    def test_dpapi_error_retries_without_browser_cookies_and_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_file = tmp_dir / "abc.mp4"
+            seen_args: list[list[str]] = []
+            logs: list[str] = []
+
+            class FakeProc:
+                def __init__(self, args_list):
+                    self._args = args_list
+                    if "--cookies-from-browser" in args_list:
+                        self.stdout = iter([
+                            "ERROR: Failed to decrypt with DPAPI. See https://github.com/yt-dlp/yt-dlp/issues/10927 for more info\n",
+                            "ERROR: Failed to decrypt with DPAPI. See https://github.com/yt-dlp/yt-dlp/issues/10927 for more info\n",
+                        ])
+                        self._rc = 1
+                    else:
+                        out_file.write_bytes(b"mp4data")
+                        self.stdout = iter([f"{out_file}\n"])
+                        self._rc = 0
+
+                def poll(self):
+                    return self._rc
+
+                def wait(self):
+                    return self._rc
+
+            def fake_popen(cmd, **kwargs):
+                seen_args.append(list(cmd[1:]))
+                return FakeProc(cmd[1:])
+
+            with (
+                mock.patch.dict(os.environ, {"YTDLP_COOKIES_FILE": "", "YTDLP_COOKIES_BROWSER": "chrome"}, clear=False),
+                mock.patch.object(downloader.youtube_auth, "active_youtube_cookies_file", return_value=None),
+                mock.patch.object(downloader.runtime, "is_frozen", return_value=True),
+                mock.patch.object(downloader, "_require_ytdlp_exe", return_value="C:/bin/yt-dlp.exe"),
+                mock.patch.object(downloader.subprocess, "Popen", side_effect=fake_popen),
+            ):
+                res = downloader.download_video(
+                    "https://www.youtube.com/watch?v=dpapi123",
+                    tmp_dir,
+                    tmp_dir,
+                    log=logs.append,
+                )
+
+            self.assertEqual(res, out_file)
+            self.assertEqual(len(seen_args), 2)
+            self.assertIn("--cookies-from-browser", seen_args[0])
+            self.assertNotIn("--cookies-from-browser", seen_args[1])
+            self.assertTrue(any("DPAPI" in m for m in logs))
+
+    def test_dpapi_fallback_hitting_bot_check_raises_russian_login_hint_without_chrome_bypass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            seen_opts: list[dict] = []
+
+            class BotAfterDpapiYDL:
+                def __init__(self, opts):
+                    seen_opts.append(opts)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def extract_info(self, url, download=False):
+                    if opts := seen_opts[-1]:
+                        if opts.get("cookiesfrombrowser"):
+                            raise RuntimeError("ERROR: Could not copy Chrome cookie database")
+                    raise RuntimeError("ERROR: Sign in to confirm you're not a bot")
+
+            with (
+                mock.patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=BotAfterDpapiYDL)}),
+                mock.patch.dict(os.environ, {"YTDLP_COOKIES_FILE": "", "YTDLP_COOKIES_BROWSER": "edge"}, clear=False),
+                mock.patch.object(downloader.youtube_auth, "active_youtube_cookies_file", return_value=None),
+                mock.patch.object(downloader.runtime, "is_frozen", return_value=False),
+                mock.patch.object(downloader.sys, "platform", "win32"),
+                mock.patch.object(downloader, "detect_installed_browsers", return_value=["chrome", "edge", "brave"]),
+            ):
+                with self.assertRaises(downloader.YouTubeAuthRequiredError) as ctx:
+                    downloader.download_video("https://www.youtube.com/watch?v=bot456", tmp_dir, tmp_dir)
+
+            self.assertIn("Войти в YouTube", str(ctx.exception))
+            self.assertIn("Chrome/Edge", str(ctx.exception))
+            # Chrome/Edge/Brave не должны подставляться в Level 2 на Windows
+            self.assertEqual(len(seen_opts), 3)  # initial(edge) -> no_browser -> level1(tv,android_vr)
+
+    def test_dedup_duplicate_error_lines_and_cookie_file_no_browser_flag(self):
+        raw_dup = (
+            "[youtube] abc: Downloading webpage\n"
+            "ERROR: Failed to decrypt with DPAPI.\n"
+            "ERROR: Failed to decrypt with DPAPI.\n"
+            "WARNING: Something else\n"
+            "ERROR: Failed to decrypt with DPAPI.\n"
+        )
+        cleaned = downloader._clean_ytdlp_error(raw_dup)
+        self.assertEqual(cleaned.count("ERROR: Failed to decrypt with DPAPI."), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            yt_cookies = Path(tmp) / "youtube_cookies.txt"
+            yt_cookies.write_text(
+                "# Netscape HTTP Cookie File\n"
+                ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\tabcdef12345\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(downloader.youtube_auth.runtime, "youtube_cookies_path", return_value=yt_cookies),
+                mock.patch.dict(os.environ, {"YTDLP_COOKIES_FILE": "", "YTDLP_COOKIES_BROWSER": "chrome"}, clear=False),
+            ):
+                opts = downloader.build_ytdlp_opts()
+                cli_args = downloader._build_cli_args(opts)
+            self.assertEqual(opts.get("cookiefile"), str(yt_cookies))
+            self.assertNotIn("cookiesfrombrowser", opts)
+            self.assertIn("--cookies", cli_args)
+            self.assertNotIn("--cookies-from-browser", cli_args)
+
+    def test_speed_flags_quality_presets_and_speed_eta_parser(self):
+        opts = downloader.build_ytdlp_opts()
+        args = downloader._build_cli_args(opts)
+        idx_cf = args.index("--concurrent-fragments")
+        self.assertEqual(args[idx_cf + 1], "8")
+        idx_ch = args.index("--http-chunk-size")
+        self.assertEqual(args[idx_ch + 1], "10M")
+        self.assertIn("--force-ipv4", args)
+        self.assertNotIn("--sleep-requests", args)
+        self.assertNotIn("--limit-rate", args)
+
+        self.assertIn("height<=720", downloader.format_for_quality("720p"))
+        self.assertIn("height<=1080", downloader.format_for_quality("1080p"))
+        self.assertIn("bestvideo+bestaudio", downloader.format_for_quality("max"))
+
+        m = downloader._CLI_PROGRESS_RE.search("[download]  42.5% of ~  120.50MiB at    4.80MiB/s ETA 00:18")
+        self.assertIsNotNone(m)
+        assert m is not None
+        status_text, pct, bps = downloader._format_cli_progress(m, label="Скачивание:")
+        self.assertAlmostEqual(pct, 0.425, places=3)
+        self.assertGreater(bps, 4 * 1024 * 1024)
+        self.assertIn("4.8 МБ/с", status_text)
+        self.assertIn("ETA 00:18", status_text)
+
+        tracker = downloader._LowSpeedTracker(threshold_bps=300 * 1024, min_seconds=20.0)
+        self.assertFalse(tracker.update(180 * 1024, now=100.0))
+        self.assertFalse(tracker.update(200 * 1024, now=115.0))
+        self.assertTrue(tracker.update(190 * 1024, now=121.0))
+        # При восстановлении скорости сбрасывается
+        self.assertFalse(tracker.update(900 * 1024, now=122.0))
+        self.assertFalse(tracker.update(150 * 1024, now=125.0))
+
+    def test_auto_vod_mode_enabled_for_long_videos_over_25_minutes(self):
+        from core import pipeline, splitter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio_file = root / "audio.webm"
+            audio_file.write_bytes(b"audio")
+            sec_file = root / "section_000.mp4"
+            sec_file.write_bytes(b"mp4")
+
+            logs: list[str] = []
+
+            with (
+                mock.patch.object(pipeline, "probe_media_metadata", return_value={"duration": 26 * 60 + 15}),
+                mock.patch.object(pipeline, "download_video", side_effect=AssertionError("Не должен качать всё видео")),
+                mock.patch.object(pipeline, "download_audio", return_value=audio_file) as m_aud,
+                mock.patch.object(pipeline, "download_sections", return_value=[sec_file]) as m_sec,
+                mock.patch.object(splitter, "probe_duration", return_value=1575.0),
+                mock.patch.object(pipeline, "render_clips", return_value=[root / "clip_1.mp4"]),
+                mock.patch.object(splitter, "equal_segments", return_value=[splitter.Segment(0.5, 5.0)]),
+            ):
+                cfg = pipeline.JobConfig(
+                    src="https://www.youtube.com/watch?v=longvideo",
+                    mode="duration",
+                    source_mode="video",
+                    auto_vod_minutes=25,
+                    max_quality="720p",
+                    out_dir=root / "out",
+                    ffmpeg="ffmpeg",
+                    ffprobe="ffprobe",
+                )
+                pipeline.run_job(cfg, log=logs.append, work_dir=root / "work")
+
+            m_aud.assert_called_once()
+            m_sec.assert_called_once()
+            self.assertEqual(m_sec.call_args.kwargs.get("max_quality"), "720p")
+            self.assertTrue(any("длиннее 25 мин" in m for m in logs), logs)
+
+    def test_paths_find_ytdlp_prefers_user_data_bin_and_updater_endpoint(self):
+        from fastapi.testclient import TestClient
+        from core import paths, runtime
+        from studio.server.app import create_app
+        from studio.server.db import StudioDB
+        from studio.server.jobs import JobManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            udir = root / "user_data"
+            adir = root / "app_dir"
+            (udir / "bin").mkdir(parents=True)
+            (adir / "bin").mkdir(parents=True)
+            exe_name = "yt-dlp.exe" if os.name == "nt" else "yt-dlp"
+            u_exe = udir / "bin" / exe_name
+            a_exe = adir / "bin" / exe_name
+            u_exe.write_bytes(b"user")
+            a_exe.write_bytes(b"app")
+
+            with (
+                mock.patch.object(runtime, "user_data_dir", return_value=udir),
+                mock.patch.object(runtime, "app_dir", return_value=adir),
+            ):
+                self.assertEqual(paths.find_ytdlp(), str(u_exe))
+                u_exe.unlink()
+                self.assertEqual(paths.find_ytdlp(), str(a_exe))
+
+            db = StudioDB(root / "studio.db")
+            app = create_app(db=db, job_manager=mock.MagicMock(spec=JobManager), web_dist=root / "no_dist")
+            client = TestClient(app, headers={"X-API-Token": app.state.api_token})
+            with mock.patch.object(downloader, "update_ytdlp_binary", return_value="2026.12.01") as m_upd:
+                resp = client.post("/api/tools/update-ytdlp")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json(), {"ok": True, "version": "2026.12.01"})
+            m_upd.assert_called_once()
 
 
 if __name__ == "__main__":

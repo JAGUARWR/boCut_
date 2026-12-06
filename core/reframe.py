@@ -14,6 +14,8 @@ from core import runtime
 from utils.system_check import _find_binary, run_hidden
 
 _MODEL = runtime.models_dir() / "yunet.onnx"
+_HAAR_XML_NAME = "haarcascade_frontalface_default.xml"
+_WARNED: set[str] = set()
 
 
 def _probe_dims(source: Path) -> tuple[int, int, float]:
@@ -31,27 +33,81 @@ def _probe_dims(source: Path) -> tuple[int, int, float]:
     return int(width), int(height), fps or 30.0
 
 
-def _make_detector():
+def _warn_once(log: Callable[[str], None] | None, key: str, msg: str) -> None:
+    """Предупреждение в лог ровно один раз на ключ (не спамим по кадрам)."""
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    if log is not None:
+        try:
+            log(msg)
+        except Exception:
+            pass
+
+
+def _haar_xml_path() -> Path | None:
+    """XML каскада: сначала из cv2.data.haarcascades, затем локальная копия в assets/models/."""
     import cv2
+
+    try:
+        cand = Path(cv2.data.haarcascades) / _HAAR_XML_NAME
+        if cand.is_file():
+            return cand
+    except Exception:
+        pass
+    local = runtime.models_dir() / _HAAR_XML_NAME
+    if local.is_file():
+        return local
+    return None
+
+
+def _make_detector():
+    """Возвращает (kind, detector). kind='none' — детектор недоступен (безопасный кроп по центру).
+
+    Никогда не бросает исключение: сбой инициализации лиц не должен ронять рендер.
+    """
+    try:
+        import cv2
+    except Exception:
+        return "none", None
 
     model_path = runtime.models_dir() / "yunet.onnx"
     if not model_path.exists():
         model_path = _MODEL
-    if model_path.exists():
+    if model_path.exists() and hasattr(cv2, "FaceDetectorYN"):
         try:
-            return "yunet", cv2.FaceDetectorYN.create(str(model_path), "", (320, 320), 0.6, 0.3, 5000)
+            safe_model = runtime.ensure_ascii_model_path(model_path)
+            return "yunet", cv2.FaceDetectorYN.create(str(safe_model), "", (320, 320), 0.6, 0.3, 5000)
         except Exception:
             pass
-    return "haar", None
+    # Каскад загружается один раз на детектор. Требуется opencv-python 4.x
+    # (в 5.x cv2.CascadeClassifier удалён) — при отсутствии API мягко откатываемся.
+    if not hasattr(cv2, "CascadeClassifier"):
+        return "none", None
+    xml = _haar_xml_path()
+    if xml is None:
+        return "none", None
+    try:
+        safe_xml = runtime.ensure_ascii_model_path(xml)
+        cascade = cv2.CascadeClassifier(str(safe_xml))
+    except Exception:
+        return "none", None
+    if cascade.empty():
+        return "none", None
+    return "haar", cascade
 
 
 def _detect(detector, frame) -> list[dict]:
     import cv2
 
+    if not detector:
+        return []
     kind, det = detector
+    if kind == "none" or det is None:
+        return []
     h, w = frame.shape[:2]
     out: list[dict] = []
-    if kind == "yunet" and det is not None:
+    if kind == "yunet":
         try:
             det.setInputSize((w, h))
             _, faces = det.detect(frame)
@@ -67,8 +123,7 @@ def _detect(detector, frame) -> list[dict]:
         return out
 
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
+    faces = det.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
     for (x, y, fw, fh) in faces:
         out.append({"cx": x + fw / 2, "cy": y + fh / 2, "w": float(fw), "h": float(fh), "score": 1.0})
     return out
@@ -259,13 +314,16 @@ def build_crop_path(
         crop_w = src_w
         crop_h = max(2, int(round(src_w * ah / aw)))
 
-    cap = cv2.VideoCapture(str(source))
+    cap = runtime.cv2_video_capture_unicode(source)
     if not cap.isOpened():
         return None
     try:
         step = max(1, int(round(fps / max(0.5, sample_fps))))
         cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000.0)
         detector = _make_detector()
+        if not detector or detector[0] == "none":
+            _warn_once(log, "detector-init", "Детектор лиц недоступен — безопасный кроп по центру")
+            return None
         samples = []
         frame_idx = 0
         while True:
@@ -282,7 +340,11 @@ def build_crop_path(
                 h, w = frame.shape[:2]
                 scale = min(1.0, max_width / max(1, w))
                 small = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale < 1 else frame
-                faces = _detect(detector, small)
+                try:
+                    faces = _detect(detector, small)
+                except Exception as exc:
+                    _warn_once(log, "detector-frame", f"Сбой детектора лиц на кадре ({exc}) — кроп по центру")
+                    return None
                 if scale < 1:
                     for face in faces:
                         for key in ("cx", "cy", "w", "h"):

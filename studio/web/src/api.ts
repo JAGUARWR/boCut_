@@ -1,13 +1,22 @@
 import type {
   AssetsInfo,
+  AudioTrackInfo,
+  BannerAsset,
   BatchReelsJob,
+  BatchRerenderStatus,
+  BlockingJobInfo,
+  BotExportJob,
+  CacheStats,
   Clip,
   ClipEditorData,
   HealthInfo,
   Preset,
   Project,
+  QueuedJobSummary,
+  RetentionPreset,
   SchedulePreviewItem,
   StorageDriveInfo,
+  Streamer,
   StudioConfig,
   StudioSettings,
   ZernioAccount,
@@ -34,10 +43,94 @@ export function isYoutubeAuthError(err: unknown): boolean {
   );
 }
 
+const TOKEN_STORAGE_KEY = "bocut_api_token";
+
+function bootstrapApiToken(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const hash = window.location.hash || "";
+    if (hash.startsWith("#")) {
+      const params = new URLSearchParams(hash.slice(1));
+      const hashToken = (params.get("token") || "").trim();
+      if (hashToken) {
+        try {
+          window.sessionStorage.setItem(TOKEN_STORAGE_KEY, hashToken);
+        } catch {
+          /* ignore storage restrictions */
+        }
+        params.delete("token");
+        const rest = params.toString();
+        const cleanUrl = `${window.location.pathname}${window.location.search}${rest ? `#${rest}` : ""}`;
+        window.history.replaceState(null, "", cleanUrl);
+        return hashToken;
+      }
+    }
+    const stored = (window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || "").trim();
+    if (stored) return stored;
+  } catch {
+    /* ignore */
+  }
+  if (import.meta.env.DEV) {
+    const devTok = (import.meta.env.VITE_BOCUT_API_TOKEN || "").trim();
+    if (devTok) return devTok;
+  }
+  return "";
+}
+
+let _apiToken: string = bootstrapApiToken();
+let _sessionPromise: Promise<void> | null = null;
+
+export function getApiToken(): string {
+  return _apiToken;
+}
+
+export function authHeaders(extra?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (extra instanceof Headers) {
+    extra.forEach((v, k) => {
+      out[k] = v;
+    });
+  } else if (Array.isArray(extra)) {
+    for (const [k, v] of extra) {
+      out[k] = v;
+    }
+  } else if (extra) {
+    Object.assign(out, extra);
+  }
+  if (_apiToken) {
+    out["X-API-Token"] = _apiToken;
+  }
+  return out;
+}
+
+export async function initSession(): Promise<void> {
+  if (_sessionPromise) return _sessionPromise;
+  _sessionPromise = (async () => {
+    if (!_apiToken) {
+      _apiToken = bootstrapApiToken();
+    }
+    try {
+      await fetch("/api/auth/session", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: authHeaders(),
+      });
+    } catch {
+      /* retry on next demand if needed */
+    }
+  })();
+  return _sessionPromise;
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  await initSession();
   const resp = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    credentials: "same-origin",
     ...init,
+    headers: authHeaders({
+      "Content-Type": "application/json",
+      ...(init?.headers as Record<string, string> | undefined),
+    }),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -47,19 +140,154 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  initSession,
   health: (refreshHw = false) =>
     req<HealthInfo>(`/api/health${refreshHw ? "?refresh_hw=true" : ""}`),
   assets: () => req<AssetsInfo>("/api/assets"),
-  listProjects: () => req<{ projects: Project[] }>("/api/projects"),
+  listRetentionPresets: () => req<{ presets: RetentionPreset[] }>("/api/retention/presets"),
+  probeAudioTracks: (source: string) =>
+    req<{ tracks: AudioTrackInfo[]; default_track: number | null }>("/api/media/audio-tracks", {
+      method: "POST",
+      body: JSON.stringify({ source }),
+    }),
+  listBanners: () => req<{ banners: BannerAsset[]; folder: string }>("/api/banners"),
+  uploadBanner: async (file: File) => {
+    await initSession();
+    const fd = new FormData();
+    fd.append("file", file);
+    const resp = await fetch("/api/banners/upload", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: authHeaders(),
+      body: fd,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new ApiError(data.detail || `Ошибка загрузки (${resp.status})`, data.code);
+    }
+    return data as { ok: boolean; uploaded: BannerAsset; banners: BannerAsset[] };
+  },
+  openBannersFolder: () => req<{ ok: boolean; folder: string }>("/api/banners/open-folder", { method: "POST" }),
+  openProjectFolder: (projectId: string) =>
+    req<{ ok: boolean; folder: string }>(`/api/projects/${encodeURIComponent(projectId)}/open-folder`, {
+      method: "POST",
+    }),
+  revealClipFile: (clipId: string) =>
+    req<{ ok: boolean; path: string }>(`/api/clips/${encodeURIComponent(clipId)}/reveal`, {
+      method: "POST",
+    }),
+  listProjects: () =>
+    req<{
+      projects: Project[];
+      jobs?: Project[];
+      queue_total?: number;
+      blocking_job?: BlockingJobInfo | null;
+      queued_jobs?: QueuedJobSummary[];
+    }>("/api/projects"),
   createProject: (source: string, config: StudioConfig, title?: string) =>
-    req<{ project: Project; clips: Clip[] }>("/api/projects", {
+    req<{
+      project: Project;
+      clips: Clip[];
+      queue_position?: number | null;
+      queue_total?: number;
+      blocking_job?: BlockingJobInfo | null;
+      queued_jobs?: QueuedJobSummary[];
+    }>("/api/projects", {
       method: "POST",
       body: JSON.stringify({ source, config, title }),
     }),
   getProject: (id: string) =>
-    req<{ project: Project; clips: Clip[]; logs?: string[] }>(`/api/projects/${id}`),
+    req<{
+      project: Project;
+      clips: Clip[];
+      logs?: string[];
+      batch_rerender?: BatchRerenderStatus | null;
+      queue_position?: number | null;
+      queue_total?: number;
+      blocking_job?: BlockingJobInfo | null;
+      queued_jobs?: QueuedJobSummary[];
+    }>(`/api/projects/${id}`),
+  rerenderAllClips: (
+    projectId: string,
+    clipIds?: string[] | null,
+    overrides?: Partial<StudioConfig>
+  ) =>
+    req<{ ok: boolean; batch: BatchRerenderStatus }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rerender-all`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          clip_ids: clipIds && clipIds.length > 0 ? clipIds : null,
+          overrides: overrides || {},
+        }),
+      }
+    ),
+  getRerenderAllStatus: (projectId: string) =>
+    req<{ batch: BatchRerenderStatus | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rerender-all/status`
+    ),
+  cancelRerenderAll: (projectId: string) =>
+    req<{ ok: boolean; cancelled: boolean; batch: BatchRerenderStatus | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rerender-all/cancel`,
+      { method: "POST" }
+    ),
+  getCacheStats: () => req<CacheStats>("/api/cache/stats"),
+  clearSourceCache: () =>
+    req<{ ok: boolean; cleared_count: number; freed_bytes: number; stats: CacheStats }>(
+      "/api/cache/clear",
+      { method: "POST" }
+    ),
+  renameProject: (id: string, title: string) =>
+    req<{ project: Project }>(`/api/projects/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+  prioritizeJob: (id: string, forceNow = false) =>
+    req<{
+      ok: boolean;
+      force_now: boolean;
+      project: Project;
+      queue_total: number;
+      blocking_job: BlockingJobInfo | null;
+      queued_jobs: QueuedJobSummary[];
+    }>(`/api/jobs/${id}/prioritize`, {
+      method: "POST",
+      body: JSON.stringify({ force_now: forceNow }),
+    }),
+  clearQueue: () =>
+    req<{
+      ok: boolean;
+      cleared: number;
+      cleared_ids: string[];
+      projects: Project[];
+      queue_total: number;
+      blocking_job: BlockingJobInfo | null;
+      queued_jobs: QueuedJobSummary[];
+    }>("/api/jobs/clear-queue", { method: "POST" }),
+  resumeJob: (id: string, restart = false) =>
+    req<{ resumed: boolean; restart: boolean; project: Project }>(`/api/jobs/${id}/resume`, {
+      method: "POST",
+      body: JSON.stringify({ restart }),
+    }),
   cancelProject: (id: string) =>
-    req<{ cancelled: boolean; project: Project }>(`/api/projects/${id}/cancel`, { method: "POST" }),
+    req<{
+      cancelled: boolean;
+      project: Project;
+      queue_total?: number;
+      blocking_job?: BlockingJobInfo | null;
+      queued_jobs?: QueuedJobSummary[];
+    }>(`/api/projects/${id}/cancel`, { method: "POST" }),
+  getErrorReport: (projectId?: string) =>
+    req<{
+      app_version: string;
+      os: string;
+      hardware: string;
+      proxy_status: string;
+      mode: string;
+      logs_tail: string[];
+      traceback: string;
+      report_text: string;
+    }>(projectId ? `/api/projects/${projectId}/error-report` : "/api/error-report"),
   deleteProject: (id: string) => req<{ deleted: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
   getClipEditor: (clipId: string) =>
     req<ClipEditorData>(`/api/clips/${clipId}/editor`),
@@ -191,15 +419,25 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+  testLlm: (payload: {
+    provider?: string;
+    api_key?: string;
+    base_url?: string;
+    model?: string;
+  }) =>
+    req<{ ok: boolean; provider?: string; model?: string; reply?: string; error?: string }>(
+      "/api/llm/test",
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
   getOnboardingDrives: () => req<{ drives: StorageDriveInfo[] }>("/api/onboarding/drives"),
   completeOnboarding: (storage_root: string) =>
     req<{ ok: boolean; settings: StudioSettings }>("/api/onboarding/complete", {
       method: "POST",
       body: JSON.stringify({ storage_root }),
     }),
-  updateYtdlp: () => req<{ ok: boolean; version: string }>("/api/ytdlp/update", { method: "POST" }),
+  updateYtdlp: () => req<{ ok: boolean; version: string }>("/api/tools/update-ytdlp", { method: "POST" }),
   youtubeLogin: () =>
-    req<{ ok: boolean; logged_in: boolean; cookies_count: number }>("/api/youtube/login", {
+    req<{ ok: boolean; logged_in: boolean; cookies_count: number; error?: string }>("/api/youtube/login", {
       method: "POST",
     }),
   youtubeLogout: () =>
@@ -208,6 +446,70 @@ export const api = {
     }),
   startBot: () => req<{ running: boolean; pid: number }>("/api/bot/start", { method: "POST" }),
   stopBot: () => req<{ running: boolean }>("/api/bot/stop", { method: "POST" }),
+
+  exportProjectToBot: (payload: {
+    project_id: string;
+    project_name: string;
+    clip_ids: string[];
+    hashtags_template: string;
+    chat_id?: string;
+  }) =>
+    req<{ job: BotExportJob }>("/api/bot/export-project", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  botExportStatus: (jobId: string) =>
+    req<{ job: BotExportJob }>(`/api/bot/export/${jobId}`),
+  cancelBotExport: (jobId: string) =>
+    req<{ job: BotExportJob }>(`/api/bot/export/${jobId}/cancel`, {
+      method: "POST",
+    }),
+
+  streamers: () => req<{ streamers: Streamer[] }>("/api/streamers"),
+  createStreamer: (payload: {
+    url: string;
+    name?: string;
+    auto_start: boolean;
+    check_interval_min: number;
+    preset: Partial<StudioConfig>;
+  }) =>
+    req<{ streamer: Streamer; streamers: Streamer[] }>("/api/streamers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchStreamer: (
+    streamerId: string,
+    payload: Partial<{
+      name: string;
+      url: string;
+      auto_start: boolean;
+      check_interval_min: number;
+      preset: Partial<StudioConfig>;
+      new_vod_found: boolean;
+    }>
+  ) =>
+    req<{ streamer: Streamer; streamers: Streamer[] }>(
+      `/api/streamers/${streamerId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteStreamer: (streamerId: string) =>
+    req<{ deleted: boolean; streamers: Streamer[] }>(
+      `/api/streamers/${streamerId}`,
+      { method: "DELETE" }
+    ),
+  checkStreamers: (streamerId?: string) =>
+    req<{ results: unknown[]; streamers: Streamer[] }>("/api/streamers/check", {
+      method: "POST",
+      body: JSON.stringify(streamerId ? { streamer_id: streamerId } : {}),
+    }),
+  cutLatestStreamerVod: (streamerId: string) =>
+    req<{ project: Project; streamer: Streamer }>(
+      `/api/streamers/${streamerId}/cut-latest`,
+      { method: "POST" }
+    ),
 };
 
 export async function nativePickVideo(): Promise<string | null> {

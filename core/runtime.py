@@ -1,9 +1,10 @@
-"""Окружение запуска boCut Studio: dev-режим из репозитория vs frozen (.exe через Nuitka).
+"""Окружение запуска boCut Studio: dev-режим из репозитория vs frozen (.exe через Nuitka .pyd + PyInstaller).
 
 В dev-режиме все пути совпадают с корнем репозитория, чтобы локальный бот
 и рабочие файлы пользователя (.env, config.local.json, баннеры) работали как раньше.
 В frozen-режиме (boCut.exe):
-  - APP_DIR       — папка рядом с exe (read-only: studio/web/dist, assets, bin)
+  - APP_DIR       — строго папка рядом с exe (Path(sys.executable).resolve().parent:
+                    read-only: studio/web/dist, assets, bin, *.pyd)
   - USER_DATA_DIR — %LocalAppData%\\boCut (writable: .env, logs, bin/yt-dlp.exe, banners)
 """
 from __future__ import annotations
@@ -15,13 +16,192 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.5"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def is_ascii_path(path: Path | str) -> bool:
+    """Возвращает True, если путь содержит только ASCII-символы."""
+    return all(ord(ch) < 128 for ch in str(path))
+
+
+def ascii_cache_dir() -> Path:
+    """Возвращает гарантированно ASCII-путь для кэшей (hf, models, tmp)."""
+    override = (os.environ.get("BOCUT_CACHE_DIR") or "").strip()
+    if override and is_ascii_path(override):
+        return Path(override)
+    if _data_mode():
+        cand = app_dir().parent / "cache"
+        if is_ascii_path(cand):
+            return cand
+    else:
+        cand = _REPO_ROOT / "temp" / "ascii_cache"
+        if is_ascii_path(cand):
+            return cand
+    pub = (os.environ.get("PUBLIC") or "").strip()
+    if pub and is_ascii_path(pub):
+        return Path(pub) / "boCut" / "cache"
+    return Path("C:/boCut/cache")
+
+
+def win_short_path(path: Path | str) -> str:
+    """Возвращает 8.3 short path на Windows для совместимости нативных библиотек с кириллицей."""
+    raw = str(path)
+    if sys.platform != "win32" or is_ascii_path(raw):
+        return raw
+    try:
+        import ctypes
+
+        buf_len = ctypes.windll.kernel32.GetShortPathNameW(raw, None, 0)
+        if buf_len > 0:
+            buf = ctypes.create_unicode_buffer(buf_len)
+            if ctypes.windll.kernel32.GetShortPathNameW(raw, buf, buf_len) > 0:
+                return buf.value
+    except Exception:
+        pass
+    return raw
+
+
+def ensure_ascii_model_path(model_path: Path) -> Path:
+    """Гарантирует ASCII-путь для .xml/.onnx моделей OpenCV (short path или копия в ascii_cache_dir)."""
+    if is_ascii_path(model_path):
+        return model_path
+    short = win_short_path(model_path)
+    if is_ascii_path(short) and Path(short).exists():
+        return Path(short)
+    cache_models = ascii_cache_dir() / "models"
+    cache_models.mkdir(parents=True, exist_ok=True)
+    dst = cache_models / model_path.name
+    try:
+        src_st = model_path.stat()
+        need_copy = not dst.is_file() or dst.stat().st_size != src_st.st_size
+        if need_copy:
+            shutil.copy2(model_path, dst)
+        return dst
+    except OSError:
+        return model_path
+
+
+def cv2_imread_unicode(path: Path | str, flags: int | None = None):
+    """Unicode-безопасное чтение изображения через np.fromfile + cv2.imdecode."""
+    import cv2
+    import numpy as np
+
+    p = Path(path)
+    if not p.is_file():
+        return None
+    if flags is None:
+        flags = cv2.IMREAD_COLOR
+    data = np.fromfile(str(p), dtype=np.uint8)
+    if data.size == 0:
+        return None
+    return cv2.imdecode(data, flags)
+
+
+def cv2_imwrite_unicode(path: Path | str, img, params: list[int] | None = None) -> bool:
+    """Unicode-безопасная запись изображения через cv2.imencode + buf.tofile."""
+    import cv2
+
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    ext = p.suffix or ".png"
+    ok, buf = cv2.imencode(ext, img, params or [])
+    if not ok:
+        return False
+    buf.tofile(str(p))
+    return True
+
+
+def cv2_video_capture_unicode(source: Path | str):
+    """Открывает cv2.VideoCapture с учётом не-ASCII путей (Win32 short path fallback)."""
+    import cv2
+
+    src = str(source)
+    if not src.lower().startswith(("http://", "https://")) and not is_ascii_path(src):
+        short = win_short_path(src)
+        if short != src:
+            cap = cv2.VideoCapture(short)
+            if cap.isOpened():
+                return cap
+            cap.release()
+    return cv2.VideoCapture(src)
+
+
+def open_folder_native(folder: Path | str) -> str:
+    """Открывает существующую папку в Проводнике строго через os.startfile (с fallback на explorer.exe)."""
+    target = Path(folder).resolve(strict=False)
+    if not target.is_dir():
+        raise FileNotFoundError(f"Папка не найдена: {target}")
+    norm_path = os.path.normpath(str(target))
+    if sys.platform.startswith("win"):
+        try:
+            os.startfile(norm_path)
+        except OSError:
+            subprocess.Popen(
+                ["explorer.exe", norm_path],
+                **subprocess_hidden_kwargs(),
+            )
+    else:
+        subprocess.Popen(["xdg-open", norm_path])
+    return norm_path
+
+
+def reveal_file_native(file_path: Path | str) -> str:
+    """Выделяет файл в Проводнике через Win32 SHOpenFolderAndSelectItems (устойчиво к пробелам и кириллице)."""
+    target = Path(file_path).resolve(strict=False)
+    if target.is_dir():
+        return open_folder_native(target)
+    if not target.exists():
+        raise FileNotFoundError(f"Файл не найден: {target}")
+    norm_path = os.path.normpath(str(target))
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+
+            ole32 = ctypes.windll.ole32
+            shell32 = ctypes.windll.shell32
+            ole32.CoInitialize.argtypes = [ctypes.c_void_p]
+            ole32.CoInitialize.restype = ctypes.c_long
+            ole32.CoUninitialize.argtypes = []
+            ole32.CoUninitialize.restype = None
+            shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+            shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+            shell32.SHOpenFolderAndSelectItems.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+            ]
+            shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+            shell32.ILFree.argtypes = [ctypes.c_void_p]
+            shell32.ILFree.restype = None
+
+            co_hr = ole32.CoInitialize(None)
+            try:
+                pidl = shell32.ILCreateFromPathW(norm_path)
+                if pidl:
+                    try:
+                        hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+                        if hr == 0:
+                            return norm_path
+                    finally:
+                        shell32.ILFree(pidl)
+            finally:
+                if co_hr in (0, 1):
+                    ole32.CoUninitialize()
+        except Exception:
+            pass
+        open_folder_native(target.parent)
+    else:
+        subprocess.Popen(["xdg-open", str(target.parent)])
+    return norm_path
+
+
 def ensure_stdio() -> None:
     """Подменяет None-потоки stdout/stderr при запуске GUI-приложения без консоли."""
+    os.environ.setdefault("PYTHONUTF8", "1")
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
     if sys.stderr is None:
@@ -57,8 +237,63 @@ def app_dir() -> Path:
     return _REPO_ROOT
 
 
+def _install_info() -> dict | None:
+    """Маркер терминальной установки (.bocut_install.json в папке кода)."""
+    marker = app_dir() / ".bocut_install.json"
+    if not marker.is_file():
+        return None
+    try:
+        import json
+
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def is_installed() -> bool:
+    """Запуск из установленной папки через Python (не frozen): код отдельно от данных."""
+    if is_frozen():
+        return False
+    return _install_info() is not None
+
+
+def _data_mode() -> bool:
+    """Данные пользователя живут отдельно от кода (frozen или терминальная установка)."""
+    return is_frozen() or is_installed()
+
+
 def user_data_dir() -> Path:
-    """Пользовательская директория для .env, логов, баннеров и обновляемого yt-dlp.exe."""
+    """Пользовательская директория для .env, логов, баннеров, проектов и yt-dlp.exe.
+
+    Приоритет:
+    1) BOCUT_DATA_DIR
+    2) .bocut_data_dir рядом с app_dir()
+    3) .bocut_install.json (data_dir) / соседняя data/ / %LOCALAPPDATA%\\boCut\\data
+    4) В dev-режиме — корень репозитория.
+    """
+    override = (os.environ.get("BOCUT_DATA_DIR") or "").strip()
+    if override:
+        return Path(override)
+    marker_txt = app_dir() / ".bocut_data_dir"
+    if marker_txt.is_file():
+        try:
+            dd = marker_txt.read_text(encoding="utf-8").strip()
+            if dd:
+                return Path(dd)
+        except OSError:
+            pass
+    if is_installed():
+        info = _install_info() or {}
+        dd = str(info.get("data_dir") or "").strip()
+        if dd:
+            return Path(dd)
+        sibling = app_dir().parent / "data"
+        if sibling.is_dir():
+            return sibling
+        local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
+        base = Path(local_app) if local_app else Path.home() / "AppData" / "Local"
+        return base / "boCut" / "data"
     if not is_frozen():
         return _REPO_ROOT
     local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
@@ -105,12 +340,12 @@ def banners_dir() -> Path:
         p = Path(raw)
         if p.is_absolute():
             return p
-        if is_frozen():
+        if _data_mode():
             cand = user_data_dir() / p
             if cand.exists():
                 return cand
         return app_dir() / p
-    if is_frozen():
+    if _data_mode():
         return user_data_dir() / "banners"
     return _REPO_ROOT / "assets" / "banners"
 
@@ -128,6 +363,8 @@ def config_local_path() -> Path:
 
 
 def clips_registry_path() -> Path:
+    if _data_mode():
+        return default_storage_root() / "clips_registry.json"
     return user_data_dir() / "data" / "clips_registry.json"
 
 
@@ -135,6 +372,8 @@ def default_storage_root() -> Path:
     env_val = (os.environ.get("STORAGE_ROOT") or "").strip()
     if env_val:
         return Path(env_val)
+    if is_installed():
+        return user_data_dir()
     if is_frozen():
         return user_data_dir() / "data"
     return _REPO_ROOT
@@ -143,11 +382,26 @@ def default_storage_root() -> Path:
 def ensure_user_data_ready() -> Path:
     """Создаёт writable-каталоги USER_DATA_DIR и при первом запуске копирует базовые ассеты."""
     udir = user_data_dir()
-    if is_frozen():
+    if _data_mode():
         udir.mkdir(parents=True, exist_ok=True)
         (udir / "logs").mkdir(parents=True, exist_ok=True)
         (udir / "bin").mkdir(parents=True, exist_ok=True)
         (udir / "banners").mkdir(parents=True, exist_ok=True)
+        (default_storage_root() / "projects").mkdir(parents=True, exist_ok=True)
+
+        # Мягкая миграция studio.db из старого data/storage/studio.db в data/studio.db
+        if is_installed():
+            legacy_db = udir / "storage" / "studio.db"
+            new_db = udir / "studio.db"
+            if legacy_db.is_file() and not new_db.exists():
+                for suffix in ("", "-wal", "-shm"):
+                    src_f = udir / "storage" / f"studio.db{suffix}"
+                    dst_f = udir / f"studio.db{suffix}"
+                    if src_f.is_file() and not dst_f.exists():
+                        try:
+                            shutil.copy2(src_f, dst_f)
+                        except OSError:
+                            pass
 
         adir = app_dir()
         demo_src = adir / "assets" / "banners" / "demo_banner.png"
@@ -256,3 +510,33 @@ def list_storage_drives() -> list[dict]:
             "recommended": True,
         })
     return drives
+
+
+def kill_process_tree(proc_or_pid) -> None:
+    """Мгновенно завершает процесс и все его дочерние процессы (yt-dlp/ffmpeg/deno)."""
+    if proc_or_pid is None:
+        return
+    if hasattr(proc_or_pid, "poll") and proc_or_pid.poll() is not None:
+        return
+    pid = getattr(proc_or_pid, "pid", proc_or_pid)
+    if pid and sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(int(pid))],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                **subprocess_hidden_kwargs(),
+            )
+        except Exception:
+            pass
+    if hasattr(proc_or_pid, "kill"):
+        try:
+            proc_or_pid.kill()
+        except OSError:
+            pass
+    if hasattr(proc_or_pid, "wait"):
+        try:
+            proc_or_pid.wait(timeout=1.0)
+        except Exception:
+            pass

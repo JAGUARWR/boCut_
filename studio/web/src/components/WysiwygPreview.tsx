@@ -38,7 +38,7 @@ export const WysiwygPreview: React.FC<Props> = ({
   const videoSrc =
     previewUrl ||
     (selectedClip?.status === "ready" && selectedClip.mp4_path
-      ? `/api/media/clip/${selectedClip.id}?v=${encodeURIComponent(selectedClip.mp4_path)}`
+      ? `/api/media/clip/${selectedClip.id}?v=${encodeURIComponent(selectedClip.updated_at || selectedClip.mp4_path)}`
       : null);
 
   useEffect(() => {
@@ -145,6 +145,25 @@ export const WysiwygPreview: React.FC<Props> = ({
               onEnded={() => setPlaying(false)}
               className="w-full h-full object-cover"
             />
+          ) : config.retention_preset ? (
+            <div className="w-full h-full flex flex-col bg-[#090B12]">
+              <div
+                className="w-full bg-gradient-to-b from-[#171A27] to-[#11131D] border-b border-violet-500/40 flex items-center justify-center text-[11px] text-slate-300"
+                style={{ height: `${config.crop_mode === "split" ? config.cam_pct : 50}%` }}
+              >
+                {config.crop_mode === "split" ? `Вебка (${config.cam_pct}%)` : "Основной кадр"}
+              </div>
+              <div className="relative flex-1 overflow-hidden">
+                <img
+                  src={`/api/retention/preview/${config.retention_preset}?size=hd&v=${assets?.retention_preview_version || "2"}`}
+                  alt="Залипалка снизу"
+                  className="w-full h-full object-cover opacity-95"
+                />
+                <span className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] text-slate-200 whitespace-nowrap">
+                  🎮 {assets?.retention_presets?.find((r) => r.id === config.retention_preset)?.name || config.retention_preset}
+                </span>
+              </div>
+            </div>
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-between p-4 bg-gradient-to-b from-[#161925] via-[#0D0F14] to-[#131622]">
               {config.crop_mode === "split" ? (
@@ -197,6 +216,17 @@ export const WysiwygPreview: React.FC<Props> = ({
           {/* Interactive Draggable Layers */}
           {showLayers && (
             <>
+              {config.source_mode === "movies" &&
+                (config.movie_split_mode || "parts") === "parts" &&
+                config.movie_part_badge !== false && (
+                  <div
+                    style={{ top: "12%" }}
+                    className="pointer-events-none absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-3 py-0.5 rounded-lg bg-black/75 border border-white/25 text-xs font-extrabold text-white shadow-lg"
+                  >
+                    Часть {config.movie_start_part || 1}
+                  </div>
+                )}
+
               {/* Hook Layer */}
               {config.hook_enabled && (
                 <div

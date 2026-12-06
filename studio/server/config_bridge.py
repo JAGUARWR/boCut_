@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from core import ai, hardware, paths, runtime
+from core import ai, hardware, paths, retention_bg
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
 from utils import env_file
@@ -13,7 +13,7 @@ from utils import env_file
 
 def default_studio_config() -> dict:
     return {
-        "source_mode": "video",             # video | stream_vod
+        "source_mode": "video",             # video | stream_vod | movies
         "mode": "local",                    # local | ai | duration | loudness | timecodes
         "clip_len": 45.0,
         "timecodes": "00:01:10-00:01:55\n00:03:00-00:03:45",
@@ -26,6 +26,14 @@ def default_studio_config() -> dict:
         "webcam_locked": False,
         "separator": False,
         "sep_color": "white",
+        "retention_preset": "",             # '' | ring_escape | duplicator_traps | ...
+        "audio_stream_index": None,
+        "movie_autocrop": True,
+        "movie_split_mode": "parts",        # highlights | parts
+        "movie_part_len": 75.0,
+        "movie_start_min": 0.0,
+        "movie_start_part": 1,
+        "movie_part_badge": True,
         "sub_style": "Караоке",             # Караоке | Фразы | Выкл
         "sub_model": "small",
         "sub_lang": None,                   # None | ru | en
@@ -64,20 +72,11 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
 
 
 def banners_dir() -> Path:
-    return runtime.banners_dir()
+    return paths.primary_banners_dir()
 
 
 def resolve_banner_path(banner_file: str) -> Path | None:
-    name = (banner_file or "").strip()
-    if not name:
-        return None
-    p = Path(name)
-    if p.is_file():
-        return p
-    candidate = banners_dir() / name
-    if candidate.is_file():
-        return candidate
-    return None
+    return paths.resolve_banner_file(banner_file)
 
 
 def build_banner_settings(cfg: dict) -> BannerSettings | None:
@@ -125,7 +124,30 @@ def build_job_config(
     subs_enabled = sub_style_raw != "Выкл"
     sub_style = "Караоке" if sub_style_raw == "Караоке" else "Фразы"
     raw_source_mode = str(cfg.get("source_mode") or "video")
-    pipeline_source_mode = "stream" if raw_source_mode in ("stream", "stream_vod") else "video"
+    if raw_source_mode in ("stream", "stream_vod"):
+        pipeline_source_mode = "stream"
+    elif raw_source_mode == "movies":
+        pipeline_source_mode = "movies"
+    else:
+        pipeline_source_mode = "video"
+
+    is_movies = pipeline_source_mode == "movies"
+    crop_mode_raw = str(cfg.get("crop_mode") or "blur")
+    if is_movies and crop_mode_raw == "split":
+        crop_mode_raw = "blur"
+
+    ret_raw = str(cfg.get("retention_preset") or "").strip()
+    retention_preset = (
+        ret_raw
+        if (not is_movies and ret_raw in retention_bg.RETENTION_PRESET_IDS)
+        else None
+    )
+    split_settings = None if is_movies else build_split_settings(cfg)
+    raw_audio_idx = cfg.get("audio_stream_index")
+    try:
+        audio_stream_index = int(raw_audio_idx) if (raw_audio_idx is not None and str(raw_audio_idx).strip() != "") else None
+    except (TypeError, ValueError):
+        audio_stream_index = None
 
     sub_margin_v = cfg.get("sub_margin_v")
     margin_v_int = max(40, min(1800, int(sub_margin_v))) if sub_margin_v is not None else None
@@ -161,7 +183,7 @@ def build_job_config(
         mode=str(cfg.get("mode") or "local"),
         clip_len=float(cfg.get("clip_len") or 45.0),
         timecodes=str(cfg.get("timecodes") or ""),
-        crop_mode=str(cfg.get("crop_mode") or "blur"),
+        crop_mode=crop_mode_raw,
         banner=build_banner_settings(cfg),
         out_dir=out_dir,
         subs_enabled=subs_enabled,
@@ -183,8 +205,8 @@ def build_job_config(
         hook_color=str(cfg.get("hook_color") or "#FFFFFF"),
         hook_y=max(40, min(1860, int(cfg.get("hook_y") or 220))),
         source_mode=pipeline_source_mode,
-        split=build_split_settings(cfg),
-        auto_detect_webcam=(str(cfg.get("crop_mode") or "blur") == "split" and not bool(cfg.get("webcam_locked"))),
+        split=split_settings,
+        auto_detect_webcam=(not is_movies and crop_mode_raw == "split" and not bool(cfg.get("webcam_locked"))),
         banner_mode=str(cfg.get("banner_mode") or "loop"),
         banner_duck_volume=max(0.0, min(1.0, float(cfg.get("banner_duck", 0.20)))),
         ffmpeg=sysinfo.ffmpeg,
@@ -199,12 +221,53 @@ def build_job_config(
         whisper_compute=w_compute,
         whisper_threads=w_threads,
         ram_warning=ram_warning,
+        retention_preset=retention_preset,
+        audio_stream_index=audio_stream_index,
+        movie_autocrop=is_movies and bool(cfg.get("movie_autocrop", True)),
+        movie_split_mode=str(cfg.get("movie_split_mode") or "parts") if is_movies else "highlights",
+        movie_part_len=max(45.0, min(180.0, float(cfg.get("movie_part_len") or 75.0))),
+        movie_start_min=max(0.0, float(cfg.get("movie_start_min") or 0.0)),
+        movie_start_part=max(1, int(cfg.get("movie_start_part") or 1)),
+        movie_part_badge=bool(cfg.get("movie_part_badge", True)),
+        movie_title=paths.build_project_title(src, is_url=src.lower().startswith(("http://", "https://"))) if is_movies else "",
+        max_quality=str(cfg.get("max_quality") or os.environ.get("YTDLP_MAX_QUALITY") or "1080p"),
+        auto_vod_minutes=int(
+            cfg.get("auto_vod_minutes")
+            if cfg.get("auto_vod_minutes") is not None
+            else (os.environ.get("YTDLP_AUTO_VOD_MINUTES") or 25)
+        ),
     )
 
 
 # ----------------------------------------------------------- .env настройки
-_SECRET_KEYS = ("DASHSCOPE_API_KEY", "TG_BOT_TOKEN", "ZERNIO_API_KEY")
+_SECRET_KEYS = (
+    "DASHSCOPE_API_KEY",
+    "GEMINI_API_KEY",
+    "LLM_API_KEY",
+    "TG_BOT_TOKEN",
+    "ZERNIO_API_KEY",
+    "BOT_TOKEN",
+    "OPENAI_API_KEY",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+)
+_SECRET_KEY_SUBSTRINGS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
+
+
+def is_secret_field(name: str) -> bool:
+    upper = (name or "").strip().upper()
+    if upper in ("BOCUT_API_TOKEN", "VITE_BOCUT_API_TOKEN"):
+        return False
+    if upper in _SECRET_KEYS:
+        return True
+    return any(tok in upper for tok in _SECRET_KEY_SUBSTRINGS)
+
+
 _PLAIN_KEYS = (
+    "LLM_PROVIDER",
+    "LLM_BASE_URL",
+    "LLM_MODEL",
+    "GEMINI_MODEL",
     "DASHSCOPE_BASE_URL",
     "DASHSCOPE_MODEL",
     "DASHSCOPE_VL_MODEL",
@@ -214,6 +277,10 @@ _PLAIN_KEYS = (
     "OUTPUT_DIR",
     "YTDLP_COOKIES_BROWSER",
     "YTDLP_COOKIES_FILE",
+    "YTDLP_MAX_QUALITY",
+    "YTDLP_AUTO_VOD_MINUTES",
+    "SOURCE_CACHE_MAX_GB",
+    "SOURCE_CACHE_TTL_DAYS",
     "PERFORMANCE_MODE",
     "ONBOARDING_DONE",
 )
@@ -223,9 +290,9 @@ def mask_secret(value: str) -> str:
     s = (value or "").strip()
     if not s:
         return ""
-    if len(s) <= 8:
-        return "•" * len(s)
-    return f"{s[:4]}••••{s[-4:]}"
+    if len(s) > 8:
+        return f"••••{s[-4:]}"
+    return "••••"
 
 
 def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
@@ -238,14 +305,30 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
         out["DASHSCOPE_MODEL"] = ai_cfg.get("model") or ai.DEFAULT_MODEL
     if not out["DASHSCOPE_VL_MODEL"]:
         out["DASHSCOPE_VL_MODEL"] = ai_cfg.get("vl_model") or ai.DEFAULT_VL_MODEL
+    out["LLM_PROVIDER"] = ai._normalize_provider(out.get("LLM_PROVIDER") or ai_cfg.get("provider"))
+    if not out["LLM_MODEL"]:
+        out["LLM_MODEL"] = ai_cfg.get("model") or ""
+    if not out["GEMINI_MODEL"]:
+        out["GEMINI_MODEL"] = ai.DEFAULT_GEMINI_MODEL
     out["PERFORMANCE_MODE"] = hardware.normalize_performance_mode(out.get("PERFORMANCE_MODE"))
+    if not out["YTDLP_MAX_QUALITY"]:
+        out["YTDLP_MAX_QUALITY"] = "1080p"
+    if out["YTDLP_AUTO_VOD_MINUTES"] == "":
+        out["YTDLP_AUTO_VOD_MINUTES"] = "25"
+    if out["SOURCE_CACHE_MAX_GB"] == "":
+        out["SOURCE_CACHE_MAX_GB"] = "20"
+    if out["SOURCE_CACHE_TTL_DAYS"] == "":
+        out["SOURCE_CACHE_TTL_DAYS"] = "7"
 
-    for key in _SECRET_KEYS:
+    extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
+    for key in (*_SECRET_KEYS, *extra_secrets):
         raw = (env_map.get(key) or os.environ.get(key) or "").strip()
         if key == "DASHSCOPE_API_KEY" and not raw and ai.has_key(ai_cfg):
             raw = ai_cfg.get("api_key", "")
+        configured = bool(raw)
         out[key] = mask_secret(raw)
-        out[f"{key}_SET"] = bool(raw)
+        out[f"{key}_SET"] = configured
+        out[f"{key}_configured"] = configured
     return out
 
 
@@ -256,19 +339,23 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
             val = str(payload[key]).strip()
             if key == "PERFORMANCE_MODE":
                 val = hardware.normalize_performance_mode(val)
+            elif key == "LLM_PROVIDER":
+                val = ai._normalize_provider(val)
+            elif key == "LLM_BASE_URL":
+                val = ai._clean_base_url(val)
             updates[key] = val
 
-    for key in _SECRET_KEYS:
-        if payload.get(f"clear_{key}"):
+    payload_secrets = [k for k in payload if is_secret_field(k) and not k.endswith(("_SET", "_configured", "_clear")) and not k.startswith("clear_")]
+    all_secret_keys = tuple(dict.fromkeys([*_SECRET_KEYS, *payload_secrets]))
+    for key in all_secret_keys:
+        if payload.get(f"clear_{key}") or payload.get(f"{key}_clear"):
             updates[key] = ""
             continue
         if key not in payload or payload[key] is None:
             continue
         val = str(payload[key]).strip()
-        # Маскированное значение не перетирает реальный секрет в .env
-        if "•" in val or "*" in val:
-            continue
-        if val == "":
+        # Маскированное или пустое значение (без clear_) не перетирает реальный секрет в .env
+        if not val or "•" in val or "*" in val:
             continue
         updates[key] = val
 

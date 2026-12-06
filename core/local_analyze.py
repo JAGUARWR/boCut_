@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +16,6 @@ from typing import Callable
 from core.processor import CancelledError
 from core.splitter import Segment
 from core.transcriber import Word
-from utils.system_check import CREATE_NO_WINDOW
 
 # --- Лексиконы (RU + EN) -----------------------------------------------------
 

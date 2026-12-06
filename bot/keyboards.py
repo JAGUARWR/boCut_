@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 MODE_LABELS = {"video": "🎬 Видео", "stream": "🟣 Стрим (VOD эконом)"}
@@ -151,5 +151,53 @@ def yes_no_keyboard(yes_cb: str, no_cb: str) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="✅ Да, публиковать", callback_data=yes_cb)
     b.button(text="↩️ Нет", callback_data=no_cb)
+    b.adjust(2)
+    return b.as_markup()
+
+
+def main_menu_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="📂 Мои проекты")]],
+        resize_keyboard=True,
+    )
+
+
+def projects_list_keyboard(
+    projects: list[dict],
+    page: int,
+    total_pages: int,
+) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for proj in projects:
+        raw_name = str(proj.get("name") or f"Проект {proj['id']}").strip()
+        short_name = raw_name if len(raw_name) <= 28 else raw_name[:27] + "…"
+        cnt = int(proj.get("clip_count") or 0)
+        created = str(proj.get("created_at") or "")[:10]
+        date_part = f"{created[8:10]}.{created[5:7]}" if len(created) >= 10 else created
+        label = f"📁 {short_name} · {cnt} кл. · {date_part}".strip(" ·")
+        b.button(text=label, callback_data=cb("pj", f"{proj['id']}:{page}"))
+    b.adjust(1)
+
+    if total_pages > 1:
+        nav = InlineKeyboardBuilder()
+        if page > 0:
+            nav.button(text="⬅️ Назад", callback_data=cb("pjp", page - 1))
+        nav.button(text=f"{page + 1}/{total_pages}", callback_data=cb("noop"))
+        if page + 1 < total_pages:
+            nav.button(text="Вперёд ➡️", callback_data=cb("pjp", page + 1))
+        nav.adjust(3)
+        for row in nav.export():
+            b.row(*row)
+
+    b.row(
+        InlineKeyboardBuilder().button(text="🔄 Обновить", callback_data=cb("pjp", page)).export()[0][0]
+    )
+    return b.as_markup()
+
+
+def project_actions_keyboard(tg_project_id: int, page: int = 0) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="🗑 Удалить проект", callback_data=cb("pdel", f"{tg_project_id}:{page}"))
+    b.button(text="📂 Все проекты", callback_data=cb("pjp", page))
     b.adjust(2)
     return b.as_markup()

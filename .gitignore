@@ -4,16 +4,19 @@ config.local.json
 bot_last_settings.json
 presets_webcams.json
 hardware_probe.json
+youtube_cookies.txt
+yt_auth_profile/
+.bocut_install.json
 
 # Данные, кэши и временные файлы
 data/
 logs/
 temp/
 output/
+projects/
 models_cache/
 tools/
-dist/
-build/vendor/
+bin/
 .venv/
 __pycache__/
 *.py[cod]
@@ -24,11 +27,19 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
-
-# Studio web build/deps
-studio/web/node_modules/
-studio/web/dist/
+*.map
 *.tsbuildinfo
+nuitka-crash-report.xml
+
+# Артефакты сборок (Nuitka/PyInstaller) — в открытую публикацию не попадают
+build/vendor/
+build/dist/
+staged_app/
+desktop.build/
+desktop.dist/
+
+# Studio web: зависимости игнорируем, собранный dist РАЗРЕШЁН (установка без Node.js)
+studio/web/node_modules/
 
 # Личные баннеры (кроме демо-баннера и служебных файлов)
 assets/banners/*

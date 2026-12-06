@@ -57,7 +57,7 @@ def _read_dotenv_key() -> str:
     """Читает ZERNIO_API_KEY / LATE_API_KEY из .env, если переменные не заданы в os.environ."""
     env_path = Path.cwd() / ".env"
     if not env_path.is_file():
-        env_path = Path(__file__).resolve().parent.parent / ".env"
+        env_path = runtime.env_path()
     if not env_path.is_file():
         return ""
     try:
@@ -249,7 +249,7 @@ def _normalize_account(raw: dict) -> dict:
 
 
 def _prefix() -> list[str]:
-    if getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False) or runtime.is_frozen():
         raise SessionExpiredError(
             "Укажите ZERNIO_API_KEY в разделе Настройки → Автопостинг Reels"
         )
