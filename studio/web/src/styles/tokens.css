@@ -1,0 +1,25 @@
+:root {
+  --bg-app: #09090B;
+  --bg-surface: #111113;
+  --bg-elevated: #18181B;
+  --bg-hover: #222226;
+
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-active: rgba(255, 255, 255, 0.16);
+
+  --text-primary: #F4F4F5;
+  --text-secondary: #A1A1AA;
+  --text-muted: #71717A;
+
+  --accent-primary: #FAFAFA;
+  --accent-primary-hover: #E4E4E7;
+  --accent-on-primary: #09090B;
+
+  --status-ok: #6EE7B7;
+  --status-warn: #D4D4D8;
+  --status-error: #E57373;
+
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
+}

@@ -82,6 +82,12 @@ class JobConfig:
     movie_start_min: float = 0.0
     movie_start_part: int = 1
     movie_part_badge: bool = True
+    part_badge_enabled: bool = True
+    part_badge_y: int = 140
+    part_badge_x_align: str = "center"
+    part_badge_x: int | None = None
+    part_badge_prefix: str = "Часть"
+    part_start_number: int = 1
     movie_title: str = ""
     max_quality: str = "1080p"          # 720p | 1080p | max
     auto_vod_minutes: int = 25          # авто-переключение длинных видео (>N мин) в VOD-схему; 0 = выкл
@@ -333,16 +339,32 @@ def run_job(
     else:
         if is_movie_parts:
             movie_name = (config.movie_title or Path(src).stem).strip()
+            start_num = max(1, int(config.part_start_number or config.movie_start_part or 1))
+            prefix = (config.part_badge_prefix or "Часть").strip() or "Часть"
+            badge_on = bool(config.part_badge_enabled and config.movie_part_badge)
             parts = splitter.build_movie_parts(
                 duration,
                 part_len=config.movie_part_len,
                 start_minute=config.movie_start_min,
-                start_part=config.movie_start_part,
+                start_part=start_num,
                 movie_title=movie_name,
             )
             segments = [p["segment"] for p in parts]
             titles = [(p["title"], None) for p in parts]
-            badges = [p["badge"] if config.movie_part_badge else "" for p in parts]
+            badges = [
+                (
+                    {
+                        "enabled": True,
+                        "text": f"{prefix} {start_num + i}",
+                        "y": config.part_badge_y,
+                        "x_align": config.part_badge_x_align,
+                        "x": config.part_badge_x,
+                    }
+                    if badge_on
+                    else ""
+                )
+                for i, p in enumerate(parts)
+            ]
         elif config.mode == "duration":
             segments = splitter.equal_segments(duration, config.clip_len)
         elif config.mode == "timecodes":
@@ -407,7 +429,7 @@ def run_job(
                     "end": round(s.end, 3),
                     "title": titles[i][0] if i < len(titles) else "",
                     "score": titles[i][1] if i < len(titles) else None,
-                    "badge": badges[i] if i < len(badges) else "",
+                    "badge": (badges[i]["text"] if isinstance(badges[i], dict) else badges[i]) if i < len(badges) else "",
                 }
                 for i, s in enumerate(segments)
             ],
@@ -482,13 +504,52 @@ def run_job(
                                         cancel_event=cancel_event, glossary=config.glossary)
             return ai.improve_texts(texts, cfg, log=log, cancel_event=cancel_event)
 
+        def _seg_words_and_end(seg_idx: int, seg) -> tuple[list[Word], float]:
+            if (
+                config.banner is not None
+                and getattr(config.banner, "pause_video", False)
+                and timed_plans is not None
+                and seg_idx < len(timed_plans)
+                and timed_plans[seg_idx] is not None
+            ):
+                t_ins_rel, t_end_rel = timed_plans[seg_idx]
+                pause_dur = max(0.0, float(t_end_rel) - float(t_ins_rel))
+                ins_abs = seg.start + float(t_ins_rel)
+                out_w: list[Word] = []
+                for w in words:
+                    if w.start >= ins_abs:
+                        out_w.append(
+                            Word(
+                                round(w.start + pause_dur, 3),
+                                round(w.end + pause_dur, 3),
+                                w.text,
+                                hidden=w.hidden,
+                                censored=w.censored,
+                            )
+                        )
+                    elif w.end > ins_abs:
+                        out_w.append(
+                            Word(
+                                w.start,
+                                round(max(w.start + 0.05, ins_abs), 3),
+                                w.text,
+                                hidden=w.hidden,
+                                censored=w.censored,
+                            )
+                        )
+                    else:
+                        out_w.append(w)
+                return out_w, seg.end + pause_dur
+            return words, seg.end
+
         if config.sub_style == "Караоке":
             karaoke_font = config.sub_font or "Montserrat ExtraBold"
             if karaoke_font == "Montserrat ExtraBold":
                 fonts_dir = runtime.fonts_dir()
             subtitle_paths = []
             for i, s in enumerate(segments):
-                cues = build_karaoke_cues(words, s.start, s.end)
+                seg_words, eff_end = _seg_words_and_end(i, s)
+                cues = build_karaoke_cues(seg_words, s.start, eff_end)
                 if config.ai_subs_mode != "Выкл" and cues:
                     texts = [" ".join(w["word"] for w in c["words"]) for c in cues]
                     for c, fixed in zip(cues, fix_texts(texts)):
@@ -502,7 +563,7 @@ def run_job(
                     accent=config.sub_accent, uppercase=config.sub_caps,
                     size=int(config.sub_size or 96),
                     margin_v=margin_v, font_name=karaoke_font,
-                    hook=hook_cfg, clip_duration=s.duration,
+                    hook=hook_cfg, clip_duration=(eff_end - s.start),
                     top_badge=badge_i))
         else:
             phrases_font = config.sub_font or "Arial"
@@ -511,14 +572,23 @@ def run_job(
             if config.ai_subs_mode != "Выкл" and events:
                 texts = fix_texts([t for _, _, t in events])
                 events = [(s, e, t) for (s, e, _), t in zip(events, texts)]
-            subtitle_paths = [
-                write_ass_events(events, s.start, s.end,
-                                 subs_dir / f"sub_{i + 1:03d}.ass",
-                                 margin_v=margin_v, font_name=phrases_font,
-                                 font_size=int(config.sub_size or 72), hook=hook_cfg,
-                                 top_badge=(badges[i] if i < len(badges) else "") or None)
-                for i, s in enumerate(segments)
-            ]
+            subtitle_paths = []
+            for i, s in enumerate(segments):
+                seg_words, eff_end = _seg_words_and_end(i, s)
+                seg_events = (
+                    phrases_to_events(group_words(seg_words))
+                    if eff_end != s.end
+                    else events
+                )
+                subtitle_paths.append(
+                    write_ass_events(
+                        seg_events, s.start, eff_end,
+                        subs_dir / f"sub_{i + 1:03d}.ass",
+                        margin_v=margin_v, font_name=phrases_font,
+                        font_size=int(config.sub_size or 72), hook=hook_cfg,
+                        top_badge=(badges[i] if i < len(badges) else "") or None,
+                    )
+                )
         log(f"Субтитры ({config.sub_style}) подготовлены для {len(subtitle_paths)} клип(ов)")
     elif hook_cfg is not None or any(b for b in badges):
         subs_dir = job_temp / "subs"

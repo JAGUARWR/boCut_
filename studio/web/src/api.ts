@@ -169,7 +169,7 @@ export const api = {
   },
   openBannersFolder: () => req<{ ok: boolean; folder: string }>("/api/banners/open-folder", { method: "POST" }),
   openProjectFolder: (projectId: string) =>
-    req<{ ok: boolean; folder: string }>(`/api/projects/${encodeURIComponent(projectId)}/open-folder`, {
+    req<{ ok: boolean; folder: string; opened_path?: string }>(`/api/projects/${encodeURIComponent(projectId)}/open-folder`, {
       method: "POST",
     }),
   revealClipFile: (clipId: string) =>
@@ -290,7 +290,7 @@ export const api = {
     }>(projectId ? `/api/projects/${projectId}/error-report` : "/api/error-report"),
   deleteProject: (id: string) => req<{ deleted: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
   getClipEditor: (clipId: string) =>
-    req<ClipEditorData>(`/api/clips/${clipId}/editor`),
+    req<ClipEditorData>(`/api/clips/${clipId}/editor-data`),
   getClipFilmstrip: (clipId: string) =>
     req<{ frames: string[]; min_start: number; max_end: number }>(`/api/clips/${clipId}/filmstrip`),
   patchClip: (
@@ -312,10 +312,12 @@ export const api = {
     overrides: Partial<StudioConfig>,
     extra?: { title?: string; start_sec?: number; end_sec?: number; words?: Clip["words"] }
   ) =>
-    req<{ clip: Clip }>(`/api/clips/${clipId}/rerender`, {
+    req<{ clip: Clip }>(`/api/clips/${clipId}/edit-and-rerender`, {
       method: "POST",
       body: JSON.stringify({ overrides, ...(extra || {}) }),
     }),
+  cancelClipRerender: (clipId: string) =>
+    req<{ clip: Clip }>(`/api/clips/${clipId}/cancel`, { method: "POST" }),
   getPublishAccounts: (refresh = false) =>
     req<{
       ok: boolean;
@@ -409,10 +411,20 @@ export const api = {
   listPresets: () => req<{ presets: Preset[] }>("/api/presets"),
   savePreset: (name: string, config: StudioConfig) =>
     req<{ preset: Preset; presets: Preset[] }>("/api/presets", {
-      method: "PUT",
+      method: "POST",
       body: JSON.stringify({ name, config }),
     }),
-  deletePreset: (id: string) => req<{ deleted: boolean }>(`/api/presets/${id}`, { method: "DELETE" }),
+  updatePreset: (id: string, payload: { name?: string; config?: StudioConfig }) =>
+    req<{ preset: Preset; presets: Preset[] }>(`/api/presets/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deletePreset: (id: string) =>
+    req<{ deleted: boolean; presets?: Preset[] }>(`/api/presets/${id}`, { method: "DELETE" }),
+  checkSourceCache: (url: string, maxQuality = "1080p") =>
+    req<{ cached: boolean; height: number; title: string; key?: string }>(
+      `/api/source-cache/check?url=${encodeURIComponent(url)}&max_quality=${encodeURIComponent(maxQuality)}`
+    ),
   getSettings: () => req<{ settings: StudioSettings }>("/api/settings"),
   saveSettings: (payload: Record<string, unknown>) =>
     req<{ settings: StudioSettings }>("/api/settings", {

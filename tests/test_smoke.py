@@ -81,7 +81,8 @@ class TestProcessorCommands(unittest.TestCase):
         banner = BannerSettings(path="b.mp4", position="top", offset_y=60,
                                 scale_pct=50, key_mode="green")
         graph = build_filter_complex("center", banner)
-        self.assertIn("colorkey=0x00FF00:0.15:0.08", graph)
+        self.assertIn("chromakey=0x00B140:0.22:0.08", graph)
+        self.assertIn("despill=type=green", graph)
         self.assertIn("scale=540:-2", graph)
         self.assertIn("y=max(220\\,min(60\\,460-h/2))", graph)
         self.assertIn("[1:v]format=rgba,scale=", graph)
@@ -100,7 +101,7 @@ class TestProcessorCommands(unittest.TestCase):
         banner = BannerSettings(path="b.mp4", key_mode="black")
         graph = build_filter_complex("center", banner)
         self.assertIn("[1:v]format=rgba,scale=", graph)
-        self.assertIn("colorkey=0x000000:0.15:0.08", graph)
+        self.assertIn("lumakey=threshold=", graph)
         self.assertIn(":format=auto", graph)
 
     def test_banner_vp9_vp8_decoder_args(self):

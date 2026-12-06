@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, nativePickVideo } from "./api";
 import { BatchReelsModal } from "./components/BatchReelsModal";
 import { ClipEditorModal } from "./components/ClipEditorModal";
+import { ClipPlayerModal } from "./components/ClipPlayerModal";
 import { ClipsGrid } from "./components/ClipsGrid";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { ProjectsView } from "./components/ProjectsView";
 import { PublishModal } from "./components/PublishModal";
 import { SendToBotModal } from "./components/SendToBotModal";
 import { SettingsView } from "./components/SettingsView";
+import { SetupWizardModal } from "./components/SetupWizardModal";
 import { type NavTab, SidebarConfig } from "./components/SidebarConfig";
 import { StreamersView } from "./components/StreamersView";
+import { Drawer } from "./components/ui";
 import { WebcamPickerModal } from "./components/WebcamPickerModal";
 import { WysiwygPreview } from "./components/WysiwygPreview";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, StudioConfig } from "./types";
@@ -36,6 +39,12 @@ const FALLBACK_CONFIG: StudioConfig = {
   movie_start_min: 0,
   movie_start_part: 1,
   movie_part_badge: true,
+  part_badge_enabled: true,
+  part_badge_y: 140,
+  part_badge_x_align: "center",
+  part_badge_x: null,
+  part_badge_prefix: "Часть",
+  part_start_number: 1,
   sub_style: "Караоке",
   sub_model: "small",
   sub_lang: null,
@@ -86,6 +95,10 @@ export default function App() {
   const [sendToBotOpen, setSendToBotOpen] = useState(false);
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
   const [editorClipId, setEditorClipId] = useState<string | null>(null);
+  const [playerClipId, setPlayerClipId] = useState<string | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardMode, setWizardMode] = useState<"create" | "rerender">("create");
+  const [previewDrawerOpen, setPreviewDrawerOpen] = useState(false);
   const [testRendering, setTestRendering] = useState(false);
   const [testRenderError, setTestRenderError] = useState("");
   const [audioTracks, setAudioTracks] = useState<AudioTrackInfo[]>([]);
@@ -176,42 +189,47 @@ export default function App() {
     if (batchRerender && (batchRerender.status === "running" || batchRerender.status === "restoring")) return true;
     if (!activeProject) return false;
     if (activeProject.status === "queued" || activeProject.status === "running") return true;
-    return clips.some((c) => c.status === "rendering" || c.status === "pending");
+    return clips.some((c) => c.status === "rendering" || c.status === "pending" || c.status === "queued");
   }, [activeProject, clips, queuedJobs.length, batchRerender]);
 
   useEffect(() => {
+    const pid = activeProject?.id;
     if (!shouldPoll) return;
     const timer = setInterval(async () => {
       try {
-        if (activeProject) {
-          const res = await api.getProject(activeProject.id);
+        if (pid) {
+          const res = await api.getProject(pid);
           setActiveProject(res.project);
           setClips(res.clips);
           if (res.logs) setProjectLogs(res.logs);
           setBatchRerender(res.batch_rerender || null);
           if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
-          if (res.project.config?.webcam_locked && !config.webcam_locked && res.project.config?.webcam_region) {
-            patchConfig({
-              webcam_region: res.project.config.webcam_region,
-              webcam_locked: true,
-            });
+          if (res.project.config?.webcam_locked && res.project.config?.webcam_region) {
+            setConfig((prev) =>
+              prev.webcam_locked
+                ? prev
+                : {
+                    ...prev,
+                    webcam_region: res.project.config.webcam_region,
+                    webcam_locked: true,
+                  }
+            );
           }
         } else {
           await refreshProjects();
         }
       } catch {
-        /* ignore */
+        /* ignore transient background polling error */
       }
     }, 1200);
     return () => clearInterval(timer);
-  }, [shouldPoll, activeProject]);
+  }, [shouldPoll, activeProject?.id]);
 
   const patchConfig = (patch: Partial<StudioConfig>) => {
     setConfig((prev) => {
       const next = { ...prev, ...patch };
       if (patch.source_mode === "movies") {
         if (next.crop_mode === "split") next.crop_mode = "blur";
-        next.retention_preset = "";
         if (next.movie_autocrop === undefined) next.movie_autocrop = true;
       }
       return next;
@@ -286,14 +304,14 @@ export default function App() {
     }
   };
 
-  const handleStartProject = async () => {
+  const handleStartProjectWithConfig = async (cfgToUse: StudioConfig) => {
     setErrorMsg("");
     if (!source.trim()) {
       setErrorMsg("Укажите ссылку или выберите видеофайл.");
       return;
     }
     try {
-      const res = await api.createProject(source.trim(), config);
+      const res = await api.createProject(source.trim(), cfgToUse);
       setActiveProject(res.project);
       setClips(res.clips);
       if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
@@ -304,7 +322,39 @@ export default function App() {
       refreshProjects();
     } catch (e) {
       setErrorMsg((e as Error).message);
+      throw e;
     }
+  };
+
+  const handleStartProject = async () => {
+    await handleStartProjectWithConfig(config).catch(() => {});
+  };
+
+  const handleOpenWizard = () => {
+    if (!source.trim()) {
+      setErrorMsg("Укажите ссылку или выберите видеофайл перед настройкой.");
+      return;
+    }
+    setErrorMsg("");
+    setWizardMode("create");
+    setWizardOpen(true);
+  };
+
+  const handleOpenRerenderWizard = () => {
+    if (!activeProject) return;
+    setErrorMsg("");
+    setWizardMode("rerender");
+    setWizardOpen(true);
+  };
+
+  const handleQuickStartPreset = (preset: Preset) => {
+    const merged = { ...FALLBACK_CONFIG, ...preset.config };
+    setConfig(merged);
+    if (!source.trim()) {
+      setErrorMsg("Пресет применён. Вставьте ссылку или выберите файл для запуска.");
+      return;
+    }
+    void handleStartProjectWithConfig(merged).catch(() => {});
   };
 
   const selectedClip = useMemo(
@@ -397,9 +447,10 @@ export default function App() {
           setActiveProject(detail.project);
           setClips(detail.clips);
           setProjectLogs(detail.logs || []);
+          setBatchRerender(detail.batch_rerender || null);
           if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
-        } catch {
-          /* ignore */
+        } catch (e) {
+          setErrorMsg(e instanceof Error ? e.message : String(e));
         }
       }
       setTab("studio");
@@ -527,17 +578,21 @@ export default function App() {
       const res = await api.getProject(activeProject.id);
       setActiveProject(res.project);
       setClips(res.clips);
-    } catch {
-      /* ignore */
+      setBatchRerender(res.batch_rerender || null);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
     }
   };
 
   const handleOpenProject = async (projectId: string) => {
+    setErrorMsg("");
+    setBatchRerender(null);
     try {
       const res = await api.getProject(projectId);
       setActiveProject(res.project);
       setClips(res.clips);
       setProjectLogs(res.logs || []);
+      setBatchRerender(res.batch_rerender || null);
       setConfig({ ...FALLBACK_CONFIG, ...res.project.config });
       setSource(res.project.source_url_or_path);
       setSelectedClipId(res.clips.find((c) => c.status === "ready")?.id || null);
@@ -551,44 +606,22 @@ export default function App() {
 
   if (!sessionReady) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#0D0F14] text-xs text-slate-400">
+      <div className="h-screen w-screen flex items-center justify-center bg-[#09090B] text-xs text-[#71717A]">
         Инициализация защищённой сессии boCut Studio…
       </div>
     );
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#0D0F14] text-slate-100">
+    <div className="h-screen w-screen overflow-hidden flex bg-[#09090B] text-[#F4F4F5]">
       <SidebarConfig
         tab={tab}
         onTabChange={setTab}
-        config={config}
-        onChange={patchConfig}
-        assets={assets}
-        onRefreshBanners={refreshBanners}
-        onUploadBanner={handleUploadBanner}
-        onOpenBannersFolder={handleOpenBannersFolder}
-        presets={presets}
-        onSavePreset={async (name) => {
-          const res = await api.savePreset(name, config);
-          setPresets(res.presets);
-        }}
-        onApplyPreset={(p) => setConfig({ ...FALLBACK_CONFIG, ...p.config })}
-        onDeletePreset={async (id) => {
-          await api.deletePreset(id);
-          setPresets((prev) => prev.filter((p) => p.id !== id));
-        }}
-        onAutoWebcam={handleAutoWebcam}
-        onOpenWebcamPicker={handleOpenWebcamPicker}
-        webcamFrameUrl={webcamFrameUrl}
-        webcamLoading={webcamLoading}
-        webcamStatus={webcamStatus}
         health={health}
       />
 
       {tab === "studio" && (
-        <>
-          <ClipsGrid
+        <ClipsGrid
             source={source}
             onSourceChange={updateSource}
             onPickFile={handlePickFile}
@@ -615,6 +648,18 @@ export default function App() {
               if (activeProject) await handleRenameProject(activeProject.id, title);
             }}
             onRerenderClip={handleRerenderClip}
+            onCancelClipRerender={async (clipId) => {
+              try {
+                const res = await api.cancelClipRerender(clipId);
+                setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+              } catch (e) {
+                setErrorMsg(e instanceof Error ? e.message : String(e));
+              }
+            }}
+            onWatchClip={(c) => {
+              setSelectedClipId(c.id);
+              setPlayerClipId(c.id);
+            }}
             onEditClip={(c) => {
               setSelectedClipId(c.id);
               setEditorClipId(c.id);
@@ -639,6 +684,12 @@ export default function App() {
             }}
             batchRerender={batchRerender}
             assets={assets}
+            presets={presets}
+            onApplyPreset={(p) => setConfig({ ...FALLBACK_CONFIG, ...p.config })}
+            onQuickStartPreset={handleQuickStartPreset}
+            onOpenWizard={handleOpenWizard}
+            onOpenRerenderWizard={handleOpenRerenderWizard}
+            onOpenPreviewDrawer={() => setPreviewDrawerOpen(true)}
             onBatchRerender={async (projectId, clipIds, overrides) => {
               setErrorMsg("");
               try {
@@ -679,17 +730,6 @@ export default function App() {
             }}
             errorMsg={errorMsg}
           />
-          <WysiwygPreview
-            config={config}
-            onChange={patchConfig}
-            selectedClip={selectedClip}
-            previewUrl={previewUrl}
-            assets={assets}
-            onTestRender={handleTestRender}
-            testRendering={testRendering}
-            testRenderError={testRenderError}
-          />
-        </>
       )}
 
       {tab === "projects" && (
@@ -731,6 +771,78 @@ export default function App() {
       {tab === "settings" && (
         <SettingsView health={health} onHealthRefresh={refreshHealth} />
       )}
+
+      <Drawer
+        open={previewDrawerOpen}
+        onClose={() => setPreviewDrawerOpen(false)}
+        title="Макет и превью 9:16"
+      >
+        <WysiwygPreview
+          config={config}
+          onChange={patchConfig}
+          selectedClip={selectedClip}
+          previewUrl={previewUrl}
+          assets={assets}
+          onTestRender={handleTestRender}
+          testRendering={testRendering}
+          testRenderError={testRenderError}
+        />
+      </Drawer>
+
+      <SetupWizardModal
+        open={wizardOpen}
+        mode={wizardMode}
+        targetClipCount={selectedBatchIds.length > 0 ? selectedBatchIds.length : clips.length}
+        source={wizardMode === "rerender" ? (activeProject?.title || source) : source}
+        initialConfig={wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config}
+        assets={assets}
+        onClose={() => setWizardOpen(false)}
+        onOpenWebcamPicker={() => {
+          void handleOpenWebcamPicker();
+        }}
+        onUploadBanner={handleUploadBanner}
+        onSavePreset={async (name, cfgToSave) => {
+          const res = await api.savePreset(name, cfgToSave);
+          setPresets(res.presets);
+        }}
+        onLaunch={async (cfgToLaunch) => {
+          setConfig(cfgToLaunch);
+          if (wizardMode === "rerender" && activeProject) {
+            const res = await api.rerenderAllClips(
+              activeProject.id,
+              selectedBatchIds.length > 0 ? selectedBatchIds : null,
+              cfgToLaunch
+            );
+            setBatchRerender(res.batch);
+          } else {
+            await handleStartProjectWithConfig(cfgToLaunch);
+          }
+          setWizardOpen(false);
+        }}
+      />
+
+      <ClipPlayerModal
+        clips={clips}
+        clipId={playerClipId}
+        onSelectClipId={setPlayerClipId}
+        onClose={() => setPlayerClipId(null)}
+        onEditClip={(c) => {
+          setSelectedClipId(c.id);
+          setEditorClipId(c.id);
+        }}
+        onRevealClip={async (c) => {
+          try {
+            await api.revealClipFile(c.id);
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            setErrorMsg(msg);
+          }
+        }}
+        onOpenSendToBot={(c) => {
+          setSelectedBatchIds([c.id]);
+          setSendToBotOpen(true);
+        }}
+      />
 
       <WebcamPickerModal
         open={webcamPickerOpen}
@@ -795,6 +907,7 @@ export default function App() {
       <ClipEditorModal
         clipId={editorClipId}
         globalConfig={config}
+        assets={assets}
         onClose={() => setEditorClipId(null)}
         onSaved={(updatedClip, rerendering) => {
           setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
@@ -802,6 +915,11 @@ export default function App() {
           if (rerendering) {
             setPreviewUrl(null);
           }
+        }}
+        onApplyToAll={async (overrides) => {
+          if (!activeProject) return;
+          const res = await api.rerenderAllClips(activeProject.id, null, overrides);
+          setBatchRerender(res.batch);
         }}
       />
 
@@ -815,12 +933,12 @@ export default function App() {
       />
 
       {publishNotice && (
-        <div className="fixed bottom-4 right-4 z-40 px-4 py-2.5 rounded-xl bg-emerald-950/90 border border-emerald-500/50 text-xs text-emerald-200 shadow-2xl flex items-center gap-3">
+        <div className="fixed bottom-4 right-4 z-40 px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/[0.12] text-xs text-[#D4D4D8] shadow-2xl flex items-center gap-3">
           <span>{publishNotice}</span>
           <button
             type="button"
             onClick={() => setPublishNotice("")}
-            className="text-emerald-300/70 hover:text-white"
+            className="text-[#D4D4D8]/70 hover:text-white"
           >
             ✕
           </button>

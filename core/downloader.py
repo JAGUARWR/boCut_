@@ -735,12 +735,12 @@ def download_video(
     _ensure_ffmpeg_path(ffmpeg_location)
 
     probe_bin = ffmpeg_location / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
-    probe_str = str(probe_bin) if probe_bin.is_file() else None
+    probe_str = str(probe_bin) if probe_bin.is_file() else runtime.find_ffprobe()
     cache_key = source_cache.canonical_source_key(url)
     if use_cache:
         hit = source_cache.lookup_cached_video(url, max_quality=max_quality, ffprobe=probe_str)
         if hit is not None:
-            log("Исходник найден в кэше — загрузка пропущена")
+            log("Взято из кэша (скачивание пропущено)")
             if progress:
                 progress(1.0)
             return hit.video_path
@@ -884,7 +884,7 @@ def download_video(
     with source_cache.get_key_lock(cache_key):
         hit2 = source_cache.lookup_cached_video(url, max_quality=max_quality, ffprobe=probe_str)
         if hit2 is not None:
-            log("Исходник найден в кэше — загрузка пропущена")
+            log("Взято из кэша (скачивание пропущено)")
             if progress:
                 progress(1.0)
             return hit2.video_path

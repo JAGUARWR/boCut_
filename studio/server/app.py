@@ -9,6 +9,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +69,7 @@ class ClipRerenderReq(BaseModel):
     start_sec: float | None = None
     end_sec: float | None = None
     words: list[dict[str, Any]] | None = None
+    custom_subtitles: list[dict[str, Any]] | None = None
 
 
 class ClipPatchReq(BaseModel):
@@ -134,6 +136,11 @@ class PresetSaveReq(BaseModel):
     config: dict[str, Any]
 
 
+class PresetUpdateReq(BaseModel):
+    name: str | None = None
+    config: dict[str, Any] | None = None
+
+
 class BotExportProjectReq(BaseModel):
     project_id: str
     project_name: str = ""
@@ -190,6 +197,29 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if sys.platform.startswith("win"):
+            try:
+                import asyncio
+
+                loop = asyncio.get_running_loop()
+                prev_handler = loop.get_exception_handler()
+
+                def _win_exc_handler(lp, context):
+                    exc = context.get("exception")
+                    if (
+                        isinstance(exc, ConnectionResetError)
+                        and getattr(exc, "winerror", None) == 10054
+                        and "_ProactorBasePipeTransport" in str(context.get("message", "") or context.get("handle", ""))
+                    ):
+                        return
+                    if prev_handler is not None:
+                        prev_handler(lp, context)
+                    else:
+                        lp.default_exception_handler(context)
+
+                loop.set_exception_handler(_win_exc_handler)
+            except Exception:
+                pass
         try:
             active_keys = manager.active_source_cache_keys() if hasattr(manager, "active_source_cache_keys") else set()
             source_cache.cleanup_source_cache(active_keys=active_keys if isinstance(active_keys, set) else set())
@@ -404,11 +434,25 @@ def create_app(
             raise HTTPException(status_code=400, detail="; ".join(problems))
 
         raw_title = (req.title or "").strip()
+        probe_done = threading.Event()
+        probe_meta: dict[str, Any] = {}
         if raw_title:
             desired_title = paths.sanitize_windows_name(raw_title, max_len=65)
         else:
-            meta = downloader.probe_media_metadata(src, timeout=6.0) if is_url else {}
-            desired_title = paths.build_project_title(src, meta, is_url=is_url, max_len=65)
+            if is_url:
+                def _bg_probe() -> None:
+                    try:
+                        m = downloader.probe_media_metadata(src, timeout=6.0)
+                        if isinstance(m, dict):
+                            probe_meta.update(m)
+                    except Exception:
+                        pass
+                    finally:
+                        probe_done.set()
+
+                threading.Thread(target=_bg_probe, daemon=True, name="studio-meta-probe").start()
+                probe_done.wait(timeout=0.35)
+            desired_title = paths.build_project_title(src, probe_meta, is_url=is_url, max_len=65)
         existing_titles = [p.get("title", "") for p in studio_db.list_projects()]
         unique_title = paths.unique_project_name(desired_title, existing_titles, max_len=65)
         proj_dir = paths.allocate_project_dir(unique_title)
@@ -419,6 +463,20 @@ def create_app(
             config=cfg,
             output_dir=str(proj_dir),
         )
+        if is_url and not raw_title and not probe_done.is_set():
+            pid = project["id"]
+            initial_title = unique_title[:120]
+
+            def _bg_update_title() -> None:
+                if probe_done.wait(timeout=7.0) and probe_meta:
+                    cur = studio_db.get_project(pid)
+                    if cur and cur.get("title") == initial_title:
+                        better = paths.build_project_title(src, probe_meta, is_url=True, max_len=65)
+                        if better and better != initial_title:
+                            others = [p.get("title", "") for p in studio_db.list_projects() if p.get("id") != pid]
+                            studio_db.update_project(pid, title=paths.unique_project_name(better, others, max_len=65)[:120])
+
+            threading.Thread(target=_bg_update_title, daemon=True, name="studio-title-sync").start()
         manager.enqueue_project(project["id"])
         snap = _queue_snapshot()
         enriched = _enrich_proj(studio_db.get_project(project["id"]) or project, snap)
@@ -873,6 +931,7 @@ def create_app(
         return updated
 
     @app.get("/api/clips/{clip_id}/editor")
+    @app.get("/api/clips/{clip_id}/editor-data")
     def get_clip_editor(clip_id: str) -> dict:
         clip = studio_db.get_clip(clip_id)
         if not clip:
@@ -887,10 +946,13 @@ def create_app(
             else None
         )
         source_video_url = f"/api/media/clip-source/{clip_id}" if src_media is not None else None
+        start_s = float(clip["start_sec"])
+        end_s = float(clip["end_sec"])
         return {
             "clip": clip,
-            "start_sec": float(clip["start_sec"]),
-            "end_sec": float(clip["end_sec"]),
+            "start_sec": start_s,
+            "end_sec": end_s,
+            "duration": round(max(0.0, end_s - start_s), 3),
             "min_start": min_start,
             "max_end": max_end,
             "frag_offset": round(frag_offset, 3),
@@ -969,18 +1031,44 @@ def create_app(
         )
         return {"clip": updated}
 
+    @app.post("/api/clips/{clip_id}/cancel")
+    def cancel_clip_rerender(clip_id: str) -> dict:
+        clip = manager.cancel_clip_rerender(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Клип не найден")
+        return {"clip": clip}
+
     @app.post("/api/clips/{clip_id}/rerender")
+    @app.post("/api/clips/{clip_id}/edit-and-rerender")
     def rerender_clip(clip_id: str, req: ClipRerenderReq) -> dict:
         clip = studio_db.get_clip(clip_id)
         if not clip:
             raise HTTPException(status_code=404, detail="Клип не найден")
-        if any(v is not None for v in (req.title, req.start_sec, req.end_sec, req.words)):
+        words_payload = req.words
+        if words_payload is None and req.custom_subtitles is not None:
+            # Преобразуем редактируемые фразы [{ text, start, end }] в список слов для .ass
+            converted: list[dict[str, Any]] = []
+            for seg in req.custom_subtitles:
+                text = str(seg.get("text") or "").strip()
+                if not text:
+                    continue
+                s = float(seg.get("start") or 0.0)
+                e = max(s + 0.2, float(seg.get("end") or (s + 1.0)))
+                tokens = text.split()
+                step = (e - s) / max(1, len(tokens))
+                for idx_tok, tok in enumerate(tokens):
+                    w_start = round(s + idx_tok * step, 3)
+                    w_end = round(s + (idx_tok + 1) * step, 3)
+                    converted.append({"word": tok, "start": w_start, "end": max(w_start + 0.05, w_end)})
+            words_payload = converted
+
+        if any(v is not None for v in (req.title, req.start_sec, req.end_sec, words_payload)):
             _apply_clip_patch(
                 clip,
                 title=req.title,
                 start_sec=req.start_sec,
                 end_sec=req.end_sec,
-                words=req.words,
+                words=words_payload,
                 overrides=req.overrides or None,
             )
         try:
@@ -1331,10 +1419,26 @@ def create_app(
             headers={"Cache-Control": "public, max-age=86400"},
         )
 
+    def _enrich_banners(raw_banners: list[dict]) -> list[dict]:
+        from core import processor
+        sysinfo = check_system()
+        out: list[dict] = []
+        for b in raw_banners:
+            item = dict(b)
+            try:
+                dur, has_audio = processor.probe_banner_media(sysinfo.ffprobe, str(item.get("path") or ""))
+                item["duration"] = round(float(dur), 2)
+                item["has_audio"] = bool(has_audio)
+            except Exception:
+                item["duration"] = 0.0
+                item["has_audio"] = False
+            out.append(item)
+        return out
+
     @app.get("/api/banners")
     def list_banners() -> dict:
         return {
-            "banners": paths.scan_banners(),
+            "banners": _enrich_banners(paths.scan_banners()),
             "folder": str(paths.primary_banners_dir()),
         }
 
@@ -1345,13 +1449,15 @@ def create_app(
             saved = paths.save_uploaded_banner(file.filename or "banner.png", data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        banners = paths.scan_banners()
+        banners = _enrich_banners(paths.scan_banners())
         uploaded = next((b for b in banners if b["name"] == saved.name), {
             "name": saved.name,
             "ext": saved.suffix.lower().lstrip("."),
             "size": len(data),
             "path": str(saved),
             "url": f"/api/media/banner/{saved.name}",
+            "duration": 0.0,
+            "has_audio": False,
         })
         return {"ok": True, "uploaded": uploaded, "banners": banners}
 
@@ -1388,19 +1494,58 @@ def create_app(
     def get_presets() -> dict:
         return {"presets": studio_db.list_presets()}
 
+    @app.post("/api/presets")
     @app.put("/api/presets")
     def put_preset(req: PresetSaveReq) -> dict:
         try:
             preset = studio_db.save_preset(req.name, req.config)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return {"preset": preset, "presets": studio_db.list_presets()}
 
+    @app.put("/api/presets/{preset_id}")
+    def update_preset(preset_id: str, req: PresetUpdateReq) -> dict:
+        try:
+            preset = studio_db.update_preset(preset_id, name=req.name, config=req.config)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not preset:
+            raise HTTPException(status_code=404, detail="Пресет не найден")
+        return {"preset": preset, "presets": studio_db.list_presets()}
+
     @app.delete("/api/presets/{preset_id}")
     def remove_preset(preset_id: str) -> dict:
-        if not studio_db.delete_preset(preset_id):
+        try:
+            deleted = studio_db.delete_preset(preset_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if not deleted:
             raise HTTPException(status_code=404, detail="Пресет не найден")
-        return {"deleted": True}
+        return {"deleted": True, "presets": studio_db.list_presets()}
+
+    # --------------------------------------------------------- source cache
+    @app.get("/api/source-cache/check")
+    def check_source_cache(url: str, max_quality: str = "1080p") -> dict:
+        clean = (url or "").strip()
+        if not clean or not clean.lower().startswith(("http://", "https://")):
+            return {"cached": False, "height": 0, "title": ""}
+        try:
+            from core import source_cache
+            hit = source_cache.lookup_cached_video(clean, max_quality=max_quality)
+            if hit:
+                return {
+                    "cached": True,
+                    "height": int(hit.meta.get("height") or 0),
+                    "title": str(hit.meta.get("title") or ""),
+                    "key": hit.key,
+                }
+        except Exception:
+            pass
+        return {"cached": False, "height": 0, "title": ""}
 
     # ------------------------------------------------------------- settings
     @app.get("/api/settings")

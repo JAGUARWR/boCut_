@@ -4,9 +4,70 @@
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: #2c3347 #0d0f14;
+  scrollbar-color: #27272A #09090B;
 }
 
 input[type="range"] {
-  accent-color: #7c3aed;
+  accent-color: #E4E4E7;
 }
+
+input[type="checkbox"] {
+  accent-color: #FAFAFA;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.25);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Гарантия контраста для всех светлых кнопок в интерфейсе */
+button.bg-\[\#FAFAFA\],
+button.bg-\[\#F3F4F6\],
+button.bg-white,
+button.bg-zinc-100,
+button.bg-neutral-100,
+button.btn-primary,
+a.bg-\[\#FAFAFA\] {
+  color: #09090B !important;
+}
+
+button.bg-\[\#FAFAFA\] svg,
+button.bg-\[\#F3F4F6\] svg,
+button.bg-white svg,
+button.bg-zinc-100 svg,
+button.bg-neutral-100 svg,
+button.btn-primary svg,
+a.bg-\[\#FAFAFA\] svg {
+  color: currentColor !important;
+}
+
+button.bg-\[\#FAFAFA\]:hover,
+button.bg-\[\#F3F4F6\]:hover,
+button.bg-white:hover,
+button.bg-zinc-100:hover,
+button.bg-neutral-100:hover,
+button.btn-primary:hover {
+  color: #09090B !important;
+}
+
+button.bg-\[\#FAFAFA\]:disabled,
+button.bg-\[\#F3F4F6\]:disabled,
+button.bg-white:disabled,
+button.bg-zinc-100:disabled,
+button.bg-neutral-100:disabled,
+button.btn-primary:disabled {
+  background-color: #D4D4D8 !important;
+  color: #52525B !important;
+  opacity: 1 !important;
+}
+

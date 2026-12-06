@@ -106,22 +106,62 @@ function Invoke-DownloadRetry($Url, $OutFile, $Attempts = 5) {
 $RepoUrl = "https://github.com/JAGUARWR/boCut_"
 
 # Автоподхват системного прокси Windows для uv/загрузок (uv не читает системный прокси сам).
+function Resolve-SystemProxyUrl([string]$RawServer) {
+    $ps = ($RawServer | Out-String).Trim()
+    if (-not $ps) { return $null }
+    if ($ps -match "=") {
+        $parts = @{}
+        foreach ($kv in ($ps -split ";")) {
+            if ($kv -match "=") {
+                $k, $v = $kv -split "=", 2
+                $parts[$k.Trim().ToLowerInvariant()] = $v.Trim()
+            }
+        }
+        if ($parts["https"]) {
+            $ps = $parts["https"]
+        } elseif ($parts["http"]) {
+            $ps = $parts["http"]
+        } elseif ($parts["socks"]) {
+            $sv = $parts["socks"]
+            $ps = if ($sv -match "://") { $sv } else { "socks5h://$sv" }
+        } else {
+            return $null
+        }
+    }
+    if ($ps -and $ps -notmatch "://") { $ps = "http://$ps" }
+    try {
+        $u = [Uri]$ps
+        if (-not $u.Host -or $u.Port -le 0) { return $null }
+        return $u.AbsoluteUri.TrimEnd("/")
+    } catch {
+        return $null
+    }
+}
+
+function Test-ProxyReachable([string]$ProxyUrl) {
+    try {
+        $u = [Uri]$ProxyUrl
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $ar = $tcp.BeginConnect($u.Host, $u.Port, $null, $null)
+        $ok = $ar.AsyncWaitHandle.WaitOne(1200, $false)
+        if ($ok) { $tcp.EndConnect($ar) }
+        $tcp.Close()
+        return [bool]$ok
+    } catch {
+        return $false
+    }
+}
+
 if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY) {
     try {
         $reg = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction Stop
         if ($reg.ProxyEnable -eq 1 -and $reg.ProxyServer) {
-            $ps = [string]$reg.ProxyServer
-            if ($ps -match "=") {
-                $parts = @{}
-                foreach ($kv in ($ps -split ";")) {
-                    if ($kv -match "=") { $k, $v = $kv -split "=", 2; $parts[$k] = $v }
-                }
-                if ($parts["https"]) { $ps = $parts["https"] } elseif ($parts["http"]) { $ps = $parts["http"] }
-            }
-            if ($ps -and $ps -notmatch "://") { $ps = "http://$ps" }
-            if ($ps) {
-                $env:HTTP_PROXY = $ps; $env:HTTPS_PROXY = $ps
-                Write-Ok "Системный прокси подхвачен: $ps"
+            $proxyUrl = Resolve-SystemProxyUrl ([string]$reg.ProxyServer)
+            if ($proxyUrl -and (Test-ProxyReachable $proxyUrl)) {
+                $env:HTTP_PROXY = $proxyUrl; $env:HTTPS_PROXY = $proxyUrl
+                Write-Ok "Системный прокси подхвачен: $proxyUrl"
+            } elseif ($proxyUrl) {
+                Write-Warn2 "Системный прокси $proxyUrl недоступен — работаю напрямую"
             }
         }
     } catch { }
@@ -395,6 +435,21 @@ try {
 } finally {
     $ErrorActionPreference = $prevEap
 }
+if ($uvPipRc -ne 0 -and ($env:HTTP_PROXY -or $env:HTTPS_PROXY -or $env:ALL_PROXY)) {
+    Write-Warn2 "uv pip install через прокси не удался — пробую напрямую без прокси..."
+    $savedHttp = $env:HTTP_PROXY; $savedHttps = $env:HTTPS_PROXY; $savedAll = $env:ALL_PROXY; $savedNo = $env:NO_PROXY
+    $env:HTTP_PROXY = ""; $env:HTTPS_PROXY = ""; $env:ALL_PROXY = ""; $env:NO_PROXY = "*"
+    $ErrorActionPreference = "Continue"
+    try {
+        & uv pip install --python "$venvPy" -r "$reqFile"
+        $uvPipRc = [int]$LASTEXITCODE
+    } catch {
+        $uvPipRc = 1
+    } finally {
+        $ErrorActionPreference = $prevEap
+        $env:HTTP_PROXY = $savedHttp; $env:HTTPS_PROXY = $savedHttps; $env:ALL_PROXY = $savedAll; $env:NO_PROXY = $savedNo
+    }
+}
 if ($uvPipRc -ne 0) {
     Write-Warn2 "uv pip install не удался — пробую pip внутри проверенного venv"
     Invoke-NativeStep { & "$venvPy" -m ensurepip --upgrade } | Out-Null
@@ -460,8 +515,8 @@ exit /b 1
 start "" "%BOCUT_HOME%.venv\Scripts\pythonw.exe" -X utf8 "%BOCUT_HOME%studio\desktop.py"
 exit /b 0
 :update
-powershell -NoProfile -ExecutionPolicy Bypass -File "%BOCUT_HOME%install.ps1" -Update -InstallDir "%BOCUT_HOME%."
-exit /b 0
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$u='https://raw.githubusercontent.com/JAGUARWR/boCut_/$Branch/install.ps1'; $t=Join-Path $env:TEMP 'bocut_update_install.ps1'; try { [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri $u -OutFile $t -UseBasicParsing -TimeoutSec 20; if ((Test-Path $t) -and (Get-Item $t).Length -gt 1024) { & $t -Update -InstallDir '%BOCUT_HOME%.' ; exit $LASTEXITCODE } } catch {}; & '%BOCUT_HOME%install.ps1' -Update -InstallDir '%BOCUT_HOME%.' ; exit $LASTEXITCODE"
+exit /b %ERRORLEVEL%
 :doctor
 "%BOCUT_HOME%.venv\Scripts\python.exe" -X utf8 "%BOCUT_HOME%studio\desktop.py" --doctor
 exit /b 0

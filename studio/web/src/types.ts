@@ -38,6 +38,13 @@ export interface StudioConfig {
   movie_start_min?: number;
   movie_start_part?: number;
   movie_part_badge?: boolean;
+  part_badge_enabled?: boolean;
+  part_badge_y?: number;
+  part_badge_x_align?: "left" | "center" | "right";
+  part_badge_x?: number | null;
+  part_badge_prefix?: string;
+  part_start_number?: number;
+  part_badge_number?: number;
   sub_style: "Караоке" | "Фразы" | "Выкл";
   sub_model: string;
   sub_lang: string | null;
@@ -53,6 +60,10 @@ export interface StudioConfig {
   banner_y: number;
   banner_scale: number;
   banner_key_mode: "off" | "green" | "black";
+  banner_bg_mode?: "none" | "green" | "black" | "black_screen";
+  banner_key_similarity?: number;
+  banner_key_blend?: number;
+  banner_pause_video?: boolean | null;
   banner_duck: number;
   hook_enabled: boolean;
   hook_text: string;
@@ -123,6 +134,7 @@ export interface ClipEditorData {
   clip: Clip;
   start_sec: number;
   end_sec: number;
+  duration?: number;
   min_start: number;
   max_end: number;
   frag_offset: number;
@@ -189,7 +201,7 @@ export interface Clip {
   tags: string[];
   words: ClipWord[];
   overrides: Partial<StudioConfig>;
-  status: "pending" | "rendering" | "ready" | "error";
+  status: "pending" | "queued" | "rendering" | "ready" | "error";
   mp4_path: string;
   thumb_path: string;
   banner_window: [number, number] | null;
@@ -222,6 +234,8 @@ export interface CacheStats {
 export interface Preset {
   id: string;
   name: string;
+  description?: string;
+  builtin?: boolean;
   config: StudioConfig;
   created_at: string;
   updated_at: string;
@@ -307,6 +321,8 @@ export interface BannerAsset {
   size?: number;
   path?: string;
   url: string;
+  duration?: number;
+  has_audio?: boolean;
 }
 
 export interface AssetsInfo {

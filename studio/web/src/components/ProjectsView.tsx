@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+﻿import React, { useState } from "react";
 import { ArrowUpToLine, Check, FolderOpen, Pencil, Play, RefreshCw, Trash2, X, Zap } from "lucide-react";
 import type { Project } from "../types";
 
@@ -56,7 +56,7 @@ export const ProjectsView: React.FC<Props> = ({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 bg-[#0D0F14]">
+    <div className="flex-1 overflow-y-auto p-6 bg-[#09090B]">
       <div className="max-w-5xl mx-auto space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -68,7 +68,7 @@ export const ProjectsView: React.FC<Props> = ({
           <button
             type="button"
             onClick={onRefresh}
-            className="px-3 py-1.5 rounded-xl bg-[#151821] hover:bg-[#1C2130] border border-[#232838] text-xs text-slate-200 flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-xl bg-[#111113] hover:bg-[#1C2130] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Обновить
@@ -76,13 +76,13 @@ export const ProjectsView: React.FC<Props> = ({
         </div>
 
         {renameErr && (
-          <div className="text-xs text-red-400 bg-red-950/30 border border-red-900/40 rounded-xl px-3 py-2">
+          <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-xl px-3 py-2">
             {renameErr}
           </div>
         )}
 
         {projects.length === 0 ? (
-          <div className="rounded-2xl border border-[#232838] bg-[#151821] p-10 text-center text-sm text-slate-500">
+          <div className="rounded-2xl border border-white/[0.07] bg-[#111113] p-10 text-center text-sm text-slate-500">
             Проектов пока нет. Запустите первую нарезку во вкладке «Студия».
           </div>
         ) : (
@@ -98,7 +98,7 @@ export const ProjectsView: React.FC<Props> = ({
               return (
                 <div
                   key={p.id}
-                  className="rounded-xl border border-[#232838] bg-[#151821] p-4 flex items-center justify-between gap-4 hover:border-slate-600 transition"
+                  className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 flex items-center justify-between gap-4 hover:border-slate-600 transition"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-2">
@@ -115,11 +115,11 @@ export const ProjectsView: React.FC<Props> = ({
                             value={draftTitle}
                             onChange={(e) => setDraftTitle(e.target.value)}
                             autoFocus
-                            className="flex-1 bg-[#0D0F14] border border-violet-500 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+                            className="flex-1 bg-[#09090B] border border-white/[0.16] rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
                           />
                           <button
                             type="submit"
-                            className="p-1 rounded-md bg-emerald-600 text-white"
+                            className="p-1 rounded-md bg-[#18181B] text-white"
                             title="Сохранить название"
                           >
                             <Check className="w-3.5 h-3.5" />
@@ -149,12 +149,12 @@ export const ProjectsView: React.FC<Props> = ({
                       <span
                         className={`text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${
                           p.status === "ready"
-                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                            ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
                             : p.status === "error" || p.status === "failed"
-                            ? "bg-red-500/15 border-red-500/40 text-red-300"
+                            ? "bg-red-500/15 border-white/[0.07] text-[#E57373]"
                             : p.status === "cancelled" || p.status === "interrupted"
-                            ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                            : "bg-violet-500/15 border-violet-500/40 text-violet-300"
+                            ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
+                            : "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
                         }`}
                       >
                         {isQueued && p.queue_position
@@ -188,7 +188,7 @@ export const ProjectsView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => void onPrioritizeProject(p.id, true)}
-                          className="px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-[#0D0F14] inline-flex items-center gap-1"
+                          className="px-2.5 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold text-[#09090B] inline-flex items-center gap-1"
                           title="Поставит текущую задачу на паузу с сохранением прогресса и сразу начнёт эту"
                         >
                           <Zap className="w-3.5 h-3.5" />
@@ -208,7 +208,7 @@ export const ProjectsView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => void onCancelProject(p.id)}
-                          className="p-2 rounded-xl bg-red-950/40 hover:bg-red-900/60 border border-red-800/40 text-red-300"
+                          className="p-2 rounded-xl bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[#E57373]"
                           title="Убрать из очереди"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -219,7 +219,7 @@ export const ProjectsView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => onResumeProject(p.id)}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white flex items-center gap-1.5"
+                        className="px-3 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-medium flex items-center gap-1.5"
                         title="Продолжить с места остановки"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
@@ -229,7 +229,7 @@ export const ProjectsView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => onOpenProject(p.id)}
-                      className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white flex items-center gap-1.5"
+                      className="px-3 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-medium flex items-center gap-1.5"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                       Открыть
@@ -237,7 +237,7 @@ export const ProjectsView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => onDeleteProject(p.id)}
-                      className="p-2 rounded-xl bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-slate-400 hover:text-red-400"
+                      className="p-2 rounded-xl bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-slate-400 hover:text-[#E57373]"
                       title="Удалить проект"
                     >
                       <Trash2 className="w-4 h-4" />

@@ -1,0 +1,834 @@
+﻿import React, { useEffect, useState } from "react";
+import {
+  BookmarkPlus,
+  Check,
+  Database,
+  Film,
+  Layers,
+  Loader2,
+  Play,
+  RefreshCw,
+  Scissors,
+  Sliders,
+  Sparkles,
+  Type,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import type { AssetsInfo, StudioConfig } from "../types";
+import { BannerControls } from "./BannerControls";
+import { ClipLivePreview } from "./ClipLivePreview";
+
+interface Props {
+  open: boolean;
+  mode?: "create" | "rerender";
+  targetClipCount?: number;
+  source: string;
+  initialConfig: StudioConfig;
+  assets: AssetsInfo | null;
+  onClose: () => void;
+  onOpenWebcamPicker: () => void;
+  onUploadBanner: (file: File) => Promise<void>;
+  onSavePreset: (name: string, config: StudioConfig) => Promise<void>;
+  onLaunch: (config: StudioConfig) => Promise<void>;
+}
+
+type WizardStep = "frame" | "subs" | "overlay" | "slicing";
+
+const STEPS: Array<{ id: WizardStep; label: string; icon: React.ReactNode }> = [
+  { id: "frame", label: "Формат и кадр", icon: <Film className="w-4 h-4" /> },
+  { id: "subs", label: "Субтитры", icon: <Type className="w-4 h-4" /> },
+  { id: "overlay", label: "Залипалка и баннер", icon: <Layers className="w-4 h-4" /> },
+  { id: "slicing", label: "Нарезка", icon: <Scissors className="w-4 h-4" /> },
+];
+
+export const SetupWizardModal: React.FC<Props> = ({
+  open,
+  mode = "create",
+  targetClipCount = 0,
+  source,
+  initialConfig,
+  assets,
+  onClose,
+  onOpenWebcamPicker,
+  onUploadBanner,
+  onSavePreset,
+  onLaunch,
+}) => {
+  const isRerender = mode === "rerender";
+  const visibleSteps = isRerender ? STEPS.filter((s) => s.id !== "slicing") : STEPS;
+  const [step, setStep] = useState<WizardStep>("frame");
+  const [draft, setDraft] = useState<StudioConfig>(initialConfig);
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState("");
+  const [cacheInfo, setCacheInfo] = useState<{ cached: boolean; height: number } | null>(null);
+
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [presetName, setPresetName] = useState("");
+  const [presetSavedMsg, setPresetSavedMsg] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setDraft(initialConfig);
+    setStep("frame");
+    setLaunchError("");
+    setPresetSavedMsg("");
+    setSavingPreset(false);
+    setPresetName("");
+  }, [open, initialConfig]);
+
+  useEffect(() => {
+    if (!open || isRerender) {
+      setCacheInfo(null);
+      return;
+    }
+    const clean = source.trim();
+    if (!clean || !/^https?:\/\//i.test(clean)) {
+      setCacheInfo(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .checkSourceCache(clean, draft.max_quality || "1080p")
+      .then((res) => {
+        if (!cancelled) setCacheInfo({ cached: res.cached, height: res.height });
+      })
+      .catch(() => {
+        if (!cancelled) setCacheInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isRerender, source, draft.max_quality]);
+
+  if (!open) return null;
+
+  const patch = (p: Partial<StudioConfig>) => {
+    setDraft((prev) => {
+      const next = { ...prev, ...p };
+      if (p.source_mode === "movies" && next.crop_mode === "split") {
+        next.crop_mode = "blur";
+      }
+      return next;
+    });
+  };
+
+  const handleSavePreset = async () => {
+    const clean = presetName.trim();
+    if (!clean) return;
+    try {
+      await onSavePreset(clean, draft);
+      setSavingPreset(false);
+      setPresetName("");
+      setPresetSavedMsg(`Пресет «${clean}» сохранён`);
+    } catch (e) {
+      setLaunchError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleLaunch = async () => {
+    setLaunchError("");
+    setLaunching(true);
+    try {
+      await onLaunch(draft);
+    } catch (e) {
+      setLaunchError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const retentionList = assets?.retention_presets || [];
+  const retentionVer = assets?.retention_preview_version || "1";
+  const fonts = assets?.fonts || ["Montserrat ExtraBold", "Montserrat Bold", "Inter Bold", "Roboto Bold"];
+  const accents = assets?.accents || [
+    { name: "Жёлтый", hex: "#FACC15" },
+    { name: "Белый", hex: "#FFFFFF" },
+    { name: "Голубой", hex: "#38BDF8" },
+    { name: "Зелёный", hex: "#4ADE80" },
+    { name: "Оранжевый", hex: "#FB923C" },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+      <div className="w-full max-w-5xl rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden max-h-[92vh]">
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-base font-medium text-[#F3F4F6] flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-[#F4F4F5]" />
+              {isRerender
+                ? `Настройка перерендера клипов (${targetClipCount})`
+                : "Настройка проекта перед запуском"}
+            </h2>
+            <div className="text-xs text-[#9CA3AF] truncate mt-0.5">{source}</div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {cacheInfo?.cached && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#4CC38A]/12 border border-[#4CC38A]/30 text-xs text-[#4CC38A]">
+                <Database className="w-3.5 h-3.5" />
+                Видео уже в кэше — запустится без повторной загрузки
+                {cacheInfo.height ? ` (${cacheInfo.height}p)` : ""}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-white/[0.06] transition-colors"
+              aria-label="Закрыть"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* 2-Column Body */}
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-[1fr_320px] min-h-0 overflow-hidden">
+          {/* Left: 4 Steps */}
+          <div className="flex flex-col min-h-0 border-r border-white/[0.08]">
+            {/* Step Tabs */}
+            <div className="px-6 pt-4 pb-3 border-b border-white/[0.08] flex flex-wrap gap-2">
+              {visibleSteps.map((s, idx) => {
+                const active = step === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setStep(s.id)}
+                    className={`px-3 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-2 border transition-colors ${
+                      active
+                        ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                        : "bg-transparent border-white/[0.06] text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    <span className={active ? "text-[#F4F4F5]" : "text-[#6B7280]"}>
+                      {idx + 1}.
+                    </span>
+                    {s.icon}
+                    <span>{s.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Step Content */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {step === "frame" && (
+                <>
+                  <div>
+                    <label className="block text-xs text-[#9CA3AF] mb-2">Тип контента</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          ["video", "Обычное видео"],
+                          ["stream_vod", "Стрим / VOD"],
+                          ["movies", "Фильм / Сериал"],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => patch({ source_mode: val })}
+                          className={`px-3 py-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                            draft.source_mode === val
+                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-[#9CA3AF] mb-2">Режим кадра 9:16</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          ["auto", "Умный кроп (трекинг лица)", "Камера следует за спикером"],
+                          ["blur", "16:9 на размытом фоне", "Сохраняет весь широкий кадр"],
+                          ["center", "Центральный кроп", "Быстрая обрезка по центру"],
+                          ...(draft.source_mode !== "movies"
+                            ? ([["split", "Вебка + экран", "Отдельная зона веб-камеры"]] as const)
+                            : []),
+                        ] as const
+                      ).map(([val, title, desc]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => patch({ crop_mode: val })}
+                          className={`p-3 rounded-xl border text-left transition-colors ${
+                            draft.crop_mode === val
+                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                          }`}
+                        >
+                          <div className="text-xs font-medium text-[#F3F4F6]">{title}</div>
+                          <div className="text-[11px] text-[#6B7280] mt-0.5">{desc}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {draft.crop_mode === "split" && draft.source_mode !== "movies" && (
+                    <div className="p-4 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-[#F3F4F6]">Зона веб-камеры</span>
+                        <button
+                          type="button"
+                          onClick={onOpenWebcamPicker}
+                          className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-xs text-[#F3F4F6]"
+                        >
+                          Выбрать на кадре
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-4">
+                        <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={draft.cam_top}
+                            onChange={(e) => patch({ cam_top: e.target.checked })}
+                            className="rounded accent-[#E4E4E7]"
+                          />
+                          Вебка сверху
+                        </label>
+                        <div className="flex-1 flex items-center gap-2">
+                          <span className="text-xs text-[#9CA3AF] shrink-0">Доля вебки:</span>
+                          <input
+                            type="range"
+                            min={20}
+                            max={55}
+                            value={draft.cam_pct}
+                            onChange={(e) => patch({ cam_pct: Number(e.target.value) })}
+                            className="flex-1"
+                          />
+                          <span className="text-xs text-[#F3F4F6] tabular-nums w-9 text-right">
+                            {draft.cam_pct}%
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {draft.source_mode === "movies" && (
+                    <div className="space-y-3">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draft.movie_autocrop !== false}
+                          onChange={(e) => patch({ movie_autocrop: e.target.checked })}
+                          className="rounded accent-[#E4E4E7]"
+                        />
+                        Автоматически удалять чёрные полосы (letterbox)
+                      </label>
+
+                      <div className="p-3.5 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[#F4F4F5]">Плашка номера части</span>
+                          <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draft.part_badge_enabled !== false && draft.movie_part_badge !== false}
+                              onChange={(e) =>
+                                patch({
+                                  part_badge_enabled: e.target.checked,
+                                  movie_part_badge: e.target.checked,
+                                })
+                              }
+                              className="rounded accent-[#E4E4E7]"
+                            />
+                            Показывать «{draft.part_badge_prefix || "Часть"} N»
+                          </label>
+                        </div>
+
+                        {draft.part_badge_enabled !== false && draft.movie_part_badge !== false && (
+                          <div className="space-y-3 pt-1">
+                            <div className="grid grid-cols-2 gap-3">
+                              <div>
+                                <label className="block text-[11px] text-[#9CA3AF] mb-1">Текст</label>
+                                <input
+                                  type="text"
+                                  value={draft.part_badge_prefix ?? "Часть"}
+                                  onChange={(e) => patch({ part_badge_prefix: e.target.value })}
+                                  placeholder="Часть"
+                                  className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-xs text-[#F4F4F5]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-[#9CA3AF] mb-1">Начать с №</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={draft.part_start_number ?? draft.movie_start_part ?? 1}
+                                  onChange={(e) => {
+                                    const num = Math.max(1, Number(e.target.value) || 1);
+                                    patch({ part_start_number: num, movie_start_part: num });
+                                  }}
+                                  className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-xs text-[#F4F4F5] tabular-nums"
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <div className="flex justify-between text-[11px] mb-1 tabular-nums">
+                                <span className="text-[#9CA3AF]">Положение Y (можно перетащить на превью)</span>
+                                <span className="text-[#F4F4F5]">{draft.part_badge_y ?? 140} px</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={40}
+                                max={1750}
+                                step={10}
+                                value={draft.part_badge_y ?? 140}
+                                onChange={(e) => patch({ part_badge_y: Number(e.target.value) })}
+                                className="w-full"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] text-[#9CA3AF] mb-1">Выравнивание по горизонтали</label>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                {(
+                                  [
+                                    ["left", "Слева"],
+                                    ["center", "Центр"],
+                                    ["right", "Справа"],
+                                  ] as const
+                                ).map(([al, lbl]) => (
+                                  <button
+                                    key={al}
+                                    type="button"
+                                    onClick={() => patch({ part_badge_x_align: al, part_badge_x: null })}
+                                    className={`px-2 py-1.5 rounded-lg border text-xs transition-colors ${
+                                      (draft.part_badge_x_align || "center") === al && draft.part_badge_x == null
+                                        ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
+                                        : "bg-[#111113] border-white/[0.08] text-[#9CA3AF]"
+                                    }`}
+                                  >
+                                    {lbl}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {step === "subs" && (
+                <>
+                  <div>
+                    <label className="block text-xs text-[#9CA3AF] mb-2">Режим субтитров</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(["Караоке", "Фразы", "Выкл"] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => patch({ sub_style: st })}
+                          className={`px-3 py-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                            draft.sub_style === st
+                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {draft.sub_style !== "Выкл" && (
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs text-[#9CA3AF] mb-1.5">Шрифт</label>
+                        <select
+                          value={draft.sub_font}
+                          onChange={(e) => patch({ sub_font: e.target.value })}
+                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6]"
+                        >
+                          {fonts.map((f) => (
+                            <option key={f} value={f}>
+                              {f}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs text-[#9CA3AF] mb-1.5">Модель Whisper</label>
+                        <select
+                          value={draft.sub_model}
+                          onChange={(e) => patch({ sub_model: e.target.value })}
+                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6]"
+                        >
+                          <option value="tiny">tiny (быстрее)</option>
+                          <option value="base">base</option>
+                          <option value="small">small (рекомендуется)</option>
+                          <option value="medium">medium (точнее)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-xs mb-1">
+                          <span className="text-[#9CA3AF]">Размер шрифта</span>
+                          <span className="text-[#F3F4F6] tabular-nums">{draft.sub_size} px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={56}
+                          max={136}
+                          step={2}
+                          value={draft.sub_size}
+                          onChange={(e) => patch({ sub_size: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-xs mb-1">
+                          <span className="text-[#9CA3AF]">Высота по вертикали</span>
+                          <span className="text-[#F3F4F6] tabular-nums">{draft.sub_margin_v} px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={120}
+                          max={850}
+                          step={10}
+                          value={draft.sub_margin_v}
+                          onChange={(e) => patch({ sub_margin_v: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </div>
+
+                      <div className="col-span-2">
+                        <label className="block text-xs text-[#9CA3AF] mb-2">Подсветка активного слова</label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {accents.map((a) => (
+                            <button
+                              key={a.name}
+                              type="button"
+                              onClick={() => patch({ sub_accent: a.name })}
+                              className={`px-3 py-1.5 rounded-lg border text-xs inline-flex items-center gap-2 transition-colors ${
+                                draft.sub_accent === a.name
+                                  ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                                  : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                              }`}
+                            >
+                              <span
+                                className="w-3 h-3 rounded-full border border-white/20"
+                                style={{ backgroundColor: a.hex }}
+                              />
+                              {a.name}
+                            </button>
+                          ))}
+                          <label className="ml-auto inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draft.sub_caps}
+                              onChange={(e) => patch({ sub_caps: e.target.checked })}
+                              className="rounded accent-[#E4E4E7]"
+                            />
+                            Заглавные (CAPS)
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {step === "overlay" && (
+                <>
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="text-xs text-[#9CA3AF]">Залипалка снизу (Retention)</label>
+                      {draft.retention_preset && (
+                        <button
+                          type="button"
+                          onClick={() => patch({ retention_preset: "" })}
+                          className="text-xs text-[#9CA3AF] hover:text-[#F3F4F6]"
+                        >
+                          Выключить
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => patch({ retention_preset: "" })}
+                        className={`p-2 rounded-xl border text-center text-xs transition-colors ${
+                          !draft.retention_preset
+                            ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                            : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                        }`}
+                      >
+                        <div className="h-12 rounded-lg bg-white/[0.04] flex items-center justify-center text-[11px] mb-1.5">
+                          Без залипалки
+                        </div>
+                        Выкл
+                      </button>
+                      {retentionList.map((rp) => (
+                        <button
+                          key={rp.id}
+                          type="button"
+                          onClick={() => patch({ retention_preset: rp.id })}
+                          className={`p-2 rounded-xl border text-left transition-colors ${
+                            draft.retention_preset === rp.id
+                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                          }`}
+                        >
+                          <div className="h-12 rounded-lg overflow-hidden bg-[#09090B] mb-1.5">
+                            <img
+                              src={`/api/retention/preview/${encodeURIComponent(rp.id)}?v=${retentionVer}`}
+                              alt={rp.name}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="text-[11px] font-medium truncate text-[#F3F4F6]">{rp.name}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <BannerControls
+                    value={draft}
+                    fallback={draft}
+                    banners={assets?.banners || []}
+                    onChange={patch}
+                    onUploadBanner={onUploadBanner}
+                  />
+                </>
+              )}
+
+              {step === "slicing" && (
+                <div className="space-y-4">
+                  {draft.source_mode === "movies" ? (
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="col-span-2 flex gap-2">
+                        {(
+                          [
+                            ["parts", "Последовательно на части"],
+                            ["highlights", "ИИ-выборка моментов"],
+                          ] as const
+                        ).map(([m, label]) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => patch({ movie_split_mode: m })}
+                            className={`flex-1 px-3 py-2 rounded-xl border text-xs font-medium ${
+                              (draft.movie_split_mode || "parts") === m
+                                ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                                : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[#9CA3AF] mb-1">Длина части (сек)</label>
+                        <input
+                          type="number"
+                          min={20}
+                          max={180}
+                          value={draft.movie_part_len ?? 75}
+                          onChange={(e) => patch({ movie_part_len: Number(e.target.value) || 75 })}
+                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6] tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[#9CA3AF] mb-1">Начать с части №</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={draft.movie_start_part ?? 1}
+                          onChange={(e) => patch({ movie_start_part: Math.max(1, Number(e.target.value) || 1) })}
+                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6] tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-xs text-[#9CA3AF] mb-2">Поиск моментов</label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {(
+                            [
+                              ["ai", "ИИ-поиск моментов", "Выбор лучших сцен по смыслу и речи"],
+                              ["local", "Автопоиск (без ИИ)", "Энергия звука + ключевые фразы"],
+                              ["duration", "Равномерно по длине", "Режет видео подряд равными клипами"],
+                              ["timecodes", "Свои таймкоды", "Ручной список интервалов"],
+                            ] as const
+                          ).map(([val, title, desc]) => (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => patch({ mode: val })}
+                              className={`p-3 rounded-xl border text-left transition-colors ${
+                                draft.mode === val
+                                  ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                                  : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                              }`}
+                            >
+                              <div className="text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5">
+                                {val === "ai" && <Sparkles className="w-3.5 h-3.5 text-[#F4F4F5]" />}
+                                {title}
+                              </div>
+                              <div className="text-[11px] text-[#6B7280] mt-0.5">{desc}</div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {draft.mode === "timecodes" ? (
+                        <div>
+                          <label className="block text-xs text-[#9CA3AF] mb-1.5">
+                            Таймкоды (каждый интервал с новой строки)
+                          </label>
+                          <textarea
+                            rows={4}
+                            value={draft.timecodes}
+                            onChange={(e) => patch({ timecodes: e.target.value })}
+                            className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6] font-mono"
+                          />
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-4">
+                          <div>
+                            <div className="flex justify-between text-xs mb-1">
+                              <span className="text-[#9CA3AF]">Количество клипов</span>
+                              <span className="text-[#F3F4F6] tabular-nums">{draft.ai_count}</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={1}
+                              max={15}
+                              value={draft.ai_count}
+                              onChange={(e) => patch({ ai_count: Number(e.target.value) })}
+                              className="w-full"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-xs mb-1">
+                              <span className="text-[#9CA3AF]">Целевая длина клипа</span>
+                              <span className="text-[#F3F4F6] tabular-nums">{draft.clip_len} сек</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={15}
+                              max={120}
+                              step={5}
+                              value={draft.clip_len}
+                              onChange={(e) => patch({ clip_len: Number(e.target.value) })}
+                              className="w-full"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  <div>
+                    <label className="block text-xs text-[#9CA3AF] mb-1.5">Качество скачивания исходника</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(["720p", "1080p", "max"] as const).map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => patch({ max_quality: q })}
+                          className={`px-3 py-2 rounded-lg border text-xs font-medium ${
+                            (draft.max_quality || "1080p") === q
+                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                          }`}
+                        >
+                          {q === "max" ? "Максимум" : q}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Live 9:16 Preview */}
+          <div className="p-6 bg-[#09090B] flex flex-col items-center justify-center">
+            <div className="text-xs font-medium text-[#9CA3AF] mb-3">Предпросмотр макета 9:16</div>
+            <ClipLivePreview config={draft} assets={assets} onChange={patch} />
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="px-6 py-4 border-t border-white/[0.08] bg-[#111113] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            {savingPreset ? (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  placeholder="Название пресета"
+                  className="bg-[#09090B] border border-white/[0.12] rounded-lg px-3 py-1.5 text-xs text-[#F3F4F6] w-48"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSavePreset()}
+                  className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-xs text-[#F3F4F6] inline-flex items-center gap-1"
+                >
+                  <Check className="w-3.5 h-3.5 text-[#F4F4F5]" />
+                  Сохранить
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSavingPreset(false)}
+                  className="px-2 py-1.5 text-xs text-[#9CA3AF] hover:text-[#F3F4F6]"
+                >
+                  Отмена
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSavingPreset(true)}
+                className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5 text-[#F4F4F5]" />
+                Сохранить как пресет
+              </button>
+            )}
+            {presetSavedMsg && (
+              <span className="text-xs text-[#4CC38A]">{presetSavedMsg}</span>
+            )}
+            {launchError && <span className="text-xs text-[#E5484D]">{launchError}</span>}
+          </div>
+
+          <button
+            type="button"
+            disabled={launching}
+            onClick={() => void handleLaunch()}
+            className="px-5 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60"
+          >
+            {launching ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : isRerender ? (
+              <RefreshCw className="w-4 h-4" />
+            ) : (
+              <Play className="w-4 h-4 fill-current" />
+            )}
+            {isRerender
+              ? `Перерендерить клипы (${targetClipCount})`
+              : "Запустить скачивание и нарезку"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

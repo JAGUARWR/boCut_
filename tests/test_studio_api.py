@@ -92,10 +92,12 @@ class TestStudioApi(unittest.TestCase):
         put_resp = self.client.put("/api/presets", json={"name": "Игровой канал", "config": cfg})
         self.assertEqual(put_resp.status_code, 200)
         presets = self.client.get("/api/presets").json()["presets"]
-        self.assertEqual(len(presets), 1)
-        self.assertEqual(presets[0]["name"], "Игровой канал")
-        self.assertEqual(presets[0]["config"]["sub_accent"], "Голубой")
-        self.assertEqual(presets[0]["config"]["banner_y"], 510)
+        user_presets = [p for p in presets if not p.get("builtin")]
+        self.assertEqual(len(presets), 4)
+        self.assertEqual(len(user_presets), 1)
+        self.assertEqual(user_presets[0]["name"], "Игровой канал")
+        self.assertEqual(user_presets[0]["config"]["sub_accent"], "Голубой")
+        self.assertEqual(user_presets[0]["config"]["banner_y"], 510)
 
     def test_settings_masks_secrets_and_does_not_overwrite_masked(self):
         env_path = self.tmp / ".env"
@@ -162,7 +164,8 @@ class TestStudioApi(unittest.TestCase):
         graph = processor.build_filter_complex("split", job_cfg.banner, split=job_cfg.split)
         self.assertIn("overlay=x=(W-w)/2:y=(H-h)/2-500:format=auto", graph)
         self.assertIn("scale=810:-2", graph)
-        self.assertIn("colorkey=0x00FF00", graph)
+        self.assertIn("chromakey=", graph)
+        self.assertIn("despill=type=green", graph)
 
     def test_progress_speed_formatting(self):
         msg, frac = downloader._format_dl_status(

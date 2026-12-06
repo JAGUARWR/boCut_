@@ -60,6 +60,14 @@ class StudioDB:
             finally:
                 conn.close()
 
+    @contextmanager
+    def _read_conn(self):
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
     def _init_schema(self) -> None:
         with self._tx() as conn:
             conn.executescript(
@@ -240,6 +248,7 @@ class StudioDB:
             "id": row["id"],
             "name": row["name"],
             "config": _loads(row["config_json"], {}),
+            "builtin": False,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -269,12 +278,12 @@ class StudioDB:
         return self._row_to_project(row)
 
     def get_project(self, project_id: str) -> dict | None:
-        with self._tx() as conn:
+        with self._read_conn() as conn:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         return self._row_to_project(row) if row else None
 
     def list_projects(self) -> list[dict]:
-        with self._tx() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 """
                 SELECT p.*, COUNT(c.id) AS clip_count,
@@ -338,7 +347,7 @@ class StudioDB:
         return cur.rowcount > 0
 
     def recover_zombie_projects(self) -> int:
-        """Переводит зависшие задачи прошлой сессии в статус 'interrupted' (чекпоинты сохраняются)."""
+        """Переводит зависшие задачи прошлой сессии в статус 'interrupted' и сбрасывает зомби-клипы."""
         with self._tx() as conn:
             cur = conn.execute(
                 """
@@ -349,6 +358,21 @@ class StudioDB:
                 WHERE status NOT IN ('ready', 'error', 'failed', 'cancelled', 'interrupted')
                 """
             )
+            stuck_clips = conn.execute(
+                "SELECT id, mp4_path FROM clips WHERE status IN ('rendering', 'queued', 'pending')"
+            ).fetchall()
+            for row in stuck_clips:
+                mp4 = str(row["mp4_path"] or "").strip()
+                has_file = bool(mp4 and Path(mp4).is_file())
+                conn.execute(
+                    "UPDATE clips SET status = ?, error_text = ?, updated_at = ? WHERE id = ?",
+                    (
+                        "ready" if has_file else "error",
+                        "" if has_file else "Прервано при перезапуске",
+                        _now_iso(),
+                        row["id"],
+                    ),
+                )
             return int(cur.rowcount or 0)
 
     def sync_queue_orders(self, ordered_project_ids: list[str]) -> None:
@@ -414,7 +438,7 @@ class StudioDB:
         return [self._row_to_clip(r) for r in rows]
 
     def list_clips(self, project_id: str) -> list[dict]:
-        with self._tx() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM clips WHERE project_id = ? ORDER BY index_num ASC",
                 (project_id,),
@@ -422,12 +446,12 @@ class StudioDB:
         return [self._row_to_clip(r) for r in rows]
 
     def get_clip(self, clip_id: str) -> dict | None:
-        with self._tx() as conn:
+        with self._read_conn() as conn:
             row = conn.execute("SELECT * FROM clips WHERE id = ?", (clip_id,)).fetchone()
         return self._row_to_clip(row) if row else None
 
     def get_clip_by_index(self, project_id: str, index_num: int) -> dict | None:
-        with self._tx() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT * FROM clips WHERE project_id = ? AND index_num = ?",
                 (project_id, index_num),
@@ -435,7 +459,7 @@ class StudioDB:
         return self._row_to_clip(row) if row else None
 
     def get_project_transcript(self, project_id: str) -> list[dict]:
-        with self._tx() as conn:
+        with self._read_conn() as conn:
             row = conn.execute("SELECT transcript_json FROM projects WHERE id = ?", (project_id,)).fetchone()
         if not row:
             return []
@@ -474,15 +498,92 @@ class StudioDB:
         return self._row_to_clip(row) if row else None
 
     # ---------------------------------------------------------------- presets
+    BUILTIN_PRESETS: tuple[dict[str, Any], ...] = (
+        {
+            "id": "builtin_stream_retention",
+            "name": "Стрим + залипалка",
+            "builtin": True,
+            "description": "Вебка + экран, караоке-субтитры и залипалка снизу",
+            "config": {
+                "source_mode": "stream_vod",
+                "mode": "local",
+                "crop_mode": "split",
+                "cam_top": True,
+                "cam_pct": 35,
+                "retention_preset": "ring_escape",
+                "sub_style": "Караоке",
+                "sub_caps": True,
+                "clip_len": 45,
+                "ai_count": 5,
+                "hybrid": True,
+            },
+        },
+        {
+            "id": "builtin_podcast_interview",
+            "name": "Подкаст / Интервью",
+            "builtin": True,
+            "description": "Умный кроп по лицу спикера, фразовые субтитры и ИИ-поиск моментов",
+            "config": {
+                "source_mode": "video",
+                "mode": "ai",
+                "crop_mode": "auto",
+                "retention_preset": "",
+                "sub_style": "Фразы",
+                "sub_caps": False,
+                "clip_len": 50,
+                "ai_count": 6,
+                "hybrid": True,
+            },
+        },
+        {
+            "id": "builtin_movie_parts",
+            "name": "Фильм (По порядку)",
+            "builtin": True,
+            "description": "Последовательная нарезка фильма на части с авто-удалением чёрных полос",
+            "config": {
+                "source_mode": "movies",
+                "mode": "duration",
+                "crop_mode": "blur",
+                "retention_preset": "",
+                "movie_autocrop": True,
+                "movie_split_mode": "parts",
+                "movie_part_len": 75,
+                "movie_start_min": 0,
+                "movie_start_part": 1,
+                "movie_part_badge": True,
+                "sub_style": "Фразы",
+                "sub_caps": False,
+            },
+        },
+    )
+
+    @classmethod
+    def _builtin_preset_map(cls) -> dict[str, dict[str, Any]]:
+        return {p["id"]: p for p in cls.BUILTIN_PRESETS}
+
     def list_presets(self) -> list[dict]:
+        builtins = [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "description": p.get("description", ""),
+                "config": dict(p["config"]),
+                "builtin": True,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+            }
+            for p in self.BUILTIN_PRESETS
+        ]
         with self._tx() as conn:
             rows = conn.execute("SELECT * FROM presets ORDER BY name COLLATE NOCASE ASC").fetchall()
-        return [self._row_to_preset(r) for r in rows]
+        return builtins + [self._row_to_preset(r) for r in rows]
 
     def save_preset(self, name: str, config: dict, preset_id: str | None = None) -> dict:
         clean_name = name.strip()
         if not clean_name:
             raise ValueError("Имя пресета не может быть пустым")
+        if preset_id and preset_id in self._builtin_preset_map():
+            raise PermissionError("Встроенный пресет нельзя перезаписать")
         now = _now_iso()
         with self._tx() as conn:
             existing = conn.execute(
@@ -506,7 +607,34 @@ class StudioDB:
             row = conn.execute("SELECT * FROM presets WHERE id = ?", (pid,)).fetchone()
         return self._row_to_preset(row)
 
+    def update_preset(
+        self,
+        preset_id: str,
+        *,
+        name: str | None = None,
+        config: dict | None = None,
+    ) -> dict | None:
+        if preset_id in self._builtin_preset_map():
+            raise PermissionError("Встроенный пресет нельзя редактировать")
+        now = _now_iso()
+        with self._tx() as conn:
+            row = conn.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchone()
+            if not row:
+                return None
+            new_name = name.strip() if name is not None else row["name"]
+            if not new_name:
+                raise ValueError("Имя пресета не может быть пустым")
+            new_cfg = _dumps(config) if config is not None else row["config_json"]
+            conn.execute(
+                "UPDATE presets SET name = ?, config_json = ?, updated_at = ? WHERE id = ?",
+                (new_name, new_cfg, now, preset_id),
+            )
+            updated = conn.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchone()
+        return self._row_to_preset(updated) if updated else None
+
     def delete_preset(self, preset_id: str) -> bool:
+        if preset_id in self._builtin_preset_map():
+            raise PermissionError("Встроенный пресет нельзя удалить")
         with self._tx() as conn:
             cur = conn.execute("DELETE FROM presets WHERE id = ?", (preset_id,))
         return cur.rowcount > 0

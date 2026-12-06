@@ -241,7 +241,7 @@ class TestMoviesMode(unittest.TestCase):
             )
             self.assertEqual(job_cfg.crop_mode, "blur")
             self.assertIsNone(job_cfg.split)
-            self.assertIsNone(job_cfg.retention_preset)
+            self.assertEqual(job_cfg.retention_preset, "ring_escape")
             self.assertTrue(job_cfg.movie_autocrop)
 
             captured_render: dict = {}

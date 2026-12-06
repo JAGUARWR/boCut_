@@ -175,7 +175,8 @@ def lookup_cached_video(
 
         req_h = parse_quality_height(max_quality)
         cached_h = int(meta.get("height") or 0)
-        if cached_h > 0 and req_h > cached_h:
+        cached_req_h = int(meta.get("requested_height") or 0)
+        if cached_h > 0 and req_h > cached_h and (cached_req_h == 0 or req_h > cached_req_h):
             return None
 
         dur, probed_h = _probe_video_info(ffprobe, video_file)
@@ -235,13 +236,15 @@ def store_cached_video(
             os.replace(staging, target)
 
         dur, probed_h = _probe_video_info(ffprobe, target)
-        height = probed_h or parse_quality_height(max_quality)
+        req_h = parse_quality_height(max_quality)
+        height = probed_h or req_h
         now = time.time()
         meta = {
             "key": key,
             "source_url": url,
             "title": title or (existing_meta or {}).get("title") or "",
             "height": int(height),
+            "requested_height": max(int(req_h), int((existing_meta or {}).get("requested_height") or 0)),
             "duration": round(float(dur), 3),
             "size_bytes": int(target.stat().st_size),
             "is_full": bool(is_full),

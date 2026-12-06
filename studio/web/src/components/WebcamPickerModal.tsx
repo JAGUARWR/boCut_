@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+﻿import React, { useEffect, useRef, useState } from "react";
 import { Check, Crosshair, KeyRound, Loader2, SkipForward, Wand2, X } from "lucide-react";
 import { api, isYoutubeAuthError } from "../api";
 
@@ -205,12 +205,12 @@ export const WebcamPickerModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl rounded-2xl border border-[#2A3045] bg-[#13161F] shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-black/75  flex items-center justify-center p-4">
+      <div className="w-full max-w-4xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-[#232838] flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Crosshair className="w-4 h-4 text-violet-400" />
+            <Crosshair className="w-4 h-4 text-[#F4F4F5]" />
             <span className="text-sm font-semibold text-white">Выделить вебку на кадре</span>
           </div>
           <button
@@ -223,13 +223,13 @@ export const WebcamPickerModal: React.FC<Props> = ({
         </div>
 
         {/* Toolbar */}
-        <div className="px-4 py-2.5 border-b border-[#232838]/70 bg-[#10131C] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-4 py-2.5 border-b border-white/[0.07]/70 bg-[#10131C] flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={loading}
               onClick={handleAutoDetect}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white transition"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 transition"
             >
               {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
               Авто-вебка
@@ -280,7 +280,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
               />
               {/* Selected Webcam Box */}
               <div
-                className="pointer-events-none absolute border-2 border-emerald-400 bg-emerald-400/15 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
+                className="pointer-events-none absolute border-2 border-white/[0.12] bg-[#18181B] shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
                 style={{
                   left: `${region[0] * 100}%`,
                   top: `${region[1] * 100}%`,
@@ -288,7 +288,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
                   height: `${region[3] * 100}%`,
                 }}
               >
-                <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-emerald-500 text-[#07130C] text-[10px] font-bold whitespace-nowrap">
+                <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[#18181B] text-[#07130C] text-[10px] font-bold whitespace-nowrap">
                   Вебка ({Math.round(region[2] * 100)}%×{Math.round(region[3] * 100)}%)
                 </span>
               </div>
@@ -297,24 +297,24 @@ export const WebcamPickerModal: React.FC<Props> = ({
             <div className="flex flex-col items-center gap-3 text-slate-400 text-xs py-10 max-w-md text-center">
               {loading || ytAuthLoading ? (
                 <>
-                  <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
+                  <Loader2 className="w-6 h-6 animate-spin text-[#F4F4F5]" />
                   <span>{status || "Захватываю кадр…"}</span>
                 </>
               ) : ytNeedAuth || isYoutubeAuthError(error) ? (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 space-y-3 text-left">
-                  <div className="text-xs font-medium text-amber-200 leading-relaxed">
+                <div className="rounded-xl border border-white/[0.12] bg-[#18181B] p-4 space-y-3 text-left">
+                  <div className="text-xs font-medium text-[#D4D4D8] leading-relaxed">
                     YouTube запросил проверку на бота. Войдите один раз — дальше приложение будет подтягивать всё само.
                   </div>
                   <button
                     type="button"
                     disabled={ytAuthLoading}
                     onClick={handleYoutubeLoginAndRetry}
-                    className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-[#0D0F14] font-semibold text-xs flex items-center justify-center gap-2 transition"
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 text-[#09090B] font-semibold text-xs flex items-center justify-center gap-2 transition"
                   >
                     {ytAuthLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
                     {ytAuthLoading ? "Открываем окно входа…" : "🔑 Войти в YouTube"}
                   </button>
-                  {error && <div className="text-[11px] text-red-300">{error}</div>}
+                  {error && <div className="text-[11px] text-[#E57373]">{error}</div>}
                 </div>
               ) : (
                 <span>{error || "Кадр не загружен"}</span>
@@ -323,7 +323,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
           )}
 
           <div className="mt-3 w-full flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className={error ? "text-red-400" : "text-slate-300"}>
+            <span className={error ? "text-[#E57373]" : "text-slate-300"}>
               {error || status || "Зажмите левую кнопку мыши и растяните рамку вокруг вебки."}
             </span>
             <span className="font-mono text-[11px] text-slate-400">
@@ -333,7 +333,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 border-t border-[#232838] bg-[#13161F] flex items-center justify-end gap-2">
+        <div className="px-4 py-3 border-t border-white/[0.07] bg-[#111113] flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -345,7 +345,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
             type="button"
             disabled={!frameUrl}
             onClick={() => onApply(region, frameUrl)}
-            className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition"
+            className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 transition"
           >
             <Check className="w-3.5 h-3.5" />
             Применить вебку

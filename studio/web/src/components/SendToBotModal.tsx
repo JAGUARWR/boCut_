@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Loader2,
@@ -123,9 +123,9 @@ export const SendToBotModal: React.FC<Props> = ({
   const pct = job && job.total > 0 ? Math.round(((job.done + job.failed) / job.total) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-black/75  flex items-center justify-center p-4">
       <div className="w-full max-w-2xl rounded-2xl bg-[#141722] border border-[#2A3044] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
-        <div className="px-5 py-4 border-b border-[#232838] flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/40 flex items-center justify-center text-sky-400">
               <Send className="w-4 h-4" />
@@ -148,7 +148,7 @@ export const SendToBotModal: React.FC<Props> = ({
 
         <div className="p-5 overflow-y-auto space-y-4">
           {error && (
-            <div className="rounded-xl bg-red-950/50 border border-red-700/60 px-3.5 py-2.5 text-xs text-red-200 flex items-center justify-between gap-2">
+            <div className="rounded-xl bg-[#18181B] border border-white/[0.07] px-3.5 py-2.5 text-xs text-[#D4D4D8] hover:text-[#E57373] flex items-center justify-between gap-2">
               <span>{error}</span>
               {(error.includes("TG_BOT_TOKEN") || error.includes("TG_ALLOWED_USER_IDS")) && (
                 <button
@@ -173,7 +173,7 @@ export const SendToBotModal: React.FC<Props> = ({
               disabled={Boolean(job)}
               onChange={(e) => setProjectName(e.target.value)}
               placeholder="Например: Evelone — Лучшие моменты стрима"
-              className="w-full px-3 py-2 rounded-xl bg-[#0D0F14] border border-[#232838] text-xs text-white focus:outline-none focus:border-sky-500 disabled:opacity-60"
+              className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white focus:outline-none focus:border-sky-500 disabled:opacity-60"
             />
           </div>
 
@@ -187,7 +187,7 @@ export const SendToBotModal: React.FC<Props> = ({
               disabled={Boolean(job)}
               onChange={(e) => setHashtagsTemplate(e.target.value)}
               placeholder="#shorts #reels #нарезка"
-              className="w-full px-3 py-2 rounded-xl bg-[#0D0F14] border border-[#232838] text-xs text-white focus:outline-none focus:border-sky-500 disabled:opacity-60"
+              className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white focus:outline-none focus:border-sky-500 disabled:opacity-60"
             />
           </div>
 
@@ -216,7 +216,7 @@ export const SendToBotModal: React.FC<Props> = ({
                 </div>
               )}
             </div>
-            <div className="max-h-52 overflow-y-auto rounded-xl border border-[#232838] bg-[#0D0F14] divide-y divide-[#1A1F2E]">
+            <div className="max-h-52 overflow-y-auto rounded-xl border border-white/[0.07] bg-[#09090B] divide-y divide-[#1A1F2E]">
               {readyClips.length === 0 ? (
                 <div className="p-4 text-center text-xs text-slate-500">
                   В проекте пока нет готовых MP4-клипов.
@@ -246,13 +246,13 @@ export const SendToBotModal: React.FC<Props> = ({
                       <span className="shrink-0 text-[11px]">
                         {jobItem ? (
                           jobItem.status === "sent" ? (
-                            <span className="text-emerald-400">✓ Отправлен</span>
+                            <span className="text-[#D4D4D8]">✓ Отправлен</span>
                           ) : jobItem.status === "uploading" ? (
                             <span className="text-sky-400 inline-flex items-center gap-1">
                               <Loader2 className="w-3 h-3 animate-spin" /> Загрузка…
                             </span>
                           ) : jobItem.status === "error" ? (
-                            <span className="text-red-400" title={jobItem.error}>
+                            <span className="text-[#E57373]" title={jobItem.error}>
                               Ошибка
                             </span>
                           ) : (
@@ -272,10 +272,10 @@ export const SendToBotModal: React.FC<Props> = ({
           </div>
 
           {job && (
-            <div className="rounded-xl bg-[#0D0F14] border border-[#232838] p-3.5 space-y-2">
+            <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-white flex items-center gap-1.5">
-                  {job.status === "done" && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+                  {job.status === "done" && <CheckCircle2 className="w-4 h-4 text-[#D4D4D8]" />}
                   {job.status === "running" && <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />}
                   {job.status === "done"
                     ? `Отправлено в Telegram (${job.tag})`
@@ -293,7 +293,7 @@ export const SendToBotModal: React.FC<Props> = ({
                     job.status === "error"
                       ? "bg-red-500"
                       : job.status === "done"
-                      ? "bg-emerald-500"
+                      ? "bg-[#18181B]"
                       : "bg-sky-500"
                   }`}
                   style={{ width: `${pct}%` }}
@@ -303,7 +303,7 @@ export const SendToBotModal: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-[#232838] flex items-center justify-end gap-2 bg-[#11131B]">
+        <div className="px-5 py-3.5 border-t border-white/[0.07] flex items-center justify-end gap-2 bg-[#11131B]">
           {isRunning ? (
             <button
               type="button"

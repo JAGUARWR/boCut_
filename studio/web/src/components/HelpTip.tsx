@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+﻿import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 interface Props {
@@ -79,7 +79,7 @@ export const HelpTip: React.FC<Props> = ({ title, children }) => {
         }}
         className={`w-4 h-4 rounded-full inline-flex items-center justify-center text-[10px] font-bold border transition select-none ${
           open
-            ? "bg-violet-600/30 border-violet-400 text-violet-200"
+            ? "bg-[#FAFAFA] border-white/[0.16] text-[#09090B]"
             : "bg-[#181C27] border-[#2C3347] text-slate-400 hover:text-slate-200 hover:border-slate-500"
         }`}
       >

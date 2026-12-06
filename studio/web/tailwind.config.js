@@ -4,13 +4,15 @@ export default {
     extend: {
       colors: {
         studio: {
-          bg: "#0D0F14",
-          panel: "#151821",
-          card: "#191D28",
-          border: "#232838",
-          accent: "#7C3AED",
-          accentHover: "#8B5CF6",
-          green: "#22C55E",
+          bg: "#09090B",
+          panel: "#111113",
+          card: "#18181B",
+          raised: "#222226",
+          border: "rgba(255, 255, 255, 0.07)",
+          accent: "#FAFAFA",
+          accentHover: "#E4E4E7",
+          green: "#6EE7B7",
+          red: "#E57373",
         },
       },
     },

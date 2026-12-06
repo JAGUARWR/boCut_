@@ -103,6 +103,7 @@ def _build_clip_ass(
     job_cfg,
     time_offset: float = 0.0,
     top_badge: str | None = None,
+    timed_plan: tuple[float, float] | None = None,
 ) -> tuple[Path | None, Path | None]:
     """Собирает ASS-файл для одного клипа из сохранённых words_json без повторного Whisper."""
     hook_cfg = (
@@ -142,10 +143,41 @@ def _build_clip_ass(
         if str(w.get("word") or "").strip()
     ]
 
-    duration = max(0.2, clip_end - clip_start)
+    pause_dur = 0.0
+    if timed_plan is not None and job_cfg.banner is not None and getattr(job_cfg.banner, "pause_video", False):
+        pause_dur = max(0.0, float(timed_plan[1]) - float(timed_plan[0]))
+        insert_abs = clip_start + float(timed_plan[0])
+        shifted_words: list[transcriber.Word] = []
+        for w in words:
+            if w.start >= insert_abs:
+                shifted_words.append(
+                    transcriber.Word(
+                        round(w.start + pause_dur, 3),
+                        round(w.end + pause_dur, 3),
+                        w.text,
+                        hidden=w.hidden,
+                        censored=w.censored,
+                    )
+                )
+            elif w.end > insert_abs:
+                shifted_words.append(
+                    transcriber.Word(
+                        w.start,
+                        round(max(w.start + 0.05, insert_abs), 3),
+                        w.text,
+                        hidden=w.hidden,
+                        censored=w.censored,
+                    )
+                )
+            else:
+                shifted_words.append(w)
+        words = shifted_words
+
+    eff_end = clip_end + pause_dur
+    duration = max(0.2, eff_end - clip_start)
     if job_cfg.subs_enabled and words:
         if job_cfg.sub_style == "Караоке":
-            cues = transcriber.build_karaoke_cues(words, clip_start, clip_end)
+            cues = transcriber.build_karaoke_cues(words, clip_start, eff_end)
             transcriber.write_ass_karaoke(
                 cues,
                 ass_path,
@@ -163,7 +195,7 @@ def _build_clip_ass(
             transcriber.write_ass_events(
                 events,
                 clip_start,
-                clip_end,
+                eff_end,
                 ass_path,
                 margin_v=margin_v,
                 font_name=font,
@@ -241,6 +273,9 @@ class JobManager:
         self._batch_rerender_jobs: dict[str, dict[str, Any]] = {}
         self._batch_rerender_cancels: dict[str, threading.Event] = {}
         self._batch_rerender_renderers: dict[str, Renderer] = {}
+        self._batch_rerender_payloads: dict[tuple[str, int], tuple[list[str], dict[str, Any], threading.Event, Renderer]] = {}
+        self._single_rerender_targets: dict[str, tuple[threading.Event, Renderer]] = {}
+        self._single_rerender_payloads: dict[tuple[str, int], tuple[threading.Event, Renderer]] = {}
         self._resume_flags: dict[tuple[str, int], bool] = {}
 
         recovered = self.db.recover_zombie_projects()
@@ -363,7 +398,7 @@ class JobManager:
         return tok, [pid for pid, _ in self._pending_queue]
 
     def _pending_ids_locked(self) -> list[str]:
-        return [pid for pid, _ in self._pending_queue]
+        return [pid for pid, _ in self._pending_queue if not str(pid).startswith(("rr:", "sr:"))]
 
     def _append_log(self, project_id: str, message: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -694,6 +729,17 @@ class JobManager:
             evs, renderers, procs = self._collect_project_targets_locked(
                 project_id, mark_interrupted=False
             )
+            # Отменяем также активные/ожидающие одиночные перерендеры клипов этого проекта
+            for c in self.db.list_clips(project_id):
+                sr_key = f"sr:{c['id']}"
+                self._pending_queue = [
+                    it for it in self._pending_queue
+                    if not (it[0] == sr_key and (self._single_rerender_payloads.pop(it, None) is not None or True))
+                ]
+                pair = self._single_rerender_targets.get(str(c["id"]))
+                if pair is not None:
+                    evs.append(pair[0])
+                    renderers.append(pair[1])
             # Инвалидируем текущий run_token, чтобы старый поток не мог перезаписать финальный статус или мешать новому resume
             self._run_tokens[project_id] = self._run_tokens.get(project_id, 0) + 1
             snapshot = self._pending_ids_locked()
@@ -717,13 +763,24 @@ class JobManager:
                         self._cond.wait()
                     key = self._pending_queue.pop(0)
                     project_id, run_token = key
+                    batch_payload = self._batch_rerender_payloads.pop(key, None)
+                    single_payload = self._single_rerender_payloads.pop(key, None)
                     snapshot = self._pending_ids_locked()
                     self._active_project_id = project_id
                     self._active_token = key
                     self._cond.notify_all()
                 self.db.sync_queue_orders(snapshot)
                 try:
-                    self._run_project(project_id, run_token)
+                    if batch_payload is not None:
+                        real_pid = str(project_id).removeprefix("rr:")
+                        clip_ids, clean_ov, ev, renderer = batch_payload
+                        self._run_batch_rerender(real_pid, clip_ids, clean_ov, ev, renderer)
+                    elif single_payload is not None:
+                        real_cid = str(project_id).removeprefix("sr:")
+                        ev, renderer = single_payload
+                        self._do_rerender_clip(real_cid, ev, renderer)
+                    else:
+                        self._run_project(project_id, run_token)
                 except Exception:
                     log.exception("Сбой в очереди проектов (%s)", project_id)
                 finally:
@@ -1049,134 +1106,115 @@ class JobManager:
         merged_overrides = dict(clip.get("overrides") or {})
         if overrides:
             merged_overrides.update(overrides)
-        updated = self.db.update_clip(clip_id, status="rendering", overrides=merged_overrides, error_text="")
-        self._light_pool.submit(self._do_rerender_clip, clip_id)
+        self._ensure_worker_alive()
+        ev = threading.Event()
+        rend = Renderer()
+        sr_key = f"sr:{clip_id}"
+        with self._cond:
+            busy = bool(self._active_project_id is not None or len(self._pending_queue) > 0)
+            init_status = "queued" if busy else "rendering"
+            prev = self._single_rerender_targets.get(clip_id)
+            if prev is not None:
+                prev[0].set()
+                prev[1].cancel()
+            self._pending_queue = [
+                it for it in self._pending_queue
+                if not (it[0] == sr_key and (self._single_rerender_payloads.pop(it, None) is not None or True))
+            ]
+            tok = self._run_tokens.get(sr_key, 0) + 1
+            self._run_tokens[sr_key] = tok
+            q_item = (sr_key, tok)
+            self._single_rerender_targets[clip_id] = (ev, rend)
+            self._single_rerender_payloads[q_item] = (ev, rend)
+            self._pending_queue.append(q_item)
+            updated = self.db.update_clip(clip_id, status=init_status, overrides=merged_overrides, error_text="")
+            self._cond.notify_all()
         return updated
 
-    def _do_rerender_clip(self, clip_id: str) -> None:
+    def cancel_clip_rerender(self, clip_id: str) -> dict | None:
+        sr_key = f"sr:{clip_id}"
+        with self._cond:
+            pair = self._single_rerender_targets.get(clip_id)
+            if pair is not None:
+                pair[0].set()
+                pair[1].cancel()
+            kept: list[tuple[str, int]] = []
+            for it in self._pending_queue:
+                if it[0] == sr_key:
+                    self._single_rerender_payloads.pop(it, None)
+                else:
+                    kept.append(it)
+            self._pending_queue = kept
+            self._cond.notify_all()
         clip = self.db.get_clip(clip_id)
-        if not clip:
-            return
-        proj = self.db.get_project(clip["project_id"])
-        if not proj:
-            return
+        if clip and clip.get("status") in ("rendering", "queued"):
+            mp4 = str(clip.get("mp4_path") or "").strip()
+            new_st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
+            return self.db.update_clip(clip_id, status=new_st, error_text="Перерендер отменён")
+        return clip
+
+    def _do_rerender_clip(
+        self,
+        clip_id: str,
+        cancel_event: threading.Event | None = None,
+        renderer: Renderer | None = None,
+    ) -> None:
+        clip: dict | None = None
+        proj: dict | None = None
         try:
+            clip = self.db.get_clip(clip_id)
+            if not clip:
+                return
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Перерендер отменён")
+            self.db.update_clip(clip_id, status="rendering", error_text="")
+            proj = self.db.get_project(clip["project_id"])
+            if not proj:
+                raise RuntimeError("Проект клипа не найден")
             sysinfo = check_system()
-            src_media = Path(clip["source_media_path"] or proj["source_media_path"] or proj["source_url_or_path"])
-            if not src_media.is_file():
-                raise FileNotFoundError(f"Исходник для перерендера не найден: {src_media}")
-
-            job_cfg = build_job_config(
-                str(src_media),
-                proj["config"],
+            src_media = self._resolve_or_restore_project_source(
+                proj,
                 sysinfo,
-                _project_clips_dir(proj),
-                overrides=clip.get("overrides") or {},
+                cancel_event=cancel_event,
             )
-            found_reg = _maybe_autodetect_split(job_cfg, src_media, sysinfo.ffmpeg)
-            if found_reg is not None:
-                cur_ov = dict(clip.get("overrides") or {})
-                cur_ov["webcam_region"] = list(found_reg)
-                cur_ov["webcam_locked"] = True
-                self.db.update_clip(clip_id, overrides=cur_ov)
-            rel_start = float(clip["rel_start_sec"])
-            rel_end = float(clip["rel_end_sec"])
-            clip_start_orig = float(clip["start_sec"])
-            clip_end_orig = float(clip["end_sec"])
-            time_offset = rel_start - clip_start_orig
-            clip_dur = max(0.2, rel_end - rel_start)
-            censor_intervals = [
-                (
-                    max(0.0, float(w["start"]) - clip_start_orig),
-                    min(clip_dur, float(w["end"]) - clip_start_orig),
-                )
-                for w in (clip.get("words") or [])
-                if w.get("censored")
-                and float(w["end"]) > clip_start_orig
-                and float(w["start"]) < clip_end_orig
-            ]
-
-            work_dir = paths.TEMP_DIR / "studio_rerender" / f"{clip_id}_{secrets.token_hex(3)}"
-            work_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                clip_ov = clip.get("overrides") or {}
-                ass_path, fonts_dir = _build_clip_ass(
-                    clip.get("words") or [],
-                    rel_start,
-                    rel_end,
-                    work_dir / "sub.ass",
-                    job_cfg,
-                    time_offset=time_offset,
-                    top_badge=str(clip_ov.get("top_badge") or "") or None,
-                )
-                pre_crop = None
-                if job_cfg.movie_autocrop:
-                    cp_crop = str((proj.get("checkpoint") or {}).get("pre_crop") or "").strip()
-                    pre_crop = cp_crop or processor.detect_letterbox_crop(sysinfo.ffmpeg, sysinfo.ffprobe, src_media)
-                timed_plans = None
-                if job_cfg.banner is not None and job_cfg.banner_mode == "timed":
-                    dur, _ = processor.probe_banner_media(sysinfo.ffprobe, job_cfg.banner.path)
-                    local_words = [
-                        (float(w["start"]) - clip_start_orig, float(w["end"]) - clip_start_orig)
-                        for w in (clip.get("words") or [])
-                        if not w.get("hidden")
-                        and float(w["end"]) > clip_start_orig
-                        and float(w["start"]) < clip_end_orig
-                    ]
-                    win, _ = banner_timing.compute_timed_banner_window(clip_dur, dur, local_words)
-                    timed_plans = [win]
-
-                rendered = render_clips(
-                    sysinfo.ffmpeg,
-                    src_media,
-                    [splitter.Segment(rel_start, rel_end)],
-                    work_dir,
-                    job_cfg.crop_mode,
-                    job_cfg.encoder,
-                    banner=job_cfg.banner,
-                    subtitle_paths=[ass_path] if ass_path else None,
-                    fonts_dir=fonts_dir,
-                    split=job_cfg.split,
-                    banner_mode=job_cfg.banner_mode,
-                    timed_plans=timed_plans,
-                    duck_volume=job_cfg.banner_duck_volume,
-                    workers=job_cfg.render_workers,
-                    ffmpeg_threads=job_cfg.ffmpeg_threads,
-                    ffmpeg_preset=job_cfg.ffmpeg_preset,
-                    below_normal=job_cfg.below_normal,
-                    censor_intervals_list=[censor_intervals] if censor_intervals else None,
-                    pre_crop=pre_crop,
-                    retention_preset=job_cfg.retention_preset,
-                    retention_cache_dir=_project_work_dir(proj["id"], proj) / "retention_bg",
-                    audio_stream_index=job_cfg.audio_stream_index,
-                )
-                out_dir = _project_out_dir(proj)
-                clips_dir = _project_clips_dir(proj)
-                clips_dir.mkdir(parents=True, exist_ok=True)
-                target = clips_dir / f"clip_{int(clip['index_num']) + 1:03d}_v{int(time.time())}.mp4"
-                shutil.move(str(rendered[0]), str(target))
-            finally:
-                shutil.rmtree(work_dir, ignore_errors=True)
-
-            thumb_path = out_dir / "thumbs" / f"clip_{int(clip['index_num']) + 1:03d}.png"
-            thumb = _make_thumb(sysinfo.ffmpeg, target, thumb_path, rel_end - rel_start)
-            self.db.update_clip(
-                clip_id,
-                status="ready",
-                mp4_path=str(target),
-                thumb_path=thumb or clip.get("thumb_path", ""),
-                error_text="",
+            self._rerender_single_clip_atomic(
+                proj,
+                clip,
+                src_media,
+                sysinfo,
+                cancel_event=cancel_event,
+                renderer=renderer,
             )
+        except CancelledError:
+            mp4 = str((clip or {}).get("mp4_path") or "").strip()
+            st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
+            self.db.update_clip(clip_id, status=st, error_text="Перерендер отменён")
         except Exception as exc:
             log.exception("Ошибка перерендера клипа %s", clip_id)
             write_last_error_log(
-                project_id=str(proj.get("id") or clip_id),
-                title=str(clip.get("title") or ""),
-                source=str(clip.get("source_media_path") or ""),
+                project_id=str((proj or {}).get("id") or clip_id),
+                title=str((clip or {}).get("title") or ""),
+                source=str((clip or {}).get("source_media_path") or ""),
                 mode="rerender",
                 tb_text=traceback.format_exc(),
             )
             self.db.update_clip(clip_id, status="error", error_text=str(exc)[:500])
+        finally:
+            try:
+                cur_clip = self.db.get_clip(clip_id)
+                if cur_clip and cur_clip.get("status") in ("rendering", "queued"):
+                    mp4 = str(cur_clip.get("mp4_path") or "").strip()
+                    st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
+                    self.db.update_clip(
+                        clip_id,
+                        status=st,
+                        error_text="" if st == "ready" else "Перерендер прерван",
+                    )
+            finally:
+                with self._cond:
+                    cur = self._single_rerender_targets.get(clip_id)
+                    if cur is not None and cur[0] is cancel_event:
+                        self._single_rerender_targets.pop(clip_id, None)
 
     def test_render_preview(
         self,
@@ -1590,7 +1628,16 @@ class JobManager:
             merged_cfg.update(config_overrides)
         merged_ov = dict(clip.get("overrides") or {})
         if config_overrides:
-            for k in ("crop_mode", "split", "webcam_region", "banner", "banner_mode", "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "retention_preset"):
+            for k in (
+                "crop_mode", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
+                "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
+                "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
+                "banner_pause_video", "banner_duck",
+                "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
+                "retention_preset", "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
+                "movie_part_badge", "part_badge_enabled", "part_badge_y", "part_badge_x_align",
+                "part_badge_x", "part_badge_prefix", "part_start_number",
+            ):
                 if k in config_overrides:
                     merged_ov.pop(k, None)
 
@@ -1636,20 +1683,30 @@ class JobManager:
         work_dir = paths.TEMP_DIR / "studio_rerender" / f"{clip['id']}_{secrets.token_hex(3)}"
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
-            clip_ov = clip.get("overrides") or {}
-            ass_path, fonts_dir = _build_clip_ass(
-                clip.get("words") or [],
-                rel_start,
-                rel_end,
-                work_dir / "sub.ass",
-                job_cfg,
-                time_offset=time_offset,
-                top_badge=str(clip_ov.get("top_badge") or "") or None,
+            clip_ov = dict(clip.get("overrides") or {})
+            span_key = [round(rel_start, 3), round(rel_end, 3)]
+            cached_crop = (
+                clip_ov.get("cached_crop_path")
+                if job_cfg.crop_mode == "auto" and clip_ov.get("cached_crop_span") == span_key
+                else None
             )
-            pre_crop = None
-            if job_cfg.movie_autocrop:
-                cp_crop = str((proj.get("checkpoint") or {}).get("pre_crop") or "").strip()
-                pre_crop = cp_crop or processor.detect_letterbox_crop(sysinfo.ffmpeg, sysinfo.ffprobe, src_media)
+            cached_loudness = (
+                clip_ov.get("cached_loudness")
+                if clip_ov.get("cached_loudness_span") == span_key
+                else None
+            )
+            newly_computed: dict[str, Any] = {}
+
+            def _on_crop(_i: int, cp: dict | None) -> None:
+                if cp is not None:
+                    newly_computed["cached_crop_path"] = cp
+                    newly_computed["cached_crop_span"] = span_key
+
+            def _on_loud(_i: int, ld: dict | None) -> None:
+                if ld is not None:
+                    newly_computed["cached_loudness"] = ld
+                    newly_computed["cached_loudness_span"] = span_key
+
             timed_plans = None
             if job_cfg.banner is not None and job_cfg.banner_mode == "timed":
                 dur, _ = processor.probe_banner_media(sysinfo.ffprobe, job_cfg.banner.path)
@@ -1663,6 +1720,40 @@ class JobManager:
                 win, _ = banner_timing.compute_timed_banner_window(clip_dur, dur, local_words)
                 timed_plans = [win]
 
+            top_badge_arg: dict[str, Any] | str | None = None
+            if job_cfg.part_badge_enabled and (
+                proj.get("source_mode") == "movies"
+                or bool(clip_ov.get("top_badge"))
+                or bool(merged_ov.get("part_badge_enabled"))
+            ):
+                part_num = int(
+                    merged_ov.get("part_badge_number")
+                    or (job_cfg.part_start_number + int(clip["index_num"]))
+                )
+                prefix = (job_cfg.part_badge_prefix or "Часть").strip() or "Часть"
+                top_badge_arg = {
+                    "enabled": True,
+                    "text": f"{prefix} {part_num}",
+                    "y": job_cfg.part_badge_y,
+                    "x_align": job_cfg.part_badge_x_align,
+                    "x": job_cfg.part_badge_x,
+                }
+
+            ass_path, fonts_dir = _build_clip_ass(
+                clip.get("words") or [],
+                rel_start,
+                rel_end,
+                work_dir / "sub.ass",
+                job_cfg,
+                time_offset=time_offset,
+                top_badge=top_badge_arg,
+                timed_plan=timed_plans[0] if timed_plans else None,
+            )
+            pre_crop = None
+            if job_cfg.movie_autocrop:
+                cp_crop = str((proj.get("checkpoint") or {}).get("pre_crop") or "").strip()
+                pre_crop = cp_crop or processor.detect_letterbox_crop(sysinfo.ffmpeg, sysinfo.ffprobe, src_media)
+
             rendered = render_clips(
                 sysinfo.ffmpeg,
                 src_media,
@@ -1673,6 +1764,7 @@ class JobManager:
                 banner=job_cfg.banner,
                 subtitle_paths=[ass_path] if ass_path else None,
                 fonts_dir=fonts_dir,
+                crop_paths=[cached_crop] if cached_crop is not None else None,
                 split=job_cfg.split,
                 banner_mode=job_cfg.banner_mode,
                 timed_plans=timed_plans,
@@ -1688,7 +1780,13 @@ class JobManager:
                 retention_preset=job_cfg.retention_preset,
                 retention_cache_dir=_project_work_dir(proj["id"], proj) / "retention_bg",
                 audio_stream_index=job_cfg.audio_stream_index,
+                on_crop_path=_on_crop,
+                measured_loudness_list=[cached_loudness] if cached_loudness is not None else None,
+                on_measured_loudness=_on_loud,
             )
+            if newly_computed:
+                clip_ov.update(newly_computed)
+                self.db.update_clip(clip["id"], overrides=clip_ov)
             if not rendered or not rendered[0].is_file() or rendered[0].stat().st_size <= 0:
                 raise RuntimeError("FFmpeg вернул пустой файл при перерендере")
             shutil.move(str(rendered[0]), str(tmp_target))
@@ -1716,7 +1814,8 @@ class JobManager:
             return dict(st) if st is not None else None
 
     def cancel_batch_rerender(self, project_id: str) -> bool:
-        with self._lock:
+        rr_key = f"rr:{project_id}"
+        with self._cond:
             ev = self._batch_rerender_cancels.get(project_id)
             renderer = self._batch_rerender_renderers.get(project_id)
             st = self._batch_rerender_jobs.get(project_id)
@@ -1724,7 +1823,21 @@ class JobManager:
                 return False
             ev.set()
             st["cancelled"] = True
-            st["stage"] = "Отмена перерендера…"
+            was_queued = False
+            kept: list[tuple[str, int]] = []
+            for item in self._pending_queue:
+                if item[0] == rr_key:
+                    self._batch_rerender_payloads.pop(item, None)
+                    was_queued = True
+                else:
+                    kept.append(item)
+            self._pending_queue = kept
+            if was_queued:
+                st["status"] = "cancelled"
+                st["stage"] = "Отменено в очереди"
+            else:
+                st["stage"] = "Отмена перерендера…"
+            self._cond.notify_all()
         if renderer is not None:
             renderer.terminate_all()
         return True
@@ -1764,35 +1877,36 @@ class JobManager:
             merged_cfg.update(clean_ov)
             self.db.update_project(project_id, config=merged_cfg)
 
-        with self._lock:
+        self._ensure_worker_alive()
+        rr_key = f"rr:{project_id}"
+        with self._cond:
             cur = self._batch_rerender_jobs.get(project_id)
             if cur and cur.get("status") in ("queued", "running", "restoring"):
                 raise RuntimeError("Пакетный перерендер этого проекта уже выполняется")
             ev = threading.Event()
             renderer = Renderer()
+            busy_now = self._active_project_id is not None or bool(self._pending_queue)
             state: dict[str, Any] = {
                 "job_type": "batch_rerender",
                 "project_id": project_id,
-                "status": "running",
+                "status": "queued" if busy_now else "running",
                 "done": 0,
                 "total": len(clips),
                 "errors": 0,
                 "progress": 0.0,
-                "stage": f"Перерендер клипа 1 из {len(clips)}…",
+                "stage": "В очереди (ожидание свободного рендера)…" if busy_now else f"Перерендер клипа 1 из {len(clips)}…",
                 "cancelled": False,
                 "error_text": "",
             }
+            tok = self._run_tokens.get(rr_key, 0) + 1
+            self._run_tokens[rr_key] = tok
+            q_item = (rr_key, tok)
             self._batch_rerender_jobs[project_id] = state
             self._batch_rerender_cancels[project_id] = ev
             self._batch_rerender_renderers[project_id] = renderer
-
-        t = threading.Thread(
-            target=self._run_batch_rerender,
-            args=(project_id, [str(c["id"]) for c in clips], clean_ov, ev, renderer),
-            daemon=True,
-            name=f"batch-rerender-{project_id[:8]}",
-        )
-        t.start()
+            self._batch_rerender_payloads[q_item] = ([str(c["id"]) for c in clips], clean_ov, ev, renderer)
+            self._pending_queue.append(q_item)
+            self._cond.notify_all()
         return dict(state)
 
     def _run_batch_rerender(

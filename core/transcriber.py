@@ -132,23 +132,47 @@ def _hook_style_and_event(
     hook: dict | None,
     duration: float,
     font_name: str = "Montserrat ExtraBold",
-    top_badge: str | None = None,
+    top_badge: str | dict | None = None,
 ) -> tuple[str, str]:
     styles: list[str] = []
     events: list[str] = []
     font = (font_name or "Montserrat ExtraBold").replace(",", " ").strip() or "Montserrat ExtraBold"
     end_ts = _ass_time(max(0.2, duration))
 
-    badge_clean = str(top_badge or "").strip().replace("{", "(").replace("}", ")")
-    if badge_clean:
-        styles.append(
-            f"Style: PartBadge,{font},58,&H00FFFFFF,&H00FFFFFF,&H00121212,&HB0000000,"
-            "-1,0,0,0,100,100,1,0,3,14,0,8,60,60,60,1"
-        )
-        badge_y = 175 if (hook and hook.get("enabled") and str(hook.get("text") or "").strip()) else 235
-        events.append(
-            f"Dialogue: 2,0:00:00.00,{end_ts},PartBadge,,0,0,0,,{{\\an5\\pos(540,{badge_y})}}{badge_clean}"
-        )
+    if isinstance(top_badge, dict):
+        badge_enabled = bool(top_badge.get("enabled", True))
+        badge_clean = str(top_badge.get("text") or "").strip().replace("{", "(").replace("}", ")")
+        if badge_enabled and badge_clean:
+            styles.append(
+                f"Style: PartBadge,{font},58,&H00FFFFFF,&H00FFFFFF,&H00121212,&HB0000000,"
+                "-1,0,0,0,100,100,1,0,3,14,0,8,60,60,60,1"
+            )
+            badge_y = max(40, min(1750, int(top_badge.get("y", 140))))
+            x_custom = top_badge.get("x")
+            x_align = str(top_badge.get("x_align") or "center")
+            if x_custom is not None:
+                badge_x = max(40, min(1040, int(x_custom)))
+                an = 5
+            elif x_align == "left":
+                badge_x, an = 70, 4
+            elif x_align == "right":
+                badge_x, an = 1010, 6
+            else:
+                badge_x, an = 540, 5
+            events.append(
+                f"Dialogue: 2,0:00:00.00,{end_ts},PartBadge,,0,0,0,,{{\\an{an}\\pos({badge_x},{badge_y})}}{badge_clean}"
+            )
+    else:
+        badge_clean = str(top_badge or "").strip().replace("{", "(").replace("}", ")")
+        if badge_clean:
+            styles.append(
+                f"Style: PartBadge,{font},58,&H00FFFFFF,&H00FFFFFF,&H00121212,&HB0000000,"
+                "-1,0,0,0,100,100,1,0,3,14,0,8,60,60,60,1"
+            )
+            badge_y = 175 if (hook and hook.get("enabled") and str(hook.get("text") or "").strip()) else 235
+            events.append(
+                f"Dialogue: 2,0:00:00.00,{end_ts},PartBadge,,0,0,0,,{{\\an5\\pos(540,{badge_y})}}{badge_clean}"
+            )
 
     if hook and hook.get("enabled") and str(hook.get("text") or "").strip():
         text = str(hook["text"]).strip().replace("{", "(").replace("}", ")").replace("\n", "\\N")

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+﻿import React, { useEffect, useState } from "react";
 import { CheckCircle2, ChevronDown, Cpu, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2 } from "lucide-react";
 import { api, nativePickFile, nativePickFolder } from "../api";
 import type { CacheStats, HealthInfo, StudioSettings, ZernioAccount } from "../types";
@@ -57,7 +57,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
 
   if (!form) {
     return (
-      <div className="flex-1 p-6 bg-[#0D0F14] text-sm text-slate-400">
+      <div className="flex-1 p-6 bg-[#09090B] text-sm text-slate-400">
         Загрузка настроек…
       </div>
     );
@@ -246,14 +246,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         value={(value || "").includes("•") ? "" : value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={saved ? `Ключ сохранён (${value || "••••"}) — введите новый для замены` : placeholder}
-        className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+        className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
       />
       {saved && (
         <button
           type="button"
           disabled={saving}
           onClick={onClear}
-          className="px-2.5 rounded-lg bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-[11px] text-slate-300 hover:text-red-300"
+          className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[11px] text-slate-300 hover:text-[#E57373]"
           title="Очистить сохранённый ключ"
         >
           Очистить
@@ -263,7 +263,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   );
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 bg-[#0D0F14]">
+    <div className="flex-1 overflow-y-auto p-6 bg-[#09090B]">
       <div className="max-w-4xl mx-auto space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -275,7 +275,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           <button
             type="button"
             onClick={() => onHealthRefresh(true)}
-            className="px-3 py-1.5 rounded-xl bg-[#151821] border border-[#232838] text-xs text-slate-200 flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-xl bg-[#111113] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Проверить систему
@@ -295,9 +295,9 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               { label: "JS-рантайм", val: health.js_runtime ? health.js_runtime.toUpperCase() : "Нет", ok: Boolean(health.js_runtime) },
               { label: "Zernio (Reels)", val: health.zernio_ok ? "Готов" : "Не настроен", ok: health.zernio_ok },
             ].map((s) => (
-              <div key={s.label} className="rounded-xl border border-[#232838] bg-[#151821] p-3">
+              <div key={s.label} className="rounded-xl border border-white/[0.07] bg-[#111113] p-3">
                 <div className="text-[11px] text-slate-400">{s.label}</div>
-                <div className={`text-xs font-semibold mt-0.5 ${s.ok ? "text-emerald-400" : "text-amber-400"}`}>
+                <div className={`text-xs font-semibold mt-0.5 ${s.ok ? "text-[#D4D4D8]" : "text-[#D4D4D8]"}`}>
                   {s.val}
                 </div>
               </div>
@@ -306,10 +306,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         )}
 
         {/* Hardware & Performance Mode */}
-        <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
+        <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-violet-400" />
+              <Cpu className="w-4 h-4 text-[#F4F4F5]" />
               Производительность и железо
               <HelpTip title="Режимы нагрузки на ПК">
                 <p><strong>Авто:</strong> подбирает оптимальный баланс под ваш CPU, GPU и ОЗУ.</p>
@@ -319,12 +319,12 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               </HelpTip>
             </h2>
             {hw?.plan?.summary && (
-              <span className="text-[11px] font-medium text-emerald-400">{hw.plan.summary}</span>
+              <span className="text-[11px] font-medium text-[#D4D4D8]">{hw.plan.summary}</span>
             )}
           </div>
 
           {hw && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs bg-[#0D0F14] border border-[#232838] rounded-xl p-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs bg-[#09090B] border border-white/[0.07] rounded-xl p-3">
               <div>
                 <div className="text-[10px] uppercase tracking-wider text-slate-500">Процессор</div>
                 <div className="text-slate-200 font-medium truncate" title={hw.cpu_name}>
@@ -371,8 +371,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   onClick={() => handleSelectPerfMode(m.id)}
                   className={`p-2.5 rounded-xl border text-left transition ${
                     active
-                      ? "bg-violet-600/20 border-violet-500 text-white"
-                      : "bg-[#0D0F14] border-[#232838] text-slate-400 hover:text-slate-200"
+                      ? "bg-[#18181B] border-white/[0.16] text-white"
+                      : "bg-[#09090B] border-white/[0.07] text-slate-400 hover:text-slate-200"
                   }`}
                 >
                   <div className="text-xs font-semibold">{m.label}</div>
@@ -391,14 +391,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 {` · воркеров: ${hw.plan.workers}`}
               </span>
               {hw.plan.ram_warning && (
-                <span className="text-amber-400">{hw.plan.ram_warning}</span>
+                <span className="text-[#D4D4D8]">{hw.plan.ram_warning}</span>
               )}
             </div>
           )}
         </section>
 
         {/* ИИ-провайдер */}
-        <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
+        <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white">ИИ-провайдер (необязательно)</h2>
             <HelpTip title="Провайдеры ИИ">
@@ -422,8 +422,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   onClick={() => updateField("LLM_PROVIDER", p.id)}
                   className={`p-2 rounded-xl border text-xs font-medium transition ${
                     active
-                      ? "bg-violet-600/20 border-violet-500 text-white"
-                      : "bg-[#0D0F14] border-[#232838] text-slate-400 hover:text-slate-200"
+                      ? "bg-[#18181B] border-white/[0.16] text-white"
+                      : "bg-[#09090B] border-white/[0.07] text-slate-400 hover:text-slate-200"
                   }`}
                 >
                   {p.label}
@@ -441,7 +441,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   : provider === "custom"
                   ? form.LLM_API_KEY_SET || form.LLM_API_KEY_configured
                   : form.DASHSCOPE_API_KEY_SET || form.DASHSCOPE_API_KEY_configured) && (
-                  <span className="text-emerald-400"> · сохранён</span>
+                  <span className="text-[#D4D4D8]"> · сохранён</span>
                 )}
               </label>
               {provider === "gemini" ? (
@@ -480,7 +480,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     ? "https://your-gateway/v1"
                     : "Пусто = автовыбор"
                 }
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
             </div>
 
@@ -492,7 +492,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 value={form.LLM_MODEL}
                 onChange={(e) => updateField("LLM_MODEL", e.target.value)}
                 placeholder="Введите или выберите модель"
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
               <datalist id="llm-model-presets">
                 {modelPresets.map((m) => (
@@ -507,7 +507,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 <select
                   value={form.DASHSCOPE_VL_MODEL}
                   onChange={(e) => updateField("DASHSCOPE_VL_MODEL", e.target.value)}
-                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                  className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
                 >
                   {["qwen3-vl-flash", "qwen3-vl-plus"].map((m) => (
                     <option key={m} value={m}>{m}</option>
@@ -522,30 +522,30 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               type="button"
               disabled={llmTesting}
               onClick={handleTestLlm}
-              className="px-3.5 py-2 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-xs font-medium text-violet-200 flex items-center gap-1.5 transition disabled:opacity-50"
+              className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-xs font-medium text-[#F4F4F5] flex items-center gap-1.5 transition disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${llmTesting ? "animate-spin" : ""}`} />
               {llmTesting ? "Проверка…" : "🔍 Проверить ИИ-ключ"}
             </button>
-            {llmTestMsg && <span className="text-xs text-emerald-400">{llmTestMsg}</span>}
-            {llmTestErr && <span className="text-xs text-red-400">{llmTestErr}</span>}
+            {llmTestMsg && <span className="text-xs text-[#D4D4D8]">{llmTestMsg}</span>}
+            {llmTestErr && <span className="text-xs text-[#E57373]">{llmTestErr}</span>}
           </div>
         </section>
 
         {/* Instagram Reels / Zernio */}
-        <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
+        <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Send className="w-4 h-4 text-fuchsia-400" />
+              <Send className="w-4 h-4 text-[#F4F4F5]" />
               Автопостинг Instagram Reels (Zernio)
             </h2>
             <span
               className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
                 zernioAccounts.length > 0
-                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                  ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
                   : health?.zernio_ok
-                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                  : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                  ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
+                  : "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
               }`}
             >
               {zernioAccounts.length > 0
@@ -561,7 +561,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               <label className="block text-[11px] text-slate-400 mb-1">
                 ZERNIO_API_KEY{" "}
                 {(form.ZERNIO_API_KEY_SET || form.ZERNIO_API_KEY_configured) && (
-                  <span className="text-emerald-400">· сохранён</span>
+                  <span className="text-[#D4D4D8]">· сохранён</span>
                 )}
               </label>
               <div className="flex gap-1.5">
@@ -574,12 +574,12 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                       ? `Ключ сохранён (${form.ZERNIO_API_KEY || "••••"}) — введите новый для замены`
                       : "Вставьте API-ключ Zernio (zk_…)"
                   }
-                  className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-fuchsia-500"
+                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-white/[0.12]"
                 />
                 <button
                   type="button"
                   onClick={() => setShowZernioKey((v) => !v)}
-                  className="px-2.5 rounded-lg bg-[#0D0F14] border border-[#232838] text-slate-400 hover:text-white"
+                  className="px-2.5 rounded-lg bg-[#09090B] border border-white/[0.07] text-slate-400 hover:text-white"
                   title={showZernioKey ? "Скрыть ключ" : "Показать ключ"}
                 >
                   {showZernioKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -589,7 +589,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleClearSecret("ZERNIO_API_KEY")}
-                    className="px-2.5 rounded-lg bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-[11px] text-slate-300 hover:text-red-300"
+                    className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[11px] text-slate-300 hover:text-[#E57373]"
                     title="Очистить сохранённый ключ"
                   >
                     Очистить
@@ -601,7 +601,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               type="button"
               disabled={zernioBusy}
               onClick={handleCheckZernio}
-              className="px-3.5 py-2 rounded-lg bg-fuchsia-600/20 hover:bg-fuchsia-600/35 border border-fuchsia-500/40 text-xs font-medium text-fuchsia-200 flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              className="px-3.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.06] border border-white/[0.12] text-xs font-medium text-[#F4F4F5] flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${zernioBusy ? "animate-spin" : ""}`} />
               Проверить подключение
@@ -611,14 +611,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           {zernioStatusMsg && (
             <p
               className={`text-[11px] ${
-                zernioAccounts.length > 0 ? "text-emerald-400" : "text-amber-300"
+                zernioAccounts.length > 0 ? "text-[#D4D4D8]" : "text-[#D4D4D8]"
               }`}
             >
               {zernioStatusMsg}
             </p>
           )}
 
-          <div className="rounded-lg bg-[#0D0F14] border border-[#232838] p-3 text-[11px] text-slate-400 space-y-1">
+          <div className="rounded-lg bg-[#09090B] border border-white/[0.07] p-3 text-[11px] text-slate-400 space-y-1">
             <div className="text-slate-300 font-medium">Как подключить за 2 минуты:</div>
             <div>1. Зарегистрируйтесь на zernio.com и создайте API-ключ в разделе API Keys.</div>
             <div>2. В личном кабинете Zernio подключите ваш Instagram (Business или Creator).</div>
@@ -630,14 +630,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         </section>
 
         {/* YouTube */}
-        <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
+        <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <h2 className="text-sm font-semibold text-white">YouTube</h2>
               <span
                 className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
                   health?.youtube_auth_ok
-                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                    ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
                     : "bg-slate-800/60 border-[#2A3045] text-slate-400"
                 }`}
               >
@@ -672,7 +672,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   setYtAuthBusy(false);
                 }
               }}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0D0F14] font-semibold text-xs flex items-center gap-2 transition disabled:opacity-50"
+              className="px-4 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-semibold text-xs flex items-center gap-2 transition disabled:opacity-50"
             >
               {ytAuthBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
               {ytAuthBusy
@@ -701,21 +701,21 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     setYtAuthBusy(false);
                   }
                 }}
-                className="px-3 py-2 rounded-xl bg-[#0D0F14] hover:bg-[#1A1F2E] border border-[#232838] text-xs text-slate-300 flex items-center gap-1.5 transition"
+                className="px-3 py-2 rounded-xl bg-[#09090B] hover:bg-[#1A1F2E] border border-white/[0.07] text-xs text-slate-300 flex items-center gap-1.5 transition"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Выйти
               </button>
             )}
 
-            {ytMsg && <span className="text-xs text-emerald-400">{ytMsg}</span>}
-            {ytErr && <span className="text-xs text-red-400">{ytErr}</span>}
+            {ytMsg && <span className="text-xs text-[#D4D4D8]">{ytMsg}</span>}
+            {ytErr && <span className="text-xs text-[#E57373]">{ytErr}</span>}
 
             <button
               type="button"
               disabled={ytLoading || ytAuthBusy}
               onClick={handleUpdateYtdlp}
-              className="px-3 py-2 rounded-xl bg-[#0D0F14] hover:bg-violet-600/20 border border-[#232838] text-xs text-slate-200 flex items-center gap-1.5 transition disabled:opacity-50"
+              className="px-3 py-2 rounded-xl bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5 transition disabled:opacity-50"
               title="Скачать свежую версию yt-dlp.exe без переустановки boCut"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${ytLoading ? "animate-spin" : ""}`} />
@@ -734,7 +734,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               <select
                 value={form.YTDLP_MAX_QUALITY || "1080p"}
                 onChange={(e) => updateField("YTDLP_MAX_QUALITY", e.target.value as "720p" | "1080p" | "max")}
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               >
                 <option value="720p">720p (быстрее)</option>
                 <option value="1080p">1080p (по умолчанию)</option>
@@ -754,7 +754,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 max={300}
                 value={form.YTDLP_AUTO_VOD_MINUTES ?? "25"}
                 onChange={(e) => updateField("YTDLP_AUTO_VOD_MINUTES", e.target.value)}
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
             </div>
           </div>
@@ -763,7 +763,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             Обычно YouTube скачивается автоматически. Если появилась проверка на бота — нажмите «Войти в YouTube» один раз.
           </p>
 
-          <details className="rounded-xl bg-[#0D0F14] border border-[#232838] p-3">
+          <details className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3">
             <summary className="cursor-pointer text-xs font-medium text-slate-300 flex items-center justify-between select-none">
               <span>Расширенные настройки (вручную)</span>
               <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
@@ -780,7 +780,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   <select
                     value={form.YTDLP_COOKIES_BROWSER || ""}
                     onChange={(e) => updateField("YTDLP_COOKIES_BROWSER", e.target.value)}
-                    className="w-full bg-[#151821] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                    className="w-full bg-[#111113] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
                   >
                     <option value="">Выкл (рекомендуется)</option>
                     <option value="firefox">firefox</option>
@@ -790,7 +790,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     <option value="opera">opera</option>
                   </select>
                   {["chrome", "edge", "brave", "opera"].includes((form.YTDLP_COOKIES_BROWSER || "").toLowerCase()) && (
-                    <p className="mt-1 text-[11px] text-amber-400">
+                    <p className="mt-1 text-[11px] text-[#D4D4D8]">
                       ⚠️ В новых Chrome/Edge на Windows чтение куки обычно заблокировано DPAPI — лучше «Выкл» и кнопка «🔑 Войти в YouTube».
                     </p>
                   )}
@@ -803,7 +803,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                       value={form.YTDLP_COOKIES_FILE}
                       onChange={(e) => updateField("YTDLP_COOKIES_FILE", e.target.value)}
                       placeholder="Путь к cookies.txt"
-                      className="flex-1 bg-[#151821] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                      className="flex-1 bg-[#111113] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
                     />
                     <button
                       type="button"
@@ -811,7 +811,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                         const p = await nativePickFile("Выберите cookies.txt");
                         if (p) updateField("YTDLP_COOKIES_FILE", p);
                       }}
-                      className="px-2.5 rounded-lg bg-[#1C2130] border border-[#232838] text-xs text-slate-200"
+                      className="px-2.5 rounded-lg bg-[#1C2130] border border-white/[0.07] text-xs text-slate-200"
                     >
                       <FolderUp className="w-3.5 h-3.5" />
                     </button>
@@ -823,7 +823,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   type="button"
                   disabled={ytLoading}
                   onClick={handleUpdateYtdlp}
-                  className="px-3 py-1.5 rounded-xl bg-[#1C2130] hover:bg-violet-600/25 border border-[#232838] text-xs text-slate-200 disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-xl bg-[#1C2130] hover:bg-[#222226] border border-white/[0.07] text-xs text-slate-200 disabled:opacity-50"
                 >
                   {ytLoading ? "Обновление…" : "🔄 Обновить загрузчик (yt-dlp)"}
                 </button>
@@ -833,10 +833,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         </section>
 
         {/* Telegram Bot */}
-        <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
+        <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white">Telegram-бот (необязательно)</h2>
-            <span className={`text-xs font-medium ${health?.bot_running ? "text-emerald-400" : "text-slate-400"}`}>
+            <span className={`text-xs font-medium ${health?.bot_running ? "text-[#D4D4D8]" : "text-slate-400"}`}>
               {health?.bot_running ? "Работает" : "Остановлен"}
             </span>
           </div>
@@ -845,7 +845,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               <label className="block text-[11px] text-slate-400 mb-1">
                 TG_BOT_TOKEN{" "}
                 {(form.TG_BOT_TOKEN_SET || form.TG_BOT_TOKEN_configured) && (
-                  <span className="text-emerald-400">· сохранён</span>
+                  <span className="text-[#D4D4D8]">· сохранён</span>
                 )}
               </label>
               <div className="flex gap-1.5">
@@ -858,14 +858,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                       ? `Ключ сохранён (${form.TG_BOT_TOKEN || "••••"}) — введите новый для замены`
                       : "Токен от @BotFather"
                   }
-                  className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
                 />
                 {(form.TG_BOT_TOKEN_SET || form.TG_BOT_TOKEN_configured) && (
                   <button
                     type="button"
                     disabled={saving}
                     onClick={() => void handleClearSecret("TG_BOT_TOKEN")}
-                    className="px-2.5 rounded-lg bg-[#0D0F14] hover:bg-red-950/50 border border-[#232838] text-[11px] text-slate-300 hover:text-red-300"
+                    className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[11px] text-slate-300 hover:text-[#E57373]"
                     title="Очистить сохранённый токен"
                   >
                     Очистить
@@ -880,7 +880,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 value={form.TG_ALLOWED_USER_IDS}
                 onChange={(e) => updateField("TG_ALLOWED_USER_IDS", e.target.value)}
                 placeholder="user_id через запятую"
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
             </div>
           </div>
@@ -889,7 +889,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             disabled={botBusy}
             onClick={handleToggleBot}
             className={`px-3 py-1.5 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 ${
-              health?.bot_running ? "bg-red-700 hover:bg-red-600" : "bg-[#1C2130] hover:bg-violet-600 border border-[#232838]"
+              health?.bot_running ? "bg-red-700 hover:bg-red-600" : "bg-[#1C2130] hover:bg-[#FAFAFA] text-[#09090B] border border-white/[0.07]"
             }`}
           >
             {health?.bot_running ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -898,7 +898,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         </section>
 
         {/* Storage */}
-        <section className="rounded-xl border border-[#232838] bg-[#151821] p-4 space-y-3">
+        <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white">Хранение данных (HDD)</h2>
             {health && (
@@ -916,7 +916,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   value={form.STORAGE_ROOT}
                   onChange={(e) => updateField("STORAGE_ROOT", e.target.value)}
                   placeholder="Папка на HDD"
-                  className="flex-1 bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
                 />
                 <button
                   type="button"
@@ -924,7 +924,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     const p = await nativePickFolder();
                     if (p) updateField("STORAGE_ROOT", p);
                   }}
-                  className="px-2.5 rounded-lg bg-[#1C2130] border border-[#232838] text-xs text-slate-200"
+                  className="px-2.5 rounded-lg bg-[#1C2130] border border-white/[0.07] text-xs text-slate-200"
                 >
                   <FolderUp className="w-3.5 h-3.5" />
                 </button>
@@ -937,16 +937,16 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 value={form.OUTPUT_DIR}
                 onChange={(e) => updateField("OUTPUT_DIR", e.target.value)}
                 placeholder="Пусто = STORAGE_ROOT/output"
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
             </div>
           </div>
         </section>
 
-        <section className="rounded-2xl bg-[#151821] border border-[#232838] p-4 space-y-3">
+        <section className="rounded-2xl bg-[#111113] border border-white/[0.07] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-              <HardDrive className="w-4 h-4 text-violet-400" />
+              <HardDrive className="w-4 h-4 text-[#F4F4F5]" />
               Кэш исходных видео
             </h2>
             <button
@@ -969,7 +969,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   setCacheBusy(false);
                 }
               }}
-              className="px-3 py-1.5 rounded-lg bg-red-950/40 hover:bg-red-900/50 border border-red-800/40 text-xs text-red-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-xs text-[#D4D4D8] hover:text-[#E57373] inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
               {cacheBusy ? "Очистка…" : "Очистить кэш"}
@@ -999,7 +999,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 step={1}
                 value={form.SOURCE_CACHE_MAX_GB ?? "20"}
                 onChange={(e) => updateField("SOURCE_CACHE_MAX_GB", e.target.value)}
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
             </div>
             <div>
@@ -1012,15 +1012,15 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 step={1}
                 value={form.SOURCE_CACHE_TTL_DAYS ?? "7"}
                 onChange={(e) => updateField("SOURCE_CACHE_TTL_DAYS", e.target.value)}
-                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
             </div>
           </div>
-          {cacheMsg && <div className="text-xs text-emerald-400">{cacheMsg}</div>}
+          {cacheMsg && <div className="text-xs text-[#D4D4D8]">{cacheMsg}</div>}
         </section>
 
         {errMsg && (
-          <div className="text-xs text-red-400 bg-red-950/30 border border-red-900/40 rounded-xl p-3">
+          <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-xl p-3">
             {errMsg}
           </div>
         )}
@@ -1030,13 +1030,13 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white flex items-center gap-2 disabled:opacity-50"
+            className="px-5 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold flex items-center gap-2 disabled:opacity-50"
           >
             <Save className="w-4 h-4" />
             {saving ? "Сохранение…" : "Сохранить настройки в .env"}
           </button>
           {savedMsg && (
-            <span className="text-xs text-emerald-400 flex items-center gap-1">
+            <span className="text-xs text-[#D4D4D8] flex items-center gap-1">
               <CheckCircle2 className="w-4 h-4" />
               {savedMsg}
             </span>

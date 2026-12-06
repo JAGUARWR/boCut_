@@ -34,6 +34,12 @@ def default_studio_config() -> dict:
         "movie_start_min": 0.0,
         "movie_start_part": 1,
         "movie_part_badge": True,
+        "part_badge_enabled": True,
+        "part_badge_y": 140,
+        "part_badge_x_align": "center",
+        "part_badge_x": None,
+        "part_badge_prefix": "Часть",
+        "part_start_number": 1,
         "sub_style": "Караоке",             # Караоке | Фразы | Выкл
         "sub_model": "small",
         "sub_lang": None,                   # None | ru | en
@@ -48,7 +54,11 @@ def default_studio_config() -> dict:
         "banner_mode": "loop",              # loop | timed
         "banner_y": 320,                    # центр баннера в 1080x1920 (0..1920)
         "banner_scale": 60,
-        "banner_key_mode": "off",           # off | green | black
+        "banner_key_mode": "off",           # off | green | black (legacy)
+        "banner_bg_mode": "",               # "" -> inherits banner_key_mode, or none | green | black | black_screen
+        "banner_key_similarity": 0.22,
+        "banner_key_blend": 0.08,
+        "banner_pause_video": None,         # None = auto (True для timed с озвучкой)
         "banner_duck": 0.20,
         "hook_enabled": False,
         "hook_text": "",
@@ -87,12 +97,31 @@ def build_banner_settings(cfg: dict) -> BannerSettings | None:
     banner_y = max(40, min(1880, banner_y))
     # В core.processor position="center" -> y = (H-h)/2 + offset_y, т.е. центр баннера ровно на 960 + offset_y.
     offset_y = banner_y - 960
+    bg_mode = str(cfg.get("banner_bg_mode") or cfg.get("banner_key_mode") or "none")
+    banner_mode = str(cfg.get("banner_mode") or "loop")
+    pause_cfg = cfg.get("banner_pause_video")
+    if banner_mode == "loop":
+        pause_video = False
+    elif pause_cfg is None:
+        from core import processor as _proc
+        from utils.system_check import check_system
+        try:
+            _sys = check_system()
+            _dur, has_audio = _proc.probe_banner_media(_sys.ffprobe, str(bpath))
+            pause_video = bool(has_audio)
+        except Exception:
+            pause_video = False
+    else:
+        pause_video = bool(pause_cfg)
     return BannerSettings(
         path=str(bpath),
         position="center",
         offset_y=offset_y,
         scale_pct=max(10, min(100, int(cfg.get("banner_scale", 60)))),
-        key_mode=str(cfg.get("banner_key_mode") or "off"),
+        key_mode=bg_mode,
+        key_similarity=max(0.01, min(0.80, float(cfg.get("banner_key_similarity", 0.22)))),
+        key_blend=max(0.0, min(0.60, float(cfg.get("banner_key_blend", 0.08)))),
+        pause_video=pause_video,
     )
 
 
@@ -139,7 +168,7 @@ def build_job_config(
     ret_raw = str(cfg.get("retention_preset") or "").strip()
     retention_preset = (
         ret_raw
-        if (not is_movies and ret_raw in retention_bg.RETENTION_PRESET_IDS)
+        if ret_raw in retention_bg.RETENTION_PRESET_IDS
         else None
     )
     split_settings = None if is_movies else build_split_settings(cfg)
@@ -227,8 +256,14 @@ def build_job_config(
         movie_split_mode=str(cfg.get("movie_split_mode") or "parts") if is_movies else "highlights",
         movie_part_len=max(45.0, min(180.0, float(cfg.get("movie_part_len") or 75.0))),
         movie_start_min=max(0.0, float(cfg.get("movie_start_min") or 0.0)),
-        movie_start_part=max(1, int(cfg.get("movie_start_part") or 1)),
-        movie_part_badge=bool(cfg.get("movie_part_badge", True)),
+        movie_start_part=max(1, int(cfg.get("part_start_number") or cfg.get("movie_start_part") or 1)),
+        movie_part_badge=bool(cfg.get("part_badge_enabled", cfg.get("movie_part_badge", True))),
+        part_badge_enabled=bool(cfg.get("part_badge_enabled", cfg.get("movie_part_badge", True))),
+        part_badge_y=max(40, min(1750, int(cfg.get("part_badge_y") or 140))),
+        part_badge_x_align=str(cfg.get("part_badge_x_align") or "center"),
+        part_badge_x=(int(cfg["part_badge_x"]) if cfg.get("part_badge_x") is not None else None),
+        part_badge_prefix=str(cfg.get("part_badge_prefix") or "Часть"),
+        part_start_number=max(1, int(cfg.get("part_start_number") or cfg.get("movie_start_part") or 1)),
         movie_title=paths.build_project_title(src, is_url=src.lower().startswith(("http://", "https://"))) if is_movies else "",
         max_quality=str(cfg.get("max_quality") or os.environ.get("YTDLP_MAX_QUALITY") or "1080p"),
         auto_vod_minutes=int(

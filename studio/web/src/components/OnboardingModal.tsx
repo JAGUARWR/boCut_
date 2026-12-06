@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+﻿import React, { useEffect, useState } from "react";
 import { CheckCircle2, Cpu, FolderUp, HardDrive, Loader2, Rocket } from "lucide-react";
 import { api, nativePickFolder } from "../api";
 import type { HealthInfo, StorageDriveInfo } from "../types";
@@ -54,11 +54,11 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl rounded-2xl border border-[#2A3045] bg-[#13161F] shadow-2xl overflow-hidden flex flex-col">
-        <div className="px-5 py-4 border-b border-[#232838] flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-black/80  flex items-center justify-center p-4">
+      <div className="w-full max-w-2xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl overflow-hidden flex flex-col">
+        <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <HardDrive className="w-5 h-5 text-violet-400" />
+            <HardDrive className="w-5 h-5 text-[#F4F4F5]" />
             <div>
               <h2 className="text-sm font-semibold text-white">
                 Добро пожаловать в boCut Studio{health?.app_version ? ` v${health.app_version}` : ""}
@@ -73,13 +73,13 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
         <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
           {/* Detected Hardware card */}
           {hw && (
-            <div className="rounded-xl bg-[#0D0F14] border border-[#232838] p-3.5 space-y-1.5">
+            <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                  <Cpu className="w-4 h-4 text-emerald-400" />
+                  <Cpu className="w-4 h-4 text-[#D4D4D8]" />
                   Обнаруженное железо ПК
                 </span>
-                <span className="text-[11px] font-medium text-emerald-400">
+                <span className="text-[11px] font-medium text-[#D4D4D8]">
                   {hw.plan?.summary || health?.encoder_badge}
                 </span>
               </div>
@@ -120,8 +120,8 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
                       onClick={() => setStorageRoot(d.suggested_path)}
                       className={`p-3 rounded-xl border text-left transition ${
                         selected
-                          ? "bg-violet-600/20 border-violet-500 text-white"
-                          : "bg-[#0D0F14] border-[#232838] text-slate-300 hover:border-slate-600"
+                          ? "bg-[#18181B] border-white/[0.16] text-white"
+                          : "bg-[#09090B] border-white/[0.07] text-slate-300 hover:border-slate-600"
                       }`}
                     >
                       <div className="flex items-center justify-between text-xs font-semibold">
@@ -131,11 +131,11 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
                         </span>
                         <div className="flex items-center gap-1.5">
                           {d.recommended && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
+                            <span className="px-1.5 py-0.5 rounded bg-[#18181B] text-[#D4D4D8] text-[10px]">
                               Рекомендуем
                             </span>
                           )}
-                          {selected && <CheckCircle2 className="w-3.5 h-3.5 text-violet-400" />}
+                          {selected && <CheckCircle2 className="w-3.5 h-3.5 text-[#F4F4F5]" />}
                         </div>
                       </div>
                       <div className="text-[11px] text-slate-400 mt-1">
@@ -162,7 +162,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
                 value={storageRoot}
                 onChange={(e) => setStorageRoot(e.target.value)}
                 placeholder="Например, D:\boCut_data"
-                className="flex-1 px-3 py-2 rounded-xl bg-[#0D0F14] border border-[#232838] focus:border-violet-500 text-xs text-slate-100 outline-none font-mono"
+                className="flex-1 px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] text-xs text-slate-100 outline-none font-mono"
               />
               <button
                 type="button"
@@ -182,18 +182,18 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
           </div>
 
           {error && (
-            <div className="text-xs text-red-400 bg-red-950/30 border border-red-900/40 rounded-lg px-3 py-2">
+            <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
               {error}
             </div>
           )}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-[#232838] bg-[#13161F] flex items-center justify-end gap-2">
+        <div className="px-5 py-3.5 border-t border-white/[0.07] bg-[#111113] flex items-center justify-end gap-2">
           <button
             type="button"
             disabled={saving || !storageRoot.trim()}
             onClick={handleConfirm}
-            className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-semibold bg-violet-600 hover:bg-violet-500 text-white transition disabled:opacity-50"
+            className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-medium transition disabled:opacity-50"
           >
             {saving ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

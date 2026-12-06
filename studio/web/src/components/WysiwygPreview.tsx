@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+﻿import React, { useEffect, useRef, useState } from "react";
 import { Eye, Pause, Play, Shield, Zap } from "lucide-react";
 import type { AssetsInfo, Clip, StudioConfig } from "../types";
+import { BannerControls } from "./BannerControls";
 
 interface Props {
   config: StudioConfig;
@@ -94,17 +95,17 @@ export const WysiwygPreview: React.FC<Props> = ({
   const hookFontPx = Math.max(11, Math.round(config.hook_size * scale));
 
   return (
-    <aside className="w-[370px] shrink-0 border-l border-[#232838] bg-[#11131B] flex flex-col h-full p-3 gap-2.5">
+    <div className="p-4 flex flex-col gap-3">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold text-slate-200">WYSIWYG Превью 9:16</span>
+        <span className="text-xs font-medium text-[#A1A1AA]">Макет 9:16</span>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setShowLayers((v) => !v)}
-            className={`px-2 py-1 rounded-lg text-[11px] border flex items-center gap-1 transition ${
+            className={`px-2.5 py-1 rounded-lg text-[11px] border flex items-center gap-1 transition-colors ${
               showLayers
-                ? "bg-violet-600/20 border-violet-500 text-violet-200"
-                : "bg-[#151821] border-[#232838] text-slate-400"
+                ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
+                : "bg-transparent border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5]"
             }`}
             title="Показать/скрыть перетаскиваемые слои"
           >
@@ -114,10 +115,10 @@ export const WysiwygPreview: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setShowSafeZone((v) => !v)}
-            className={`px-2 py-1 rounded-lg text-[11px] border flex items-center gap-1 transition ${
+            className={`px-2.5 py-1 rounded-lg text-[11px] border flex items-center gap-1 transition-colors ${
               showSafeZone
-                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                : "bg-[#151821] border-[#232838] text-slate-400"
+                ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
+                : "bg-transparent border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5]"
             }`}
             title="Safe Zone TikTok / Reels / Shorts"
           >
@@ -134,7 +135,7 @@ export const WysiwygPreview: React.FC<Props> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={() => setDragTarget(null)}
           onPointerLeave={() => setDragTarget(null)}
-          className="relative h-full max-h-[600px] aspect-[9/16] rounded-2xl overflow-hidden bg-[#07080C] border border-[#232838] shadow-2xl select-none"
+          className="relative h-full max-h-[600px] aspect-[9/16] rounded-2xl overflow-hidden bg-[#07080C] border border-white/[0.07] shadow-2xl select-none"
         >
           {videoSrc ? (
             <video
@@ -148,7 +149,7 @@ export const WysiwygPreview: React.FC<Props> = ({
           ) : config.retention_preset ? (
             <div className="w-full h-full flex flex-col bg-[#090B12]">
               <div
-                className="w-full bg-gradient-to-b from-[#171A27] to-[#11131D] border-b border-violet-500/40 flex items-center justify-center text-[11px] text-slate-300"
+                className="w-full bg-[#18181B] border-b border-white/[0.16] flex items-center justify-center text-[11px] text-slate-300"
                 style={{ height: `${config.crop_mode === "split" ? config.cam_pct : 50}%` }}
               >
                 {config.crop_mode === "split" ? `Вебка (${config.cam_pct}%)` : "Основной кадр"}
@@ -165,11 +166,11 @@ export const WysiwygPreview: React.FC<Props> = ({
               </div>
             </div>
           ) : (
-            <div className="w-full h-full flex flex-col items-center justify-between p-4 bg-gradient-to-b from-[#161925] via-[#0D0F14] to-[#131622]">
+            <div className="w-full h-full flex flex-col items-center justify-between p-4 bg-[#18181B]">
               {config.crop_mode === "split" ? (
                 <div className="w-full h-full flex flex-col gap-1 opacity-75">
                   <div
-                    className={`w-full rounded-lg border border-dashed border-violet-500/60 bg-violet-950/20 flex items-center justify-center text-[11px] text-violet-300 ${
+                    className={`w-full rounded-lg border border-dashed border-white/[0.16] bg-violet-950/20 flex items-center justify-center text-[11px] text-[#F4F4F5] ${
                       config.cam_top ? "order-1" : "order-2"
                     }`}
                     style={{ height: `${config.cam_pct}%` }}
@@ -199,16 +200,16 @@ export const WysiwygPreview: React.FC<Props> = ({
           {/* Safe Zone Overlay */}
           {showSafeZone && (
             <div className="pointer-events-none absolute inset-0">
-              <div className="absolute top-0 inset-x-0 h-[11%] bg-red-500/10 border-b border-dashed border-red-400/40 flex items-end justify-center pb-1">
-                <span className="text-[9px] text-red-300/80 uppercase tracking-wider">Шапка соцсетей</span>
+              <div className="absolute top-0 inset-x-0 h-[11%] bg-red-500/10 border-b border-dashed border-white/[0.07] flex items-end justify-center pb-1">
+                <span className="text-[9px] text-[#E57373]/80 uppercase tracking-wider">Шапка соцсетей</span>
               </div>
               <div className="absolute right-1.5 bottom-[18%] w-9 flex flex-col items-center gap-2.5 opacity-60">
                 {[1, 2, 3].map((k) => (
                   <div key={k} className="w-7 h-7 rounded-full bg-white/15 border border-white/25" />
                 ))}
               </div>
-              <div className="absolute bottom-0 inset-x-0 h-[16%] bg-red-500/10 border-t border-dashed border-red-400/40 flex items-start justify-center pt-1">
-                <span className="text-[9px] text-red-300/80 uppercase tracking-wider">Описание / UI плеера</span>
+              <div className="absolute bottom-0 inset-x-0 h-[16%] bg-red-500/10 border-t border-dashed border-white/[0.07] flex items-start justify-center pt-1">
+                <span className="text-[9px] text-[#E57373]/80 uppercase tracking-wider">Описание / UI плеера</span>
               </div>
             </div>
           )}
@@ -240,7 +241,7 @@ export const WysiwygPreview: React.FC<Props> = ({
                     color: config.hook_color,
                     fontFamily: config.sub_font,
                   }}
-                  className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-[88%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-0.5 rounded border border-dashed border-transparent hover:border-amber-400/80 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
+                  className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-[88%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-0.5 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
                 >
                   {config.hook_text || "ТЕКСТ ХУКА"}
                 </div>
@@ -257,7 +258,7 @@ export const WysiwygPreview: React.FC<Props> = ({
                     top: `${(config.banner_y / 1920) * 100}%`,
                     width: `${config.banner_scale}%`,
                   }}
-                  className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 cursor-ns-resize rounded border border-dashed border-violet-400/60 hover:border-violet-300 bg-black/15 overflow-hidden"
+                  className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 cursor-ns-resize rounded border border-dashed border-white/[0.16] hover:border-violet-300 bg-black/15 overflow-hidden"
                   title="Потяните по вертикали для изменения Y"
                 >
                   {bannerAsset.ext === "mp4" || bannerAsset.ext === "webm" || bannerAsset.ext === "mov" ? (
@@ -291,7 +292,7 @@ export const WysiwygPreview: React.FC<Props> = ({
                     fontSize: `${subFontPx}px`,
                     fontFamily: config.sub_font,
                   }}
-                  className="absolute left-1/2 -translate-x-1/2 -translate-y-full w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-emerald-400/80 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+                  className="absolute left-1/2 -translate-x-1/2 -translate-y-full w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
                 >
                   {config.sub_style === "Караоке" ? (
                     <span>
@@ -313,12 +314,12 @@ export const WysiwygPreview: React.FC<Props> = ({
       </div>
 
       {/* Player Controls */}
-      <div className="flex items-center gap-2 bg-[#151821] border border-[#232838] rounded-xl px-2.5 py-1.5">
+      <div className="flex items-center gap-2 bg-[#111113] border border-white/[0.07] rounded-xl px-2.5 py-1.5">
         <button
           type="button"
           disabled={!videoSrc}
           onClick={togglePlay}
-          className="w-7 h-7 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 flex items-center justify-center text-white"
+          className="w-7 h-7 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 flex items-center justify-center"
         >
           {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-current" />}
         </button>
@@ -342,7 +343,7 @@ export const WysiwygPreview: React.FC<Props> = ({
       </div>
 
       {testRenderError && (
-        <div className="text-[11px] text-red-400 bg-red-950/30 border border-red-900/40 rounded-lg px-2.5 py-1.5">
+        <div className="text-[11px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-2.5 py-1.5">
           {testRenderError}
         </div>
       )}
@@ -352,11 +353,19 @@ export const WysiwygPreview: React.FC<Props> = ({
         type="button"
         disabled={testRendering}
         onClick={onTestRender}
-        className="w-full py-2 rounded-xl bg-[#1A1F2E] hover:bg-violet-600/25 border border-violet-500/40 text-xs font-semibold text-violet-200 flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
+        className="w-full py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-xs font-medium text-[#09090B] flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
       >
-        <Zap className="w-3.5 h-3.5 text-amber-400" />
-        {testRendering ? "Рендерю 5 сек в FFmpeg…" : "⚡ Тест-рендер (5 с)"}
+        <Zap className="w-3.5 h-3.5" />
+        {testRendering ? "Рендерю 5 сек в FFmpeg…" : "Тест-рендер (5 с)"}
       </button>
-    </aside>
+
+      <BannerControls
+        compact
+        value={config}
+        fallback={config}
+        banners={assets?.banners || []}
+        onChange={onChange}
+      />
+    </div>
   );
 };

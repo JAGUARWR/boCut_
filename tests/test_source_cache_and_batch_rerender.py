@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -92,7 +93,7 @@ class TestSourceCacheAndBatchRerender(unittest.TestCase):
                 max_quality="720p",
             )
         self.assertEqual(res_hit, cached_1080)
-        self.assertTrue(any("кэше" in m.lower() for m in logs))
+        self.assertTrue(any("кэш" in m.lower() for m in logs))
 
         # Неполное видео (is_full=False) не выдаётся как полное
         meta_path = cached_1080.parent / "meta.json"
@@ -105,6 +106,7 @@ class TestSourceCacheAndBatchRerender(unittest.TestCase):
         # Кэш 720p + запрос 1080p -> промах (нужно докачать 1080p)
         meta["is_full"] = True
         meta["height"] = 720
+        meta["requested_height"] = 720
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
         with mock.patch.object(source_cache, "_probe_video_info", return_value=(120.0, 720)):
             self.assertIsNone(source_cache.lookup_cached_video(url, max_quality="1080p"))
@@ -230,6 +232,111 @@ class TestSourceCacheAndBatchRerender(unittest.TestCase):
         # Клип 1 атомарно обновлён, клип 2 остался целым со старым содержимым
         self.assertEqual(mp4_1.read_bytes(), b"NEW_CLIP_1" * 100)
         self.assertEqual(mp4_2.read_bytes(), b"OLD_CLIP_2")
+
+    def test_parallel_and_native_720p_downloads_invoke_ytdlp_only_once(self):
+        import concurrent.futures
+
+        dl_calls = {"n": 0}
+        gate = threading.Event()
+        dl_dir = self.tmp / "dl_par"
+        dl_dir.mkdir(parents=True)
+
+        def fake_bypass(url, opts, attempt_fn, log, cancel_event=None):
+            dl_calls["n"] += 1
+            if dl_calls["n"] == 1:
+                gate.set()
+                time.sleep(0.15)
+            f = dl_dir / f"raw_{dl_calls['n']}.mp4"
+            f.write_bytes(b"V" * 15000)
+            return f
+
+        with mock.patch.object(downloader, "_run_with_youtube_bypass", side_effect=fake_bypass), \
+                mock.patch.object(source_cache, "_probe_video_info", return_value=(60.0, 720)), \
+                mock.patch.object(source_cache.runtime, "is_frozen", return_value=False):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(
+                    downloader.download_video,
+                    "https://www.youtube.com/watch?v=parKey720p1&t=15s",
+                    dl_dir,
+                    self.tmp,
+                    max_quality="1080p",
+                )
+                self.assertTrue(gate.wait(timeout=2.0))
+                f2 = pool.submit(
+                    downloader.download_video,
+                    "https://youtu.be/parKey720p1?si=xyz",
+                    dl_dir,
+                    self.tmp,
+                    max_quality="1080p",
+                )
+                p1, p2 = f1.result(timeout=5.0), f2.result(timeout=5.0)
+            # Третий последовательный запуск (720p оригинал при запросе 1080p) тоже берёт из кэша!
+            p3 = downloader.download_video(
+                "https://youtube.com/shorts/parKey720p1",
+                dl_dir,
+                self.tmp,
+                max_quality="1080p",
+            )
+        self.assertEqual(dl_calls["n"], 1)
+        self.assertEqual(p1, p2)
+        self.assertEqual(p2, p3)
+
+    def test_ffmpeg_build_command_uses_input_seeking_before_i_at_3600s(self):
+        from core import processor, splitter
+
+        cmd = processor.build_command(
+            "ffmpeg",
+            Path("movie.mp4"),
+            splitter.Segment(3600.0, 3630.0),
+            Path("out.mp4"),
+            "blur",
+            "libx264",
+        )
+        ss_idx = cmd.index("-ss")
+        i_idx = cmd.index("-i")
+        self.assertLess(ss_idx, i_idx)
+        self.assertEqual(cmd[ss_idx + 1], "3600.000")
+
+    def test_rerender_caches_crop_path_and_updates_updated_at(self):
+        proj_dir = paths.allocate_project_dir("CropCacheProj")
+        mp4 = proj_dir / "clips" / "clip_001.mp4"
+        mp4.write_bytes(b"OLD")
+        src = self.tmp / "src.mp4"
+        src.write_bytes(b"SRC" * 1000)
+
+        proj = self.db.create_project("CropCacheProj", str(src), "local", {"crop_mode": "auto"}, output_dir=str(proj_dir))
+        clips = self.db.replace_project_clips(
+            proj["id"],
+            [{"index_num": 0, "title": "C1", "start_sec": 0.0, "end_sec": 5.0, "mp4_path": str(mp4), "status": "ready"}],
+        )
+        clip = clips[0]
+        old_updated = clip.get("updated_at", "")
+
+        crop_calls = {"n": 0}
+
+        def fake_render_clips(ffmpeg, src_media, segments, work_dir, *args, **kwargs):
+            cp_in = kwargs.get("crop_paths")
+            if cp_in is None:
+                crop_calls["n"] += 1
+                if kwargs.get("on_crop_path"):
+                    kwargs["on_crop_path"](0, {"crop_w": 608, "crop_h": 1080, "keyframes": [(0.0, 0.5, 0.5)]})
+            out = Path(work_dir) / "out.mp4"
+            out.write_bytes(b"NEW" * 500)
+            return [out]
+
+        fake_sys = mock.MagicMock(ffmpeg="ffmpeg", ffprobe="ffprobe", encoder="libx264", hardware=None)
+        with mock.patch("studio.server.jobs.check_system", return_value=fake_sys), \
+                mock.patch("studio.server.jobs.render_clips", side_effect=fake_render_clips), \
+                mock.patch("studio.server.jobs._make_thumb", return_value=""):
+            self.jobs._do_rerender_clip(clip["id"])
+            c_mid = self.db.get_clip(clip["id"])
+            self.assertEqual(crop_calls["n"], 1)
+            self.assertIsNotNone(c_mid["overrides"].get("cached_crop_path"))
+            self.assertNotEqual(c_mid.get("updated_at"), old_updated)
+
+            # Повторный перерендер того же интервала не пересчитывает crop_path!
+            self.jobs._do_rerender_clip(clip["id"])
+            self.assertEqual(crop_calls["n"], 1)
 
 
 if __name__ == "__main__":

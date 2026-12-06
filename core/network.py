@@ -33,8 +33,19 @@ def resolve_active_proxy() -> str | None:
                 server, _ = winreg.QueryValueEx(key, "ProxyServer")
             if enable and server:
                 if "=" in server:
-                    parts = dict(p.split("=", 1) for p in server.split(";") if "=" in p)
-                    server = parts.get("https") or parts.get("http") or ""
+                    parts = {
+                        k.strip().lower(): v.strip()
+                        for k, v in (p.split("=", 1) for p in server.split(";") if "=" in p)
+                    }
+                    if parts.get("https"):
+                        server = parts["https"]
+                    elif parts.get("http"):
+                        server = parts["http"]
+                    elif parts.get("socks"):
+                        s_val = parts["socks"]
+                        return s_val if "://" in s_val else f"socks5h://{s_val}"
+                    else:
+                        server = ""
                 if server:
                     return server if "://" in server else f"http://{server}"
         except OSError:

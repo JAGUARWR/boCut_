@@ -1,0 +1,164 @@
+"""Утилиты для качественного удаления фона баннеров и автоопределения оттенка."""
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+from typing import Iterable
+
+from utils.system_check import run_hidden
+
+DEFAULT_GREEN_HEX = "0x00B140"
+
+
+def normalize_bg_mode(mode: str | None) -> str:
+    raw = str(mode or "none").strip().lower()
+    if raw in ("off", "none", ""):
+        return "none"
+    if raw in ("green", "black", "black_screen"):
+        return raw
+    return "none"
+
+
+def _median_rgb_from_corners_bgr(img_bgr) -> tuple[int, int, int] | None:
+    import cv2
+    import numpy as np
+
+    if img_bgr is None or img_bgr.size == 0:
+        return None
+    h, w = img_bgr.shape[:2]
+    if h < 4 or w < 4:
+        return None
+    pw = max(2, min(20, w // 8))
+    ph = max(2, min(20, h // 8))
+    patches = [
+        img_bgr[0:ph, 0:pw],
+        img_bgr[0:ph, w - pw : w],
+        img_bgr[h - ph : h, 0:pw],
+        img_bgr[h - ph : h, w - pw : w],
+    ]
+    samples = np.concatenate([p.reshape(-1, 3) for p in patches], axis=0)
+    med_bgr = np.median(samples, axis=0).astype(np.uint8)
+    hsv = cv2.cvtColor(med_bgr.reshape(1, 1, 3), cv2.COLOR_BGR2HSV)[0, 0]
+    h_val, s_val, v_val = int(hsv[0]), int(hsv[1]), int(hsv[2])
+    # Зелёный диапазон в OpenCV HSV: H in [35, 95], S >= 40, V >= 40
+    if 35 <= h_val <= 95 and s_val >= 40 and v_val >= 40:
+        b, g, r = int(med_bgr[0]), int(med_bgr[1]), int(med_bgr[2])
+        return r, g, b
+    return None
+
+
+def detect_green_key_color(media_path: str | Path, ffmpeg: str = "ffmpeg") -> str:
+    """Определяет медианный цвет зелёного фона по 4 углам первого кадра баннера.
+
+    Работает с кириллическими путями. Если углы не зелёные — fallback на 0x00B140.
+    """
+    p = Path(media_path)
+    if not p.is_file():
+        return DEFAULT_GREEN_HEX
+
+    try:
+        import cv2
+        import numpy as np
+
+        ext = p.suffix.lower()
+        if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+            data = np.fromfile(str(p), dtype=np.uint8)
+            img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            rgb = _median_rgb_from_corners_bgr(img)
+            if rgb is not None:
+                return f"0x{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
+            return DEFAULT_GREEN_HEX
+
+        # Видео: извлекаем 1 кадр через ffmpeg в pipe PNG (безопасно для кириллицы)
+        proc = run_hidden(
+            [
+                ffmpeg,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(p),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "pipe:1",
+            ],
+            capture_output=True,
+            timeout=15.0,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            arr = np.frombuffer(proc.stdout, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            rgb = _median_rgb_from_corners_bgr(img)
+            if rgb is not None:
+                return f"0x{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
+    except Exception:
+        pass
+    return DEFAULT_GREEN_HEX
+
+
+def build_banner_key_filter(
+    bg_mode: str | None,
+    *,
+    key_color: str = DEFAULT_GREEN_HEX,
+    similarity: float = 0.22,
+    blend: float = 0.08,
+) -> str:
+    """Собирает качественную цепочку фильтров FFmpeg для удаления фона баннера."""
+    mode = normalize_bg_mode(bg_mode)
+    if mode == "none":
+        return ""
+
+    sim = max(0.01, min(0.80, float(similarity)))
+    bld = max(0.0, min(0.60, float(blend)))
+
+    if mode == "green":
+        # YUV chromakey + despill убирает зелёный рефлекс + отсечение остаточного шума альфы
+        return (
+            f"format=yuva420p,"
+            f"chromakey={key_color}:{sim:.2f}:{bld:.2f},"
+            f"despill=type=green:mix=0.5:expand=0,"
+            f"lut=a='if(lt(val\\,20)\\,0\\,val)'"
+        )
+
+    if mode == "black":
+        # Дефолт при sim=0.22, bld=0.08 -> threshold=0.06, tolerance=0.06, softness=0.14
+        thr = max(0.01, min(0.45, round(sim * 0.27, 3)))
+        tol = max(0.01, min(0.40, round(sim * 0.27, 3)))
+        soft = max(0.02, min(0.50, round(bld + 0.06, 3)))
+        return f"format=yuva420p,lumakey=threshold={thr:.3f}:tolerance={tol:.3f}:softness={soft:.3f}"
+
+    if mode == "black_screen":
+        # Мягкий fade чёрного фона с сохранением свечения (screen-эффект)
+        thr = max(0.01, min(0.30, round(sim * 0.14, 3)))
+        tol = max(0.02, min(0.45, round(sim * 0.45, 3)))
+        soft = max(0.10, min(0.65, round(bld + 0.27, 3)))
+        return f"format=yuva420p,lumakey=threshold={thr:.3f}:tolerance={tol:.3f}:softness={soft:.3f}"
+
+    return ""
+
+
+def shift_word_timestamps_for_pause(
+    words: Iterable[dict],
+    insert_at: float,
+    pause_dur: float,
+) -> list[dict]:
+    """Сдвигает слова субтитров, идущие после точки вставки баннера t_insert, на +pause_dur."""
+    if pause_dur <= 0:
+        return [dict(w) for w in words]
+    shifted: list[dict] = []
+    for w in words:
+        item = dict(w)
+        s = float(item.get("start", 0.0))
+        e = float(item.get("end", s))
+        if s >= insert_at:
+            item["start"] = round(s + pause_dur, 3)
+            item["end"] = round(e + pause_dur, 3)
+        elif e > insert_at:
+            # Слово пересекает границу вставки: обрезаем до insert_at
+            item["end"] = round(max(s + 0.05, insert_at), 3)
+        shifted.append(item)
+    return shifted

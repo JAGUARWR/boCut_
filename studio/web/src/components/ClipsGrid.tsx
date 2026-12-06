@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+﻿import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUpToLine,
   CalendarClock,
@@ -17,6 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Sliders,
   Square,
   Terminal,
   Trash2,
@@ -25,7 +26,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, isYoutubeAuthError } from "../api";
-import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Project, QueuedJobSummary, StudioConfig } from "../types";
+import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { HelpTip } from "./HelpTip";
 
 interface Props {
@@ -48,6 +49,8 @@ interface Props {
   queuedJobs: QueuedJobSummary[];
   onRenameProject: (title: string) => Promise<void>;
   onRerenderClip: (clipId: string) => void;
+  onCancelClipRerender?: (clipId: string) => void;
+  onWatchClip?: (clip: Clip) => void;
   onEditClip: (clip: Clip) => void;
   onRevealClip: (clip: Clip) => void;
   onOpenProjectFolder: (projectId: string) => void;
@@ -65,6 +68,12 @@ interface Props {
   errorMsg: string;
   batchRerender?: BatchRerenderStatus | null;
   assets?: AssetsInfo | null;
+  presets?: Preset[];
+  onApplyPreset?: (preset: Preset) => void;
+  onQuickStartPreset?: (preset: Preset) => void;
+  onOpenWizard?: () => void;
+  onOpenRerenderWizard?: () => void;
+  onOpenPreviewDrawer?: () => void;
   onBatchRerender?: (projectId: string, clipIds: string[] | null, overrides: Partial<StudioConfig>) => Promise<void>;
   onCancelBatchRerender?: (projectId: string) => Promise<void>;
 }
@@ -135,6 +144,8 @@ export const ClipsGrid: React.FC<Props> = ({
   queuedJobs,
   onRenameProject,
   onRerenderClip,
+  onCancelClipRerender,
+  onWatchClip,
   onEditClip,
   onRevealClip,
   onOpenProjectFolder,
@@ -152,9 +163,17 @@ export const ClipsGrid: React.FC<Props> = ({
   errorMsg,
   batchRerender,
   assets,
+  presets = [],
+  onApplyPreset,
+  onQuickStartPreset,
+  onOpenWizard,
+  onOpenRerenderWizard,
+  onOpenPreviewDrawer,
   onBatchRerender,
   onCancelBatchRerender,
 }) => {
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const selectedPreset = presets.find((p) => p.id === selectedPresetId) || null;
   const isActive =
     project?.status === "queued" ||
     project?.status === "running" ||
@@ -179,9 +198,6 @@ export const ClipsGrid: React.FC<Props> = ({
   const [ytAuthErr, setYtAuthErr] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
-  const [rerenderModalOpen, setRerenderModalOpen] = useState(false);
-  const [rrCfg, setRrCfg] = useState<Partial<StudioConfig>>({});
-  const [rrSubmitting, setRrSubmitting] = useState(false);
   const [lowSpeedWarning, setLowSpeedWarning] = useState(false);
   const lowSpeedSinceRef = useRef<number | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
@@ -281,300 +297,150 @@ export const ClipsGrid: React.FC<Props> = ({
   }, [logs, showLogs]);
 
   return (
-    <main className="flex-1 min-w-0 flex flex-col h-full bg-[#0D0F14]">
-      {/* Top Launch Bar */}
-      <div className="p-3.5 border-b border-[#232838] bg-[#13161F] space-y-2.5">
+    <main className="flex-1 min-w-0 flex flex-col h-full bg-[#09090B]">
+      {/* Minimalist Launch Bar */}
+      <div className="px-5 py-4 border-b border-white/[0.07] bg-[#111113] space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5">
-            <div className="inline-flex bg-[#0D0F14] p-1 rounded-xl border border-[#232838]">
-              {[
-                { id: "video" as const, label: "Видео / YouTube" },
-                { id: "stream_vod" as const, label: "Стрим (VOD)" },
-                { id: "movies" as const, label: "🎬 Фильмы" },
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => onConfigChange({ source_mode: m.id })}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
-                    config.source_mode === m.id
-                      ? "bg-violet-600 text-white"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-            <HelpTip title="Режим загрузки источника">
-              <p><strong>Видео / YouTube:</strong> скачивает ролик целиком и нарезает из него клипы.</p>
-              <p><strong>Стрим (VOD):</strong> экономит место и время — качает только звук для поиска моментов, а видео дорезает кусками.</p>
-              <p><strong>🎬 Фильмы:</strong> только локальный файл без копирования, выбор аудиодорожки дубляжа, автообрезка чёрных полос и разбивка на «Часть 1..N».</p>
-            </HelpTip>
-          </div>
-
-          {isMovies ? (
-            <div className="inline-flex items-center gap-1.5 bg-[#0D0F14] p-1 rounded-xl border border-[#232838]">
-              {[
-                { id: "parts" as const, label: "По порядку (Часть 1..N)" },
-                { id: "highlights" as const, label: "Лучшие моменты" },
-              ].map((sm) => (
-                <button
-                  key={sm.id}
-                  type="button"
-                  onClick={() => onConfigChange({ movie_split_mode: sm.id })}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
-                    (config.movie_split_mode || "parts") === sm.id
-                      ? "bg-fuchsia-600 text-white"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {sm.label}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          {(!isMovies || !isMovieParts) && (
-            <>
-              <div className="inline-flex items-center gap-1.5">
-                <select
-                  value={config.mode}
-                  onChange={(e) => onConfigChange({ mode: e.target.value as StudioConfig["mode"] })}
-                  className="bg-[#0D0F14] border border-[#232838] rounded-xl px-2.5 py-1.5 text-xs text-slate-200"
-                >
-                  <option value="local">Автопоиск (без ИИ)</option>
-                  <option value="ai">Умный поиск ИИ</option>
-                  <option value="loudness">По паузам в речи</option>
-                  {!isMovies && <option value="duration">Ровными кусками</option>}
-                </select>
-                <HelpTip title="Режимы нарезки">
-                  <p><strong>Автопоиск (без ИИ):</strong> локально находит самые яркие моменты по речи и эмоциям без API-ключей.</p>
-                  <p><strong>Умный поиск ИИ:</strong> отбирает лучшие истории, шутки и хуки через Qwen API.</p>
-                  <p><strong>По паузам в речи:</strong> режет по естественным паузам, не обрывая фразы на полуслове.</p>
-                  {!isMovies && <p><strong>Ровными кусками:</strong> нарезает всё видео подряд на одинаковые отрезки.</p>}
-                </HelpTip>
-              </div>
-
-              <div className="flex items-center gap-1.5 bg-[#0D0F14] border border-[#232838] rounded-xl px-2.5 py-1">
-                <span className="text-[11px] text-slate-400">
-                  {config.mode === "duration" || config.mode === "loudness" ? "Сек:" : "Клипов:"}
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  max={config.mode === "duration" || config.mode === "loudness" ? 180 : 200}
-                  value={config.mode === "duration" || config.mode === "loudness" ? config.clip_len : config.ai_count}
-                  onChange={(e) => {
-                    const v = Math.max(1, Number(e.target.value) || 1);
-                    if (config.mode === "duration" || config.mode === "loudness") {
-                      onConfigChange({ clip_len: v });
-                    } else {
-                      onConfigChange({ ai_count: Math.min(200, v) });
-                    }
-                  }}
-                  className="w-12 bg-transparent text-xs text-slate-100 focus:outline-none text-center"
-                />
-              </div>
-            </>
-          )}
-
-          {isMovieParts && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1.5 bg-[#0D0F14] border border-[#232838] rounded-xl px-2.5 py-1">
-                <span className="text-[11px] text-slate-400">Часть (сек):</span>
-                <input
-                  type="number"
-                  min={45}
-                  max={180}
-                  value={config.movie_part_len ?? 75}
-                  onChange={(e) =>
-                    onConfigChange({
-                      movie_part_len: Math.max(45, Math.min(180, Number(e.target.value) || 75)),
-                    })
-                  }
-                  className="w-12 bg-transparent text-xs text-slate-100 focus:outline-none text-center"
-                />
-              </div>
-              <div className="flex items-center gap-1.5 bg-[#0D0F14] border border-[#232838] rounded-xl px-2.5 py-1">
-                <span className="text-[11px] text-slate-400">С мин:</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={600}
-                  value={config.movie_start_min ?? 0}
-                  onChange={(e) =>
-                    onConfigChange({
-                      movie_start_min: Math.max(0, Number(e.target.value) || 0),
-                    })
-                  }
-                  className="w-11 bg-transparent text-xs text-slate-100 focus:outline-none text-center"
-                />
-              </div>
-              <div className="flex items-center gap-1.5 bg-[#0D0F14] border border-[#232838] rounded-xl px-2.5 py-1">
-                <span className="text-[11px] text-slate-400">С части №:</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={999}
-                  value={config.movie_start_part ?? 1}
-                  onChange={(e) =>
-                    onConfigChange({
-                      movie_start_part: Math.max(1, Number(e.target.value) || 1),
-                    })
-                  }
-                  className="w-11 bg-transparent text-xs text-slate-100 focus:outline-none text-center"
-                />
-              </div>
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer bg-[#0D0F14] border border-[#232838] rounded-xl px-2.5 py-1">
-                <input
-                  type="checkbox"
-                  checked={config.movie_part_badge !== false}
-                  onChange={(e) => onConfigChange({ movie_part_badge: e.target.checked })}
-                  className="rounded border-[#232838] bg-[#0D0F14]"
-                />
-                Подпись «Часть N» сверху
-              </label>
-            </div>
-          )}
-        </div>
-
-        {isMovies ? (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <div
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const f = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
-                  if (f?.path) {
-                    onSourceChange(f.path);
-                  } else if (f) {
-                    onPickFile();
-                  }
-                }}
-                onClick={onPickFile}
-                className="flex-1 cursor-pointer rounded-xl border border-dashed border-[#343B52] hover:border-violet-500 bg-[#0D0F14] px-3 py-2 flex items-center justify-between gap-2 transition"
-              >
-                <div className="min-w-0 flex items-center gap-2">
-                  <FolderUp className="w-4 h-4 text-violet-400 shrink-0" />
-                  <span className={`text-xs truncate ${source ? "text-slate-100 font-medium" : "text-slate-400"}`}>
-                    {source ? source : "Нажмите или перетащите фильм (.mp4, .mkv, .avi, .mov) — без копирования"}
-                  </span>
-                </div>
-                <span className="px-2 py-0.5 rounded-md bg-[#191D28] text-[11px] text-slate-300 shrink-0">
-                  Выбрать файл
-                </span>
-              </div>
-
-              {isActive ? (
-                <button
-                  type="button"
-                  onClick={onCancelProject}
-                  className="px-4 py-2 rounded-xl bg-red-700 hover:bg-red-600 text-xs font-semibold text-white flex items-center gap-1.5 transition"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  Отмена
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onStartProject}
-                  className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white flex items-center gap-1.5 shadow-lg shadow-violet-950/50 transition"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  Начать нарезку
-                </button>
-              )}
-            </div>
-
-            {(audioTracksLoading || audioTracks.length > 0) && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-[11px] text-slate-400 shrink-0">Аудиодорожка:</span>
-                {audioTracksLoading ? (
-                  <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    Сканирование дорожек…
-                  </span>
-                ) : (
-                  <select
-                    value={config.audio_stream_index ?? ""}
-                    onChange={(e) =>
-                      onConfigChange({
-                        audio_stream_index: e.target.value === "" ? null : Number(e.target.value),
-                      })
-                    }
-                    className="flex-1 max-w-md bg-[#0D0F14] border border-[#232838] rounded-lg px-2.5 py-1 text-xs text-slate-200"
-                  >
-                    {audioTracks.map((t) => (
-                      <option key={t.audio_index} value={t.audio_index}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-[260px] flex items-center bg-[#18181B] border border-white/[0.07] focus-within:border-white/[0.16] rounded-lg transition-colors">
             <input
               type="text"
               value={source}
               onChange={(e) => onSourceChange(e.target.value)}
-              placeholder="Вставьте ссылку YouTube / Twitch или выберите локальный видеофайл…"
-              className="flex-1 bg-[#0D0F14] border border-[#232838] focus:border-violet-500 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+              placeholder="Вставьте ссылку YouTube / Twitch или выберите файл"
+              className="flex-1 bg-transparent px-3.5 py-2 text-xs text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
             />
             <button
               type="button"
               onClick={onPickFile}
-              className="px-3 py-2 rounded-xl bg-[#191D28] hover:bg-[#222836] border border-[#232838] text-xs font-medium text-slate-200 flex items-center gap-1.5 transition"
+              className="mr-1.5 px-2.5 py-1 rounded-md bg-[#222226] hover:bg-[#2A2A30] text-[11px] font-medium text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors shrink-0"
             >
-              <FolderUp className="w-3.5 h-3.5 text-violet-400" />
+              <FolderUp className="w-3.5 h-3.5" />
               Файл
             </button>
+          </div>
 
-            {isActive && source.trim() && project && source.trim() !== project.source_url_or_path && (
+          {isActive && source.trim() && project && source.trim() !== project.source_url_or_path && (
+            <button
+              type="button"
+              onClick={onOpenWizard || onStartProject}
+              className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-xs font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
+              title="Настроить и добавить новую ссылку в очередь"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              В очередь
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenWizard || onStartProject}
+            className="px-4 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-xs font-medium text-[#09090B] inline-flex items-center gap-1.5 transition-colors"
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            Настроить
+          </button>
+
+          {onOpenPreviewDrawer && (
+            <button
+              type="button"
+              onClick={onOpenPreviewDrawer}
+              className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
+            >
+              Макет и превью
+            </button>
+          )}
+        </div>
+
+        {/* Compact Preset Chips */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#71717A] mr-1">Пресеты:</span>
+            {presets.map((p) => {
+              const active = selectedPresetId === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedPresetId(active ? null : p.id);
+                    if (!active && onApplyPreset) onApplyPreset(p);
+                  }}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] transition-colors ${
+                    active
+                      ? "bg-[#222226] border-white/[0.16] text-[#F4F4F5] font-medium"
+                      : "bg-[#18181B] border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#222226]"
+                  }`}
+                >
+                  {p.name}
+                </button>
+              );
+            })}
+            {onOpenWizard && (
               <button
                 type="button"
-                onClick={onStartProject}
-                className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white flex items-center gap-1.5 shadow-lg shadow-violet-950/50 transition"
-                title="Добавить новую ссылку в очередь"
+                onClick={onOpenWizard}
+                title="Создать пресет в мастере"
+                className="px-2 py-1 rounded-md border border-white/[0.07] bg-[#18181B] hover:bg-[#222226] text-[11px] text-[#A1A1AA] hover:text-[#F4F4F5] transition-colors"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                В очередь
+                +
               </button>
             )}
+          </div>
 
-            {isActive ? (
+          {selectedPreset && (
+            <div className="flex items-center gap-2 text-[11px]">
+              <span className="text-[#71717A] truncate max-w-[280px]">
+                {selectedPreset.description || selectedPreset.name}
+              </span>
               <button
                 type="button"
-                onClick={onCancelProject}
-                className="px-4 py-2 rounded-xl bg-red-700 hover:bg-red-600 text-xs font-semibold text-white flex items-center gap-1.5 transition"
+                onClick={() => {
+                  if (onQuickStartPreset) onQuickStartPreset(selectedPreset);
+                }}
+                className="px-2.5 py-1 rounded-md bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-medium inline-flex items-center gap-1 transition-colors shrink-0"
               >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                Отмена
+                <Zap className="w-3 h-3" />
+                Быстрый старт
               </button>
+            </div>
+          )}
+        </div>
+
+        {isMovies && (audioTracksLoading || audioTracks.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-[11px] text-[#9CA3AF] shrink-0">Аудиодорожка:</span>
+            {audioTracksLoading ? (
+              <span className="text-[11px] text-[#9CA3AF] inline-flex items-center gap-1">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Сканирование дорожек…
+              </span>
             ) : (
-              <button
-                type="button"
-                onClick={onStartProject}
-                className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white flex items-center gap-1.5 shadow-lg shadow-violet-950/50 transition"
+              <select
+                value={config.audio_stream_index ?? ""}
+                onChange={(e) =>
+                  onConfigChange({
+                    audio_stream_index: e.target.value === "" ? null : Number(e.target.value),
+                  })
+                }
+                className="flex-1 max-w-md bg-[#09090B] border border-white/[0.08] rounded-lg px-2.5 py-1 text-xs text-[#F3F4F6]"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                Начать нарезку
-              </button>
+                {audioTracks.map((t) => (
+                  <option key={t.audio_index} value={t.audio_index}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
             )}
           </div>
         )}
 
         {errorMsg && (
-          <div className="text-xs text-red-400 bg-red-950/30 border border-red-900/40 rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
+          <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
             <span className="break-words">{errorMsg}</span>
             <button
               type="button"
               onClick={() => void handleCopyErrorReport()}
-              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-900/40 hover:bg-red-800/50 border border-red-700/50 text-[11px] text-red-100"
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#222226] hover:bg-red-800/50 border border-white/[0.07] text-[11px] text-red-100"
             >
               <ClipboardCopy className="w-3 h-3" />
               {reportCopied ? "Отчёт скопирован" : "Скопировать отчёт об ошибке"}
@@ -582,9 +448,9 @@ export const ClipsGrid: React.FC<Props> = ({
           </div>
         )}
 
-        {/* 4-Stage Bar */}
+        {/* Active Task Card (Linear / Raycast style) */}
         {project && (
-          <div className="space-y-1.5 pt-1">
+          <div className="rounded-xl bg-[#18181B] border border-white/[0.07] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2 text-xs">
               {renaming ? (
                 <form
@@ -601,9 +467,9 @@ export const ClipsGrid: React.FC<Props> = ({
                     value={renameVal}
                     onChange={(e) => setRenameVal(e.target.value)}
                     autoFocus
-                    className="flex-1 min-w-0 bg-[#0D0F14] border border-violet-500 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+                    className="flex-1 min-w-0 bg-[#111113] border border-white/[0.16] rounded-lg px-2 py-1 text-xs text-[#F4F4F5] focus:outline-none"
                   />
-                  <button type="submit" className="p-1 rounded-md bg-emerald-600 text-white" title="Сохранить">
+                  <button type="submit" className="p-1 rounded-md bg-[#FAFAFA] text-[#09090B]" title="Сохранить">
                     <Check className="w-3.5 h-3.5" />
                   </button>
                   <button
@@ -612,7 +478,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       setRenaming(false);
                       setRenameVal(project.title);
                     }}
-                    className="p-1 rounded-md bg-[#1C2130] text-slate-300"
+                    className="p-1 rounded-md bg-[#222226] text-[#A1A1AA]"
                     title="Отмена"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -621,7 +487,7 @@ export const ClipsGrid: React.FC<Props> = ({
               ) : (
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
                   <span
-                    className="font-semibold text-white truncate"
+                    className="font-medium text-[#F4F4F5] truncate"
                     title={project.output_dir ? `${project.title}\nПапка: ${project.output_dir}` : project.title}
                   >
                     {project.title}
@@ -632,57 +498,91 @@ export const ClipsGrid: React.FC<Props> = ({
                       setRenameVal(project.title);
                       setRenaming(true);
                     }}
-                    className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-[#1C2130] shrink-0"
+                    className="p-1 rounded-md text-[#71717A] hover:text-[#F4F4F5] hover:bg-[#222226] shrink-0 transition-colors"
                     title="Переименовать проект"
                   >
                     <Pencil className="w-3 h-3" />
                   </button>
                 </div>
               )}
-              {(project.output_dir || clips.length > 0) && (
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] text-[#A1A1AA] tabular-nums mr-1">
+                  {isActive && stageIdx >= 0 && stageIdx < STAGES.length
+                    ? `${STAGES[stageIdx]} · ${displayPct}%`
+                    : project.status === "ready"
+                    ? "Готово · 100%"
+                    : isQueued
+                    ? "В очереди"
+                    : `${displayPct}%`}
+                </span>
+
+                {(project.output_dir || clips.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenProjectFolder(project.id)}
+                    className="px-2 py-1 rounded-md bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[11px] text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1 transition-colors"
+                    title={project.output_dir ? `Открыть папку с клипами: ${project.output_dir}` : "Открыть папку с клипами"}
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                    Папка
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => onOpenProjectFolder(project.id)}
-                  className="text-[11px] text-slate-400 hover:text-slate-200 inline-flex items-center gap-1 shrink-0"
-                  title={project.output_dir ? `Открыть папку с клипами: ${project.output_dir}` : "Открыть папку с клипами"}
+                  onClick={() => setShowLogs((v) => !v)}
+                  className={`px-2 py-1 rounded-md text-[11px] border inline-flex items-center gap-1 transition-colors ${
+                    showLogs
+                      ? "bg-[#222226] border-white/[0.16] text-[#F4F4F5]"
+                      : "bg-[#111113] border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5]"
+                  }`}
+                  title="Показать подробный журнал процесса"
                 >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  Папка
+                  <Terminal className="w-3 h-3" />
+                  Лог{logs.length > 0 ? ` (${logs.length})` : ""}
                 </button>
-              )}
-              {clips.length > 0 && onBatchRerender && (
-                <button
-                  type="button"
-                  disabled={
-                    batchRerender?.project_id === project.id &&
-                    (batchRerender.status === "running" || batchRerender.status === "restoring")
-                  }
-                  onClick={() => {
-                    setRrCfg({
-                      crop_mode: project.config?.crop_mode ?? config.crop_mode,
-                      sub_style: project.config?.sub_style ?? config.sub_style,
-                      sub_accent: project.config?.sub_accent ?? config.sub_accent,
-                      sub_caps: project.config?.sub_caps ?? config.sub_caps,
-                      banner_file: project.config?.banner_file ?? config.banner_file,
-                      banner_mode: project.config?.banner_mode ?? config.banner_mode,
-                      retention_preset: project.config?.retention_preset ?? config.retention_preset,
-                    });
-                    setRerenderModalOpen(true);
-                  }}
-                  className="text-[11px] px-2 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-violet-200 inline-flex items-center gap-1 shrink-0 disabled:opacity-45"
-                  title="Перерендерить клипы с новыми настройками"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  {selectedBatchIds.length > 0
-                    ? `Перерендерить выбранные (${selectedBatchIds.length})`
-                    : "Перерендерить все"}
-                </button>
-              )}
+
+                {clips.length > 0 && onBatchRerender && (
+                  <button
+                    type="button"
+                    disabled={
+                      batchRerender?.project_id === project.id &&
+                      (batchRerender.status === "running" || batchRerender.status === "restoring")
+                    }
+                    onClick={() => {
+                      if (onOpenRerenderWizard) {
+                        onOpenRerenderWizard();
+                      }
+                    }}
+                    className="px-2 py-1 rounded-md bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[11px] text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1 disabled:opacity-45 transition-colors"
+                    title="Перерендерить клипы с новыми настройками"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    {selectedBatchIds.length > 0
+                      ? `Перерендер (${selectedBatchIds.length})`
+                      : "Перерендер"}
+                  </button>
+                )}
+
+                {isActive && (
+                  <button
+                    type="button"
+                    onClick={onCancelProject}
+                    className="px-2 py-1 rounded-md bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[11px] text-[#D4D4D8] hover:text-[#E57373] inline-flex items-center gap-1 transition-colors"
+                    title="Отменить задачу"
+                  >
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    Отмена
+                  </button>
+                )}
+              </div>
             </div>
+
             {batchRerender && batchRerender.project_id === project.id && (
-              <div className="rounded-lg bg-[#0D0F14] border border-[#232838] px-3 py-2 space-y-1.5">
+              <div className="rounded-lg bg-[#111113] border border-white/[0.07] px-3 py-2 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-slate-200 font-medium truncate">
+                  <span className="text-[#F4F4F5] font-medium truncate">
                     {batchRerender.stage} ({batchRerender.done}/{batchRerender.total})
                   </span>
                   {(batchRerender.status === "running" || batchRerender.status === "restoring") &&
@@ -690,101 +590,101 @@ export const ClipsGrid: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => onCancelBatchRerender(project.id)}
-                        className="px-2 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 border border-red-800/40 text-red-200 text-[10px] font-medium shrink-0"
+                        className="px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[#D4D4D8] hover:text-[#E57373] text-[10px] font-medium shrink-0"
                       >
                         Отменить
                       </button>
                     )}
                 </div>
-                <div className="h-1.5 rounded-full bg-[#1C2130] overflow-hidden">
+                <div className="h-[3px] rounded-full bg-[#27272A] overflow-hidden">
                   <div
-                    className={`h-full transition-all duration-300 ${
-                      batchRerender.status === "error"
-                        ? "bg-red-500"
-                        : batchRerender.status === "done"
-                        ? "bg-emerald-500"
-                        : "bg-violet-500"
-                    }`}
+                    className="h-full bg-[#FAFAFA] text-[#09090B] transition-[width] duration-300"
                     style={{ width: `${Math.round((batchRerender.progress || 0) * 100)}%` }}
                   />
                 </div>
               </div>
             )}
-            <div className="grid grid-cols-4 gap-1.5">
+
+            {/* 3px Progress Bar */}
+            <div className="h-[3px] w-full bg-[#27272A] rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-[width] duration-300 ${
+                  project.status === "error" || project.status === "failed"
+                    ? "bg-[#E57373]"
+                    : "bg-[#FAFAFA] text-[#09090B]"
+                }`}
+                style={{ width: `${displayPct}%` }}
+              />
+            </div>
+
+            {/* Compact Horizontal Stepper */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
               {STAGES.map((label, i) => {
                 const done = project.status === "ready" || stageIdx > i;
                 const active = !isQueued && isActive && stageIdx === i;
                 return (
-                  <div
-                    key={label}
-                    className={`text-center py-1 rounded-lg text-[11px] font-medium border transition ${
-                      done
-                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                        : active
-                        ? "bg-violet-600/25 border-violet-500 text-violet-200"
-                        : "bg-[#0D0F14] border-[#232838] text-slate-500"
-                    }`}
-                  >
-                    {i + 1}. {label}
-                  </div>
+                  <React.Fragment key={label}>
+                    <span
+                      className={`inline-flex items-center gap-1.5 ${
+                        done
+                          ? "text-[#A1A1AA]"
+                          : active
+                          ? "text-[#F4F4F5] font-medium"
+                          : "text-[#52525B]"
+                      }`}
+                    >
+                      {done ? (
+                        <span>✓</span>
+                      ) : active ? (
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#FAFAFA] text-[#09090B]" />
+                      ) : (
+                        <span>○</span>
+                      )}
+                      <span>{label}</span>
+                    </span>
+                    {i < STAGES.length - 1 && <span className="text-[#3F3F46]">—</span>}
+                  </React.Fragment>
                 );
               })}
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center gap-2.5">
-                <div className="flex-1 h-1.5 bg-[#0D0F14] rounded-full overflow-hidden border border-[#232838]">
-                  <div
-                    className={`h-full transition-all duration-300 ${
-                      project.status === "error" || project.status === "failed"
-                        ? "bg-red-500"
-                        : project.status === "ready"
-                        ? "bg-emerald-500"
-                        : isQueued
-                        ? "bg-amber-500/60"
-                        : "bg-violet-500"
-                    }`}
-                    style={{ width: `${displayPct}%` }}
-                  />
-                </div>
-                <span className="text-[11px] font-mono text-slate-300 tabular-nums shrink-0">
-                  Общий: {displayPct}%
+
+              {!isQueued && isActive && (dlMetrics.speed || dlMetrics.eta || dlMetrics.pct !== null || project.stage) && (
+                <span
+                  className="ml-auto text-[11px] text-[#71717A] truncate max-w-[280px] tabular-nums"
+                  title={project.stage}
+                >
+                  {stageIdx === 0 && (dlMetrics.pct !== null || dlMetrics.speed || dlMetrics.eta)
+                    ? [
+                        dlMetrics.pct !== null ? `${dlMetrics.pct}%` : null,
+                        dlMetrics.speed,
+                        dlMetrics.eta ? `ETA ${dlMetrics.eta}` : null,
+                      ].filter(Boolean).join(" · ")
+                    : project.stage}
                 </span>
-                {!isQueued && isActive && (dlMetrics.speed || dlMetrics.eta || dlMetrics.pct !== null || project.stage) && (
-                  <span
-                    className="text-[11px] text-slate-400 truncate max-w-[260px]"
-                    title={project.stage}
-                  >
-                    {stageIdx === 0 && (dlMetrics.pct !== null || dlMetrics.speed || dlMetrics.eta)
-                      ? [
-                          dlMetrics.pct !== null ? `Скачивание файла: ${dlMetrics.pct}%` : "Скачивание файла",
-                          dlMetrics.speed,
-                          dlMetrics.eta ? `ETA ${dlMetrics.eta}` : null,
-                        ].filter(Boolean).join(" · ")
-                      : project.stage}
-                  </span>
-                )}
+              )}
+            </div>
+
+            {/* Short error line when failed (log stays collapsed by default) */}
+            {(project.status === "error" || project.status === "failed") && project.error_text && (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#E57373] pt-0.5">
+                <span className="truncate" title={project.error_text}>{project.error_text}</span>
                 <button
                   type="button"
-                  onClick={() => setShowLogs((v) => !v)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border transition shrink-0 ${
-                    showLogs
-                      ? "bg-violet-600/20 border-violet-500/60 text-violet-200"
-                      : "bg-[#0D0F14] border-[#232838] text-slate-400 hover:text-slate-200"
-                  }`}
-                  title="Показать подробный журнал процесса"
+                  onClick={() => void handleCopyErrorReport()}
+                  className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[11px] text-[#D4D4D8]"
                 >
-                  <Terminal className="w-3 h-3" />
-                  Лог{logs.length > 0 ? ` (${logs.length})` : ""}
+                  <ClipboardCopy className="w-3 h-3" />
+                  {reportCopied ? "Скопирован" : "Отчёт"}
                 </button>
               </div>
+            )}
               {lowSpeedWarning && isActive && !isQueued && stageIdx === 0 && (
-                <div className="text-[11px] text-amber-300 bg-amber-950/35 border border-amber-600/40 rounded-lg px-2.5 py-1">
+                <div className="text-[11px] text-[#D4D4D8] bg-[#18181B] border border-white/[0.12] rounded-lg px-2.5 py-1">
                   Низкая скорость сети (обычно из-за VPN или провайдера). Попробуйте сменить сервер VPN.
                 </div>
               )}
               {project.status === "queued" && (
-                <div className="mt-1.5 rounded-xl border border-amber-500/40 bg-amber-950/25 px-3 py-2.5 space-y-2">
-                  <div className="text-xs text-amber-200 leading-snug">
+                <div className="mt-1.5 rounded-xl border border-white/[0.12] bg-[#18181B] px-3 py-2.5 space-y-2">
+                  <div className="text-xs text-[#D4D4D8] leading-snug">
                     {(() => {
                       const pos = Math.max(1, project.queue_position ?? 1);
                       const tot = Math.max(pos, project.queue_total ?? 1);
@@ -809,7 +709,7 @@ export const ClipsGrid: React.FC<Props> = ({
                             setQueueBusy(false);
                           }
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-[#0D0F14] font-semibold text-xs inline-flex items-center gap-1 transition"
+                        className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 text-[#09090B] font-semibold text-xs inline-flex items-center gap-1 transition"
                       >
                         <Zap className="w-3.5 h-3.5" />
                         Запустить сейчас
@@ -840,7 +740,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       type="button"
                       disabled={queueBusy}
                       onClick={onCancelProject}
-                      className="px-2.5 py-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 border border-red-700/50 text-xs font-medium text-red-200 inline-flex items-center gap-1 transition"
+                      className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-xs font-medium text-[#D4D4D8] hover:text-[#E57373] inline-flex items-center gap-1 transition"
                     >
                       <X className="w-3.5 h-3.5" />
                       Отменить
@@ -850,16 +750,16 @@ export const ClipsGrid: React.FC<Props> = ({
               )}
 
               {needYtAuth ? (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs text-amber-200 leading-snug max-w-xl">
+                <div className="rounded-xl border border-white/[0.12] bg-[#18181B] p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-[#D4D4D8] leading-snug max-w-xl">
                     YouTube запросил проверку на бота. Войдите один раз — дальше приложение будет подтягивать всё само.
-                    {ytAuthErr && <div className="text-red-300 mt-1">{ytAuthErr}</div>}
+                    {ytAuthErr && <div className="text-[#E57373] mt-1">{ytAuthErr}</div>}
                   </div>
                   <button
                     type="button"
                     disabled={ytAuthBusy}
                     onClick={handleYoutubeLoginRetry}
-                    className="shrink-0 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-[#0D0F14] font-semibold text-xs flex items-center gap-1.5 transition"
+                    className="shrink-0 px-4 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 text-[#09090B] font-semibold text-xs flex items-center gap-1.5 transition"
                   >
                     {ytAuthBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
                     {ytAuthBusy ? "Открываем окно входа…" : "🔑 Войти в YouTube"}
@@ -868,7 +768,7 @@ export const ClipsGrid: React.FC<Props> = ({
               ) : (
                 <div
                   className={`text-[11px] break-words leading-snug font-mono ${
-                    project.status === "error" ? "text-red-300" : "text-slate-300"
+                    project.status === "error" ? "text-[#E57373]" : "text-slate-300"
                   }`}
                   title={project.error_text || project.stage || project.status}
                 >
@@ -880,7 +780,7 @@ export const ClipsGrid: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => void handleCopyErrorReport()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-950/50 hover:bg-red-900/60 border border-red-700/50 text-[11px] font-medium text-red-200 transition"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[11px] font-medium text-[#D4D4D8] hover:text-[#E57373] transition"
                   >
                     <ClipboardCopy className="w-3.5 h-3.5" />
                     {reportCopied ? "Отчёт скопирован ✓" : "Скопировать отчёт об ошибке"}
@@ -892,7 +792,7 @@ export const ClipsGrid: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onResumeProject(false)}
-                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5 transition"
+                    className="px-3.5 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold flex items-center gap-1.5 transition"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
                     Продолжить с места остановки
@@ -910,7 +810,7 @@ export const ClipsGrid: React.FC<Props> = ({
               {showLogs && (
                 <div
                   ref={logBoxRef}
-                  className="mt-1 max-h-28 overflow-y-auto rounded-lg bg-[#0D0F14] border border-[#232838] px-2.5 py-1.5 font-mono text-[10px] leading-relaxed text-slate-400 space-y-0.5"
+                  className="mt-1 max-h-28 overflow-y-auto rounded-lg bg-[#09090B] border border-white/[0.07] px-2.5 py-1.5 font-mono text-[10px] leading-relaxed text-slate-400 space-y-0.5"
                 >
                   {logs.length === 0 ? (
                     <div className="text-slate-600">Пока нет записей журнала…</div>
@@ -923,10 +823,9 @@ export const ClipsGrid: React.FC<Props> = ({
                   )}
                 </div>
               )}
-            </div>
 
             {queuedJobs.length >= 1 && (
-              <div className="mt-1.5 rounded-xl border border-[#232838] bg-[#0D0F14] overflow-hidden">
+              <div className="mt-1.5 rounded-xl border border-white/[0.07] bg-[#09090B] overflow-hidden">
                 <div className="px-3 py-1.5 flex items-center justify-between gap-2 bg-[#11141E]">
                   <button
                     type="button"
@@ -934,7 +833,7 @@ export const ClipsGrid: React.FC<Props> = ({
                     className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200 hover:text-white"
                   >
                     {queueExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                    <Clock className="w-3.5 h-3.5 text-amber-400" />
+                    <Clock className="w-3.5 h-3.5 text-[#D4D4D8]" />
                     Очередь ({queuedJobs.length})
                   </button>
                   <button
@@ -948,7 +847,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         setQueueBusy(false);
                       }
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-950/40 hover:bg-red-900/50 border border-red-800/40 text-[10px] font-medium text-red-300 transition"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[10px] font-medium text-[#E57373] transition"
                   >
                     <Trash2 className="w-3 h-3" />
                     Очистить очередь
@@ -959,7 +858,7 @@ export const ClipsGrid: React.FC<Props> = ({
                     {queuedJobs.map((q) => (
                       <div key={q.id} className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
                         <div className="min-w-0 flex items-center gap-2">
-                          <span className="font-mono text-amber-400 shrink-0">#{q.queue_position}</span>
+                          <span className="font-mono text-[#D4D4D8] shrink-0">#{q.queue_position}</span>
                           <span className="text-slate-300 truncate" title={q.title}>
                             {q.title}
                           </span>
@@ -977,7 +876,7 @@ export const ClipsGrid: React.FC<Props> = ({
                               }
                             }}
                             title="⚡ Запустить сейчас (поставит текущую задачу на паузу)"
-                            className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 text-[10px] font-semibold"
+                            className="px-1.5 py-0.5 rounded bg-[#18181B] hover:bg-[#18181B] text-[#D4D4D8] text-[10px] font-semibold"
                           >
                             ⚡
                           </button>
@@ -1011,7 +910,7 @@ export const ClipsGrid: React.FC<Props> = ({
                               }
                             }}
                             title="✕ Отменить"
-                            className="px-1.5 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 text-red-300 text-[10px]"
+                            className="px-1.5 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] text-[#E57373] text-[10px]"
                           >
                             ✕
                           </button>
@@ -1029,7 +928,7 @@ export const ClipsGrid: React.FC<Props> = ({
       {/* Clips Grid */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {clips.some((c) => c.status === "ready") && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#13161F] border border-[#232838]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#111113] border border-white/[0.07]">
             <div className="flex items-center gap-2 text-xs">
               <button
                 type="button"
@@ -1061,7 +960,7 @@ export const ClipsGrid: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onOpenBatchReels}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-xs font-semibold text-white transition"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.06] text-xs font-semibold text-white transition"
                 title="Запланировать пакетную автозагрузку выбранных или всех готовых клипов в Instagram Reels"
               >
                 <CalendarClock className="w-3.5 h-3.5" />
@@ -1074,7 +973,7 @@ export const ClipsGrid: React.FC<Props> = ({
         )}
         {clips.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 space-y-2">
-            <div className="w-12 h-12 rounded-2xl bg-[#151821] border border-[#232838] flex items-center justify-center text-violet-400">
+            <div className="w-12 h-12 rounded-2xl bg-[#111113] border border-white/[0.07] flex items-center justify-center text-[#F4F4F5]">
               <Play className="w-5 h-5" />
             </div>
             <p className="text-sm font-medium text-slate-300">Нет активных клипов</p>
@@ -1093,13 +992,21 @@ export const ClipsGrid: React.FC<Props> = ({
                 <div
                   key={clip.id}
                   onClick={() => onSelectClip(clip)}
-                  className={`group rounded-xl border bg-[#151821] overflow-hidden cursor-pointer transition ${
+                  className={`group rounded-xl border bg-[#111113] overflow-hidden cursor-pointer transition ${
                     selected
-                      ? "border-violet-500 ring-1 ring-violet-500/40"
-                      : "border-[#232838] hover:border-slate-600"
+                      ? "border-white/[0.16] ring-1 ring-white/25"
+                      : "border-white/[0.07] hover:border-slate-600"
                   }`}
                 >
-                  <div className="relative aspect-video bg-[#0D0F14] overflow-hidden">
+                  <div
+                    onClick={(e) => {
+                      if (clip.status === "ready" && onWatchClip) {
+                        e.stopPropagation();
+                        onWatchClip(clip);
+                      }
+                    }}
+                    className="relative aspect-video bg-[#09090B] overflow-hidden"
+                  >
                     {clip.thumb_path ? (
                       <img
                         src={`/api/media/thumb/${clip.id}?v=${encodeURIComponent(clip.updated_at || clip.mp4_path)}`}
@@ -1108,7 +1015,19 @@ export const ClipsGrid: React.FC<Props> = ({
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-xs text-slate-500">
-                        {clip.status === "rendering" ? "Рендер FFmpeg…" : "Ожидание…"}
+                        {clip.status === "rendering"
+                          ? "Рендер FFmpeg…"
+                          : clip.status === "queued"
+                          ? "В очереди…"
+                          : "Ожидание…"}
+                      </div>
+                    )}
+
+                    {clip.status === "ready" && onWatchClip && (
+                      <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+                        <div className="w-11 h-11 rounded-full bg-black/75 border border-white/30 flex items-center justify-center text-white">
+                          <Play className="w-5 h-5 fill-current ml-0.5" />
+                        </div>
                       </div>
                     )}
 
@@ -1117,7 +1036,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         #{clip.index_num + 1}
                       </span>
                       {scorePct != null && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/90 text-[11px] font-bold text-black flex items-center gap-0.5">
+                        <span className="px-1.5 py-0.5 rounded bg-[#18181B] text-[11px] font-bold text-black flex items-center gap-0.5">
                           <Flame className="w-3 h-3" /> {scorePct}
                         </span>
                       )}
@@ -1133,7 +1052,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         title="Выбрать клип для автозагрузки в Reels"
                         className={`absolute top-2 right-2 w-6 h-6 rounded-md border flex items-center justify-center transition ${
                           batchChecked
-                            ? "bg-fuchsia-600 border-fuchsia-400 text-white"
+                            ? "bg-white/[0.06] border-white/[0.12] text-white"
                             : "bg-black/65 border-white/25 text-transparent hover:border-white/70"
                         }`}
                       >
@@ -1155,20 +1074,22 @@ export const ClipsGrid: React.FC<Props> = ({
                       <span
                         className={
                           clip.status === "ready"
-                            ? "text-emerald-400"
+                            ? "text-[#D4D4D8]"
                             : clip.status === "error"
-                            ? "text-red-400"
-                            : "text-violet-400"
+                            ? "text-[#E57373]"
+                            : "text-[#F4F4F5]"
                         }
                       >
                         {clip.status === "ready"
                           ? "Готов"
                           : clip.status === "error"
                           ? "Ошибка"
+                          : clip.status === "queued"
+                          ? "В очереди"
                           : "Рендер…"}
                       </span>
                       {clip.banner_window && (
-                        <span className="flex items-center gap-1 text-violet-300">
+                        <span className="flex items-center gap-1 text-[#F4F4F5]">
                           <Volume2 className="w-3 h-3" />
                           {clip.banner_window[0].toFixed(1)}–{clip.banner_window[1].toFixed(1)} с
                         </span>
@@ -1183,7 +1104,7 @@ export const ClipsGrid: React.FC<Props> = ({
                             : "";
                         return (
                           <span
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-[#18181B] text-[#D4D4D8] border border-white/[0.12]"
                             title={`${last.platforms.join(", ")}${dt ? ` · ${dt.toLocaleString()}` : ""}`}
                           >
                             {last.scheduled_at ? `🗓 Reels · ${timeTag}` : "✅ Reels"}
@@ -1193,27 +1114,53 @@ export const ClipsGrid: React.FC<Props> = ({
                     </div>
 
                     {clip.error_text && (
-                      <div className="text-[11px] text-red-400 truncate" title={clip.error_text}>
+                      <div className="text-[11px] text-[#E57373] truncate" title={clip.error_text}>
                         {clip.error_text}
                       </div>
                     )}
 
                     <div className="flex items-center gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
+                      {clip.status === "rendering" || clip.status === "queued" ? (
+                        onCancelClipRerender && (
+                          <button
+                            type="button"
+                            onClick={() => onCancelClipRerender(clip.id)}
+                            className="flex-1 py-1.5 px-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[11px] font-medium text-[#D4D4D8] hover:text-[#E57373] flex items-center justify-center gap-1 transition"
+                            title="Отменить перерендер"
+                          >
+                            <Square className="w-3 h-3 fill-current" />
+                            Отменить
+                          </button>
+                        )
+                      ) : (
+                        <>
+                          {clip.status === "ready" && onWatchClip && (
+                            <button
+                              type="button"
+                              onClick={() => onWatchClip(clip)}
+                              className="py-1.5 px-2.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[11px] font-medium flex items-center justify-center gap-1 transition"
+                              title="Открыть и посмотреть готовый клип"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              Смотреть
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onEditClip(clip)}
+                            className="flex-1 py-1.5 px-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-[11px] font-medium text-[#F4F4F5] flex items-center justify-center gap-1 transition"
+                            title="Подрезать таймлайн, поправить слова и оформление"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Изменить
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
-                        disabled={clip.status === "rendering"}
-                        onClick={() => onEditClip(clip)}
-                        className="flex-1 py-1.5 px-2 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-[11px] font-medium text-violet-100 flex items-center justify-center gap-1 disabled:opacity-40 transition"
-                        title="Подрезать таймлайн, поправить слова и запикать мат"
-                      >
-                        <Pencil className="w-3 h-3" />
-                        Изменить
-                      </button>
-                      <button
-                        type="button"
-                        disabled={clip.status === "rendering"}
+                        disabled={clip.status === "rendering" || clip.status === "queued"}
                         onClick={() => onRerenderClip(clip.id)}
-                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-violet-600/25 border border-[#232838] text-[11px] text-slate-200 flex items-center justify-center gap-1 disabled:opacity-40 transition"
+                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#222226] border border-white/[0.07] text-[11px] text-slate-200 flex items-center justify-center gap-1 disabled:opacity-40 transition"
                         title="Перерендерить с текущими настройками"
                       >
                         <RefreshCw className={`w-3 h-3 ${clip.status === "rendering" ? "animate-spin" : ""}`} />
@@ -1222,7 +1169,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         type="button"
                         disabled={!clip.mp4_path}
                         onClick={() => onRevealClip(clip)}
-                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#252C40] border border-[#232838] text-[11px] text-slate-200 disabled:opacity-40"
+                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#252C40] border border-white/[0.07] text-[11px] text-slate-200 disabled:opacity-40"
                         title="Показать в папке"
                       >
                         <FolderOpen className="w-3.5 h-3.5" />
@@ -1231,7 +1178,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         type="button"
                         disabled={!zernioOk || clip.status !== "ready"}
                         onClick={() => onPublishClip(clip)}
-                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-emerald-600/25 border border-[#232838] text-[11px] text-slate-200 disabled:opacity-35"
+                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#18181B] border border-white/[0.07] text-[11px] text-slate-200 disabled:opacity-35"
                         title={
                           zernioOk
                             ? "Опубликовать или отложить в Instagram Reels"
@@ -1249,120 +1196,6 @@ export const ClipsGrid: React.FC<Props> = ({
         )}
       </div>
 
-      {rerenderModalOpen && project && onBatchRerender && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
-          onClick={() => setRerenderModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-[#151821] border border-[#232838] p-4 space-y-3 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">
-                {selectedBatchIds.length > 0
-                  ? `Перерендерить выбранные (${selectedBatchIds.length})`
-                  : `Перерендерить все клипы (${clips.length})`}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setRerenderModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Кроп</label>
-                <select
-                  value={rrCfg.crop_mode || "blur"}
-                  onChange={(e) => setRrCfg((p) => ({ ...p, crop_mode: e.target.value as StudioConfig["crop_mode"] }))}
-                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-2 py-1.5 text-slate-100"
-                >
-                  <option value="blur">Размытый фон</option>
-                  <option value="center">Центр 9:16</option>
-                  <option value="auto">Авто (лица)</option>
-                  <option value="split">Сплит (вебка)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Залипалка</label>
-                <select
-                  value={rrCfg.retention_preset || ""}
-                  onChange={(e) => setRrCfg((p) => ({ ...p, retention_preset: e.target.value }))}
-                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-2 py-1.5 text-slate-100"
-                >
-                  <option value="">Без залипалки</option>
-                  {(assets?.retention_presets || []).map((rp) => (
-                    <option key={rp.id} value={rp.id}>
-                      {rp.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Субтитры</label>
-                <select
-                  value={rrCfg.sub_style || "Выкл"}
-                  onChange={(e) => {
-                    setRrCfg((p) => ({ ...p, sub_style: e.target.value as StudioConfig["sub_style"] }));
-                  }}
-                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-2 py-1.5 text-slate-100"
-                >
-                  <option value="Выкл">Выкл</option>
-                  <option value="Караоке">Караоке</option>
-                  <option value="Фразы">Фразы</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Баннер</label>
-                <select
-                  value={rrCfg.banner_file || ""}
-                  onChange={(e) => setRrCfg((p) => ({ ...p, banner_file: e.target.value }))}
-                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-2 py-1.5 text-slate-100"
-                >
-                  <option value="">Без баннера</option>
-                  {(assets?.banners || []).map((b) => (
-                    <option key={b.name} value={b.name}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setRerenderModalOpen(false)}
-                className="px-3 py-1.5 rounded-lg bg-[#1C2130] text-xs text-slate-300"
-              >
-                Отмена
-              </button>
-              <button
-                type="button"
-                disabled={rrSubmitting}
-                onClick={async () => {
-                  setRrSubmitting(true);
-                  try {
-                    await onBatchRerender(
-                      project.id,
-                      selectedBatchIds.length > 0 ? selectedBatchIds : null,
-                      rrCfg
-                    );
-                    setRerenderModalOpen(false);
-                  } finally {
-                    setRrSubmitting(false);
-                  }
-                }}
-                className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white disabled:opacity-50"
-              >
-                {rrSubmitting ? "Запуск…" : "Запустить перерендер"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </main>
   );
 };
