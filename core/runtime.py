@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_VERSION = "1.1.5"
+APP_VERSION = "1.1.6"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -263,6 +263,13 @@ def _data_mode() -> bool:
     return is_frozen() or is_installed()
 
 
+def clean_path_str(raw: str | None) -> str:
+    """Убирает UTF-8 BOM, переводы строк, пробелы и кавычки по краям пути."""
+    if not raw:
+        return ""
+    return str(raw).lstrip("\ufeff").strip().strip('"').strip("'").strip()
+
+
 def user_data_dir() -> Path:
     """Пользовательская директория для .env, логов, баннеров, проектов и yt-dlp.exe.
 
@@ -272,20 +279,20 @@ def user_data_dir() -> Path:
     3) .bocut_install.json (data_dir) / соседняя data/ / %LOCALAPPDATA%\\boCut\\data
     4) В dev-режиме — корень репозитория.
     """
-    override = (os.environ.get("BOCUT_DATA_DIR") or "").strip()
+    override = clean_path_str(os.environ.get("BOCUT_DATA_DIR"))
     if override:
         return Path(override)
     marker_txt = app_dir() / ".bocut_data_dir"
     if marker_txt.is_file():
         try:
-            dd = marker_txt.read_text(encoding="utf-8").strip()
+            dd = clean_path_str(marker_txt.read_text(encoding="utf-8-sig"))
             if dd:
                 return Path(dd)
         except OSError:
             pass
     if is_installed():
         info = _install_info() or {}
-        dd = str(info.get("data_dir") or "").strip()
+        dd = clean_path_str(info.get("data_dir"))
         if dd:
             return Path(dd)
         sibling = app_dir().parent / "data"
@@ -369,7 +376,7 @@ def clips_registry_path() -> Path:
 
 
 def default_storage_root() -> Path:
-    env_val = (os.environ.get("STORAGE_ROOT") or "").strip()
+    env_val = clean_path_str(os.environ.get("STORAGE_ROOT"))
     if env_val:
         return Path(env_val)
     if is_installed():

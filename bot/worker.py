@@ -24,17 +24,12 @@ from bot import keyboards as kb
 from core import ai, paths, publisher
 from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer
+from core.video_utils import target_video_kbps
 from utils.system_check import PROJECT_ROOT, run_hidden
 
 log = logging.getLogger("bot.worker")
 
 EDIT_INTERVAL = 2.5  # троттлинг редактирования статус-сообщения, секунды
-
-
-def target_video_kbps(duration_sec: float) -> int:
-    """Целевой видеобитрейт под лимит Telegram: 46 МБ полезной нагрузки минус аудио."""
-    kbps = int(((46 * 8192) / max(1.0, duration_sec)) - 160)
-    return max(1000, min(8000, kbps))
 
 
 @dataclass

@@ -485,7 +485,7 @@ $marker = @{
     install_dir = $InstallDir
     data_dir    = $DataDir
     branch      = $Branch
-    version     = "1.1.5"
+    version     = "1.1.6"
 } | ConvertTo-Json
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_install.json"), $marker, $utf8NoBom)
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_data_dir"), $DataDir, $utf8NoBom)

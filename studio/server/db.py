@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import secrets
 import sqlite3
 import threading
@@ -10,7 +12,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from core import paths
+from core import paths, runtime
+
+log = logging.getLogger("studio.db")
 
 
 def _now_iso() -> str:
@@ -34,21 +38,74 @@ def default_db_path() -> Path:
     return paths.STORAGE_ROOT / "studio.db"
 
 
+def _verify_dir_writable(parent: Path) -> None:
+    parent.mkdir(parents=True, exist_ok=True)
+    if not os.access(parent, os.W_OK):
+        raise PermissionError(f"Нет прав записи в каталог {parent}")
+    probe = parent / f".db_write_test_{secrets.token_hex(4)}"
+    try:
+        probe.write_bytes(b"ok")
+    finally:
+        probe.unlink(missing_ok=True)
+
+
 class StudioDB:
     """Потокобезопасный доступ к SQLite-базе studio.db (WAL)."""
 
     def __init__(self, db_path: Path | None = None) -> None:
-        self.db_path = Path(db_path) if db_path is not None else default_db_path()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._init_schema()
+        custom_requested = db_path is None
+        candidate = Path(db_path) if db_path is not None else default_db_path()
+        resolved = candidate.expanduser().resolve()
+
+        try:
+            if resolved.is_dir():
+                raise IsADirectoryError(f"Путь к БД указывает на каталог: {resolved}")
+            _verify_dir_writable(resolved.parent)
+            self.db_path = resolved
+            self._init_schema()
+        except Exception as exc:
+            fallback = (runtime.user_data_dir().expanduser().resolve() / "studio.db")
+            if custom_requested and fallback != resolved:
+                log.warning(
+                    "Не удалось открыть БД в кастомном STORAGE_ROOT (%s: %s) — переключаюсь на %s",
+                    resolved,
+                    exc,
+                    fallback,
+                )
+                try:
+                    if fallback.is_dir():
+                        raise IsADirectoryError(f"Путь к БД указывает на каталог: {fallback}")
+                    _verify_dir_writable(fallback.parent)
+                    self.db_path = fallback
+                    self._init_schema()
+                    return
+                except Exception as fb_exc:
+                    raise sqlite3.OperationalError(
+                        f"Не удалось открыть базу данных: {fallback} — {fb_exc}"
+                    ) from fb_exc
+            if isinstance(exc, sqlite3.OperationalError):
+                raise sqlite3.OperationalError(
+                    f"Не удалось открыть базу данных: {resolved} — {exc}"
+                ) from exc
+            raise sqlite3.OperationalError(
+                f"Не удалось открыть базу данных: {resolved} — {exc}"
+            ) from exc
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.db_path.is_dir():
+                raise sqlite3.OperationalError(f"Путь указывает на каталог: {self.db_path}")
+            conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            return conn
+        except sqlite3.OperationalError as exc:
+            raise sqlite3.OperationalError(
+                f"Не удалось открыть базу данных: {self.db_path} — {exc}"
+            ) from exc
 
     @contextmanager
     def _tx(self):

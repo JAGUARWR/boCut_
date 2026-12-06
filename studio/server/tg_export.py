@@ -11,8 +11,8 @@ from typing import Any, Callable
 
 import httpx
 
-from bot.worker import target_video_kbps
 from core import downloader, paths
+from core.video_utils import target_video_kbps
 from studio.server.db import StudioDB
 from utils.system_check import check_system, run_hidden
 

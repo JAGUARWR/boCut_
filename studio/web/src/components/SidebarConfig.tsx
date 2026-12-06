@@ -33,7 +33,7 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health }) => 
             boCut Studio
           </div>
           <div className="text-[11px] text-[#71717A] mt-1 tabular-nums leading-none">
-            v{health?.app_version || "1.1.5"}
+            v{health?.app_version || "1.1.6"}
           </div>
         </div>
       </div>

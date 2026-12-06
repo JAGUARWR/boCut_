@@ -37,9 +37,9 @@ class StorageError(RuntimeError):
 
 
 STORAGE_ROOT = runtime.default_storage_root()
-TEMP_DIR = Path(os.environ.get("TEMP_DIR") or str(STORAGE_ROOT / "temp"))
-OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR") or str(STORAGE_ROOT / "output"))
-MODELS_CACHE_DIR = Path(os.environ.get("MODELS_CACHE_DIR") or str(STORAGE_ROOT / "models_cache"))
+TEMP_DIR = Path(runtime.clean_path_str(os.environ.get("TEMP_DIR")) or str(STORAGE_ROOT / "temp"))
+OUTPUT_DIR = Path(runtime.clean_path_str(os.environ.get("OUTPUT_DIR")) or str(STORAGE_ROOT / "output"))
+MODELS_CACHE_DIR = Path(runtime.clean_path_str(os.environ.get("MODELS_CACHE_DIR")) or str(STORAGE_ROOT / "models_cache"))
 try:
     MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB") or 3)
 except ValueError:
@@ -50,9 +50,9 @@ def _refresh() -> None:
     """Перечитывает env: модуль могли импортировать до load_dotenv."""
     global STORAGE_ROOT, TEMP_DIR, OUTPUT_DIR, MODELS_CACHE_DIR, MIN_FREE_GB
     STORAGE_ROOT = runtime.default_storage_root()
-    TEMP_DIR = Path(os.environ.get("TEMP_DIR") or str(STORAGE_ROOT / "temp"))
-    OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR") or str(STORAGE_ROOT / "output"))
-    MODELS_CACHE_DIR = Path(os.environ.get("MODELS_CACHE_DIR") or str(STORAGE_ROOT / "models_cache"))
+    TEMP_DIR = Path(runtime.clean_path_str(os.environ.get("TEMP_DIR")) or str(STORAGE_ROOT / "temp"))
+    OUTPUT_DIR = Path(runtime.clean_path_str(os.environ.get("OUTPUT_DIR")) or str(STORAGE_ROOT / "output"))
+    MODELS_CACHE_DIR = Path(runtime.clean_path_str(os.environ.get("MODELS_CACHE_DIR")) or str(STORAGE_ROOT / "models_cache"))
     try:
         MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB") or 3)
     except ValueError:
