@@ -384,13 +384,39 @@ def _require_ytdlp_exe() -> str:
     return exe
 
 
+def _is_twitch_vod_url(url: str) -> bool:
+    low = (url or "").strip().lower()
+    return "twitch.tv/videos/" in low
+
+
+def _is_hls_init_fragment_error(exc: BaseException | str) -> bool:
+    return "initialization fragment found after media fragments" in str(exc or "").lower()
+
+
+def _apply_hls_ffmpeg_downloader(opts: dict, ffmpeg_location: Path | str | None = None) -> dict:
+    updated = dict(opts)
+    ext_dl = dict(updated.get("external_downloader") or {}) if isinstance(updated.get("external_downloader"), dict) else {}
+    ext_dl["m3u8"] = "ffmpeg"
+    updated["external_downloader"] = ext_dl
+    if ffmpeg_location and not updated.get("ffmpeg_location"):
+        updated["ffmpeg_location"] = str(ffmpeg_location)
+    elif not updated.get("ffmpeg_location"):
+        ff = runtime.find_ffmpeg()
+        if ff:
+            updated["ffmpeg_location"] = str(Path(ff).parent)
+    return updated
+
+
 def _cli_subprocess_env(extra_dir: Path | None = None) -> dict[str, str]:
-    """Гарантирует наличие USER_DATA_DIR/bin и APP_DIR/bin (deno, ffmpeg) в начале PATH."""
+    """Гарантирует наличие USER_DATA_DIR/bin, bundle_dir/bin и APP_DIR/bin (deno, ffmpeg) в начале PATH."""
     env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     prep: list[str] = []
     for d in (
         extra_dir,
         runtime.user_data_dir() / "bin",
+        runtime.bundle_dir() / "bin",
         runtime.app_dir() / "bin",
         runtime.app_dir() / "tools",
     ):
@@ -437,6 +463,12 @@ def _build_cli_args(opts: dict, *, clients: dict | None = None, is_probe: bool =
         args += ["--cookies-from-browser", str(opts["cookiesfrombrowser"][0])]
     if opts.get("ffmpeg_location"):
         args += ["--ffmpeg-location", str(opts["ffmpeg_location"])]
+    ext_dl = opts.get("external_downloader")
+    if isinstance(ext_dl, dict):
+        for proto, dl_name in ext_dl.items():
+            args += ["--downloader", f"{proto}:{dl_name}"]
+    elif isinstance(ext_dl, str) and ext_dl:
+        args += ["--downloader", ext_dl]
     if isinstance(opts.get("paths"), dict):
         for k, v in opts["paths"].items():
             args += ["--paths", f"{k}:{v}"]
@@ -754,6 +786,8 @@ def download_video(
         "ffmpeg_location": str(ffmpeg_location),
         "concurrent_fragment_downloads": 8,
     })
+    if _is_twitch_vod_url(url):
+        options = _apply_hls_ffmpeg_downloader(options, ffmpeg_location)
     if options.get("proxy"):
         log(f"Прокси: {options['proxy']}")
     log(f"Скачивание: {url}")
@@ -769,38 +803,46 @@ def download_video(
                     for clients in attempts:
                         if cancel_event is not None and cancel_event.is_set():
                             raise DownloadCancelled("Скачивание отменено пользователем")
-                        cli_args = _build_cli_args(opts_run, clients=clients) + [
-                            "--newline", "--progress", "--print", "after_move:filepath", url,
-                        ]
-                        try:
-                            out = _run_ytdlp_cli(
-                                ytdlp_exe, cli_args, cancel_event=cancel_event,
-                                progress=progress, status_cb=status_cb, label="Скачивание:",
-                                register_process=register_process,
-                                unregister_process=unregister_process,
-                            )
-                            for line in reversed(out.splitlines()):
-                                cand = Path(line.strip())
-                                if cand.is_file():
-                                    return cand
-                            files = [p for p in temp_dir.glob("*") if p.is_file() and p.suffix not in (".part", ".ytdl")]
-                            if files:
-                                return max(files, key=lambda p: p.stat().st_mtime)
-                            raise RuntimeError("yt-dlp.exe завершился, но файл видео не найден")
-                        except DownloadCancelled:
-                            raise
-                        except Exception as exc:
-                            last_error = exc
-                            message = _reraise_if_fatal_ytdlp_error(exc, opts_run)
-                            label = ",".join(clients["player_client"]) if clients else "default"
-                            log(f"Сетевой сбой (клиент {label}): {message[:140]}")
-                            if round_no == 0:
-                                log("Пробую другой клиент YouTube…")
-                            if cancel_event is not None:
-                                if cancel_event.wait(2.0):
-                                    raise DownloadCancelled("Скачивание отменено пользователем")
-                            else:
-                                time.sleep(2.0)
+                        cur_opts = dict(opts_run)
+                        while True:
+                            cli_args = _build_cli_args(cur_opts, clients=clients) + [
+                                "--newline", "--progress", "--print", "after_move:filepath", url,
+                            ]
+                            try:
+                                out = _run_ytdlp_cli(
+                                    ytdlp_exe, cli_args, cancel_event=cancel_event,
+                                    progress=progress, status_cb=status_cb, label="Скачивание:",
+                                    register_process=register_process,
+                                    unregister_process=unregister_process,
+                                )
+                                for line in reversed(out.splitlines()):
+                                    cand = Path(line.strip())
+                                    if cand.is_file():
+                                        return cand
+                                files = [p for p in temp_dir.glob("*") if p.is_file() and p.suffix not in (".part", ".ytdl")]
+                                if files:
+                                    return max(files, key=lambda p: p.stat().st_mtime)
+                                raise RuntimeError("yt-dlp.exe завершился, но файл видео не найден")
+                            except DownloadCancelled:
+                                raise
+                            except Exception as exc:
+                                if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
+                                    log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
+                                    cur_opts = _apply_hls_ffmpeg_downloader(cur_opts, ffmpeg_location)
+                                    cur_opts["_hls_ffmpeg_retried"] = True
+                                    continue
+                                last_error = exc
+                                message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
+                                label = ",".join(clients["player_client"]) if clients else "default"
+                                log(f"Сетевой сбой (клиент {label}): {message[:140]}")
+                                if round_no == 0:
+                                    log("Пробую другой клиент YouTube…")
+                                if cancel_event is not None:
+                                    if cancel_event.wait(2.0):
+                                        raise DownloadCancelled("Скачивание отменено пользователем")
+                                else:
+                                    time.sleep(2.0)
+                                break
                 raise RuntimeError(
                     "YouTube оборвал соединение (SSL/сеть) во всех попытках. Последняя ошибка: "
                     + str(last_error)[:300]
@@ -845,30 +887,37 @@ def download_video(
                 for clients in attempts:
                     if cancel_event is not None and cancel_event.is_set():
                         raise DownloadCancelled("Скачивание отменено пользователем")
-                    opts = dict(opts_run)
+                    cur_opts = dict(opts_run)
                     if clients:
-                        opts["extractor_args"] = {"youtube": clients}
-                    try:
-                        with yt_dlp.YoutubeDL(opts) as ydl:
-                            info = ydl.extract_info(url, download=True)
-                        downloads = info.get("requested_downloads") or []
-                        if downloads and downloads[0].get("filepath"):
-                            return Path(downloads[0]["filepath"])
-                        return Path(ydl.prepare_filename(info))
-                    except DownloadCancelled:
-                        raise
-                    except Exception as exc:
-                        last_error = exc
-                        message = _reraise_if_fatal_ytdlp_error(exc, opts_run)
-                        label = ",".join(clients["player_client"]) if clients else "default"
-                        log(f"Сетевой сбой (клиент {label}): {message[:140]}")
-                        if round_no == 0:
-                            log("Пробую другой клиент YouTube…")
-                        if cancel_event is not None:
-                            if cancel_event.wait(2.0):
-                                raise DownloadCancelled("Скачивание отменено пользователем")
-                        else:
-                            time.sleep(2.0)
+                        cur_opts["extractor_args"] = {"youtube": clients}
+                    while True:
+                        try:
+                            with yt_dlp.YoutubeDL(cur_opts) as ydl:
+                                info = ydl.extract_info(url, download=True)
+                            downloads = info.get("requested_downloads") or []
+                            if downloads and downloads[0].get("filepath"):
+                                return Path(downloads[0]["filepath"])
+                            return Path(ydl.prepare_filename(info))
+                        except DownloadCancelled:
+                            raise
+                        except Exception as exc:
+                            if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
+                                log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
+                                cur_opts = _apply_hls_ffmpeg_downloader(cur_opts, ffmpeg_location)
+                                cur_opts["_hls_ffmpeg_retried"] = True
+                                continue
+                            last_error = exc
+                            message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
+                            label = ",".join(clients["player_client"]) if clients else "default"
+                            log(f"Сетевой сбой (клиент {label}): {message[:140]}")
+                            if round_no == 0:
+                                log("Пробую другой клиент YouTube…")
+                            if cancel_event is not None:
+                                if cancel_event.wait(2.0):
+                                    raise DownloadCancelled("Скачивание отменено пользователем")
+                            else:
+                                time.sleep(2.0)
+                            break
             raise RuntimeError(
                 "YouTube оборвал соединение (SSL/сеть) во всех попытках. "
                 "Часто это VPN или провайдер: попробуйте ещё раз, другую сеть "
@@ -956,6 +1005,9 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                           register_process: Callable[[subprocess.Popen], None] | None = None,
                           unregister_process: Callable[[subprocess.Popen], None] | None = None):
     """Перебор клиентов + переподключение при зависании скорости + автообход YouTube."""
+    if _is_twitch_vod_url(url):
+        options = _apply_hls_ffmpeg_downloader(options, options.get("ffmpeg_location"))
+
     if runtime.is_frozen():
         ytdlp_exe = _require_ytdlp_exe()
 
@@ -966,31 +1018,39 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                 for clients in attempts:
                     if cancel_event is not None and cancel_event.is_set():
                         raise DownloadCancelled("Скачивание отменено пользователем")
-                    cli_args = _build_cli_args(opts_run, clients=clients)
-                    if section_range is not None:
-                        s0, s1 = section_range
-                        cli_args += ["--download-sections", f"*{s0:.3f}-{s1:.3f}", "--force-keyframes-at-cuts"]
-                    cli_args += ["--newline", "--progress", url]
-                    try:
-                        _run_ytdlp_cli(
-                            ytdlp_exe, cli_args, cancel_event=cancel_event,
-                            progress=progress, status_cb=status_cb, label=label,
-                            register_process=register_process,
-                            unregister_process=unregister_process,
-                        )
-                        return {}
-                    except DownloadCancelled:
-                        raise
-                    except Exception as exc:
-                        last_error = exc
-                        message = _reraise_if_fatal_ytdlp_error(exc, opts_run)
-                        cl_label = ",".join(clients["player_client"]) if clients else "default"
-                        log(f"Сетевой сбой (клиент {cl_label}): {message[:140]}")
-                        if cancel_event is not None:
-                            if cancel_event.wait(2.0):
-                                raise DownloadCancelled("Скачивание отменено пользователем")
-                        else:
-                            time.sleep(2.0)
+                    cur_opts = dict(opts_run)
+                    while True:
+                        cli_args = _build_cli_args(cur_opts, clients=clients)
+                        if section_range is not None:
+                            s0, s1 = section_range
+                            cli_args += ["--download-sections", f"*{s0:.3f}-{s1:.3f}", "--force-keyframes-at-cuts"]
+                        cli_args += ["--newline", "--progress", url]
+                        try:
+                            _run_ytdlp_cli(
+                                ytdlp_exe, cli_args, cancel_event=cancel_event,
+                                progress=progress, status_cb=status_cb, label=label,
+                                register_process=register_process,
+                                unregister_process=unregister_process,
+                            )
+                            return {}
+                        except DownloadCancelled:
+                            raise
+                        except Exception as exc:
+                            if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
+                                log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
+                                cur_opts = _apply_hls_ffmpeg_downloader(cur_opts, cur_opts.get("ffmpeg_location"))
+                                cur_opts["_hls_ffmpeg_retried"] = True
+                                continue
+                            last_error = exc
+                            message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
+                            cl_label = ",".join(clients["player_client"]) if clients else "default"
+                            log(f"Сетевой сбой (клиент {cl_label}): {message[:140]}")
+                            if cancel_event is not None:
+                                if cancel_event.wait(2.0):
+                                    raise DownloadCancelled("Скачивание отменено пользователем")
+                            else:
+                                time.sleep(2.0)
+                            break
             raise RuntimeError(
                 "Загрузка не удалась во всех попытках (сеть/VPN). Последняя ошибка: "
                 + str(last_error)[:300]
@@ -1008,33 +1068,41 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                 if cancel_event is not None and cancel_event.is_set():
                     raise DownloadCancelled("Скачивание отменено пользователем")
                 timings = {"slow_since": None, "last_emit": 0.0}
-                opts = dict(opts_run)
-                opts["progress_hooks"] = [_make_hook(progress, cancel_event, timings, status_cb=status_cb, label=label)]
+                cur_opts = dict(opts_run)
+                cur_opts["progress_hooks"] = [_make_hook(progress, cancel_event, timings, status_cb=status_cb, label=label)]
                 if clients:
-                    opts["extractor_args"] = {"youtube": clients}
-                try:
-                    with yt_dlp.YoutubeDL(opts) as ydl:
-                        return ydl.extract_info(url, download=True)
-                except DownloadCancelled:
-                    raise
-                except StalledDownload as exc:
-                    last_error = exc
-                    log(f"Загрузка зависла: {exc}. Переподключаюсь…")
-                    if cancel_event is not None:
-                        if cancel_event.wait(2.0):
-                            raise DownloadCancelled("Скачивание отменено пользователем")
-                    else:
-                        time.sleep(2.0)
-                except Exception as exc:
-                    last_error = exc
-                    message = _reraise_if_fatal_ytdlp_error(exc, opts_run)
-                    cl_label = ",".join(clients["player_client"]) if clients else "default"
-                    log(f"Сетевой сбой (клиент {cl_label}): {message[:140]}")
-                    if cancel_event is not None:
-                        if cancel_event.wait(2.0):
-                            raise DownloadCancelled("Скачивание отменено пользователем")
-                    else:
-                        time.sleep(2.0)
+                    cur_opts["extractor_args"] = {"youtube": clients}
+                while True:
+                    try:
+                        with yt_dlp.YoutubeDL(cur_opts) as ydl:
+                            return ydl.extract_info(url, download=True)
+                    except DownloadCancelled:
+                        raise
+                    except StalledDownload as exc:
+                        last_error = exc
+                        log(f"Загрузка зависла: {exc}. Переподключаюсь…")
+                        if cancel_event is not None:
+                            if cancel_event.wait(2.0):
+                                raise DownloadCancelled("Скачивание отменено пользователем")
+                        else:
+                            time.sleep(2.0)
+                        break
+                    except Exception as exc:
+                        if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
+                            log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
+                            cur_opts = _apply_hls_ffmpeg_downloader(cur_opts, cur_opts.get("ffmpeg_location"))
+                            cur_opts["_hls_ffmpeg_retried"] = True
+                            continue
+                        last_error = exc
+                        message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
+                        cl_label = ",".join(clients["player_client"]) if clients else "default"
+                        log(f"Сетевой сбой (клиент {cl_label}): {message[:140]}")
+                        if cancel_event is not None:
+                            if cancel_event.wait(2.0):
+                                raise DownloadCancelled("Скачивание отменено пользователем")
+                        else:
+                            time.sleep(2.0)
+                        break
         raise RuntimeError(
             "Загрузка не удалась во всех попытках (сеть/VPN). Последняя ошибка: "
             + str(last_error)[:300]
@@ -1059,13 +1127,53 @@ def download_audio(
     log = log or (lambda _msg: None)
     options = _base_options(ffmpeg_location, str(temp_dir / "audio.%(ext)s"), log)
     options["format"] = "ba[abr<=64]/ba[abr<=96]/ba/b[height<=360]/b"
+    if _is_twitch_vod_url(url):
+        options = _apply_hls_ffmpeg_downloader(options, ffmpeg_location)
     log(f"Скачивание только аудио (экономный режим): {url}")
-    _extract_with_retries(
-        url, options, log, cancel_event, progress,
-        status_cb=status_cb, label="Аудио:",
-        register_process=register_process,
-        unregister_process=unregister_process,
-    )
+    try:
+        _extract_with_retries(
+            url, options, log, cancel_event, progress,
+            status_cb=status_cb, label="Аудио:",
+            register_process=register_process,
+            unregister_process=unregister_process,
+        )
+    except DownloadCancelled:
+        raise
+    except Exception as exc:
+        if not _is_twitch_vod_url(url):
+            raise
+        log(f"Audio_Only на Twitch не прошёл ({str(exc)[:120]}) — скачиваю минимальный поток с аудио и извлекаю дорожку…")
+        for old_f in temp_dir.glob("audio.*"):
+            old_f.unlink(missing_ok=True)
+        fb_opts = _base_options(ffmpeg_location, str(temp_dir / "audio_src.%(ext)s"), log)
+        fb_opts = _apply_hls_ffmpeg_downloader(fb_opts, ffmpeg_location)
+        fb_opts["format"] = "worst[acodec!=none]/bestaudio/best"
+        _extract_with_retries(
+            url, fb_opts, log, cancel_event, progress,
+            status_cb=status_cb, label="Аудио (поток):",
+            register_process=register_process,
+            unregister_process=unregister_process,
+        )
+        src_cands = [p for p in temp_dir.glob("audio_src.*") if p.suffix not in (".part", ".ytdl")]
+        if not src_cands:
+            raise RuntimeError("Не удалось скачать поток Twitch VOD для извлечения аудио.") from exc
+        src_media = max(src_cands, key=lambda p: p.stat().st_size)
+        out_m4a = temp_dir / "audio.m4a"
+        proc = subprocess.run(
+            [_ffmpeg_bin(ffmpeg_location), "-y", "-v", "error", "-i", str(src_media), "-vn", "-c:a", "aac", "-b:a", "128k", str(out_m4a)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            **runtime.subprocess_hidden_kwargs(),
+        )
+        for sf in src_cands:
+            sf.unlink(missing_ok=True)
+        if proc.returncode != 0 or not out_m4a.is_file() or out_m4a.stat().st_size == 0:
+            raise RuntimeError(f"FFmpeg не смог извлечь аудио из Twitch VOD: {proc.stderr[:200]}") from exc
+        return out_m4a
+
     candidates = [p for p in temp_dir.glob("audio.*")
                   if p.suffix not in (".part", ".ytdl")]
     if not candidates:

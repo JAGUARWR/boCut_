@@ -24,7 +24,11 @@ class TestV117Regressions(unittest.TestCase):
         return SystemInfo(ffmpeg="ffmpeg", ffprobe="ffprobe", nvenc=False, hardware=hw)
 
     def test_app_version_is_117(self):
-        self.assertEqual(runtime.APP_VERSION, "1.1.7")
+        import re
+        toml_txt = Path("pyproject.toml").read_text(encoding="utf-8")
+        m = re.search(r'version\s*=\s*"([^"]+)"', toml_txt)
+        self.assertIsNotNone(m)
+        self.assertEqual(runtime.APP_VERSION, m.group(1))
 
     def test_split_crop_mode_and_aliases_never_reset_to_blur(self):
         sysinfo = self._sysinfo()
