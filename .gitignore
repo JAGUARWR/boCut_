@@ -34,7 +34,7 @@ nuitka-crash-report.xml
 # Артефакты сборок (Nuitka/PyInstaller) — в открытую публикацию не попадают
 build/vendor/
 build/dist/
-dist/
+/dist/
 packaging/bin/
 packaging/Output/
 staged_app/
