@@ -143,10 +143,27 @@ if (-not $InstallDir) {
     }
 }
 if (-not $DataDir) {
-    if (-not (Test-IsAsciiPath $env:LOCALAPPDATA)) {
-        $DataDir = Join-Path (Split-Path $InstallDir -Parent) "data"
-    } else {
-        $DataDir = Join-Path $env:LOCALAPPDATA "boCut\data"
+    $dataMarkerFile = Join-Path $InstallDir ".bocut_data_dir"
+    $installMarkerFile = Join-Path $InstallDir ".bocut_install.json"
+    $siblingData = Join-Path (Split-Path $InstallDir -Parent) "data"
+    if (Test-Path $dataMarkerFile) {
+        $DataDir = ([System.IO.File]::ReadAllText($dataMarkerFile)).Trim()
+    }
+    if (-not $DataDir -and (Test-Path $installMarkerFile)) {
+        try {
+            $info = Get-Content $installMarkerFile -Raw | ConvertFrom-Json
+            if ($info.data_dir) { $DataDir = [string]$info.data_dir }
+        } catch {}
+    }
+    if (-not $DataDir -and (Test-Path $siblingData)) {
+        $DataDir = $siblingData
+    }
+    if (-not $DataDir) {
+        if (-not (Test-IsAsciiPath $env:LOCALAPPDATA)) {
+            $DataDir = $siblingData
+        } else {
+            $DataDir = Join-Path $env:LOCALAPPDATA "boCut\data"
+        }
     }
 }
 
@@ -671,7 +688,7 @@ exit /b 1
 start "" "%BOCUT_HOME%.venv\Scripts\pythonw.exe" -X utf8 "%BOCUT_HOME%studio\desktop.py"
 exit /b 0
 :update
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$u='https://raw.githubusercontent.com/JAGUARWR/boCut_/$Branch/install.ps1'; $t=Join-Path $env:TEMP 'bocut_update_install.ps1'; try { [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri $u -OutFile $t -UseBasicParsing -TimeoutSec 20; if ((Test-Path $t) -and (Get-Item $t).Length -gt 1024) { & $t -Update -InstallDir '%BOCUT_HOME%.' ; exit $LASTEXITCODE } } catch {}; & '%BOCUT_HOME%install.ps1' -Update -InstallDir '%BOCUT_HOME%.' ; exit $LASTEXITCODE"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "`$u='https://raw.githubusercontent.com/JAGUARWR/boCut_/$Branch/install.ps1'; `$t=Join-Path `$env:TEMP 'bocut_update_install.ps1'; try { [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri `$u -OutFile `$t -UseBasicParsing -TimeoutSec 20; if ((Test-Path `$t) -and (Get-Item `$t).Length -gt 1024) { & `$t -Update -InstallDir '%BOCUT_HOME%.' ; exit `$LASTEXITCODE } } catch {}; & '%BOCUT_HOME%install.ps1' -Update -InstallDir '%BOCUT_HOME%.' ; exit `$LASTEXITCODE"
 exit /b %ERRORLEVEL%
 :doctor
 "%BOCUT_HOME%.venv\Scripts\python.exe" -X utf8 "%BOCUT_HOME%studio\desktop.py" --doctor
