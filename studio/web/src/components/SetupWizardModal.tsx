@@ -69,13 +69,28 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!open) return;
-    setDraft(initialConfig);
+    const isMovies = initialConfig.source_mode === "movies";
+    setDraft(
+      isMovies
+        ? initialConfig
+        : { ...initialConfig, part_badge_enabled: false, movie_part_badge: false }
+    );
     setStep("frame");
     setLaunchError("");
     setPresetSavedMsg("");
     setSavingPreset(false);
     setPresetName("");
-  }, [open, initialConfig]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !initialConfig.webcam_locked) return;
+    setDraft((prev) => ({
+      ...prev,
+      webcam_region: initialConfig.webcam_region,
+      webcam_locked: true,
+    }));
+  }, [open, initialConfig.webcam_locked, initialConfig.webcam_region]);
 
   useEffect(() => {
     if (!open || isRerender) {
@@ -106,8 +121,15 @@ export const SetupWizardModal: React.FC<Props> = ({
   const patch = (p: Partial<StudioConfig>) => {
     setDraft((prev) => {
       const next = { ...prev, ...p };
-      if (p.source_mode === "movies" && next.crop_mode === "split") {
-        next.crop_mode = "blur";
+      if (p.source_mode === "movies") {
+        if (next.crop_mode === "split") next.crop_mode = "blur";
+        if (prev.source_mode !== "movies") {
+          next.part_badge_enabled = true;
+          next.movie_part_badge = true;
+        }
+      } else if (p.source_mode !== undefined) {
+        next.part_badge_enabled = false;
+        next.movie_part_badge = false;
       }
       return next;
     });
@@ -274,7 +296,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                   {draft.crop_mode === "split" && draft.source_mode !== "movies" && (
                     <div className="p-4 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-medium text-[#F3F4F6]">Зона веб-камеры</span>
                         <button
                           type="button"
@@ -283,6 +305,46 @@ export const SetupWizardModal: React.FC<Props> = ({
                         >
                           Выбрать на кадре
                         </button>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-[#9CA3AF] mb-1.5">Быстрый выбор угла (работает до скачивания видео)</div>
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {(
+                            [
+                              { label: "Авто", locked: false, region: [0.69, 0.66, 0.3, 0.33] as [number, number, number, number] },
+                              { label: "Левый низ", locked: true, region: [0.01, 0.66, 0.3, 0.33] as [number, number, number, number] },
+                              { label: "Правый низ", locked: true, region: [0.69, 0.66, 0.3, 0.33] as [number, number, number, number] },
+                              { label: "Левый верх", locked: true, region: [0.01, 0.01, 0.3, 0.33] as [number, number, number, number] },
+                              { label: "Правый верх", locked: true, region: [0.69, 0.01, 0.3, 0.33] as [number, number, number, number] },
+                            ] as const
+                          ).map((preset) => {
+                            const isSelected = !preset.locked
+                              ? !draft.webcam_locked
+                              : Boolean(draft.webcam_locked) &&
+                                Math.abs((draft.webcam_region?.[0] ?? 0) - preset.region[0]) < 0.05 &&
+                                Math.abs((draft.webcam_region?.[1] ?? 0) - preset.region[1]) < 0.05;
+                            return (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() =>
+                                  patch({
+                                    crop_mode: "split",
+                                    webcam_locked: preset.locked,
+                                    webcam_region: preset.region,
+                                  })
+                                }
+                                className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium transition-colors ${
+                                  isSelected
+                                    ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                                    : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                       <div className="flex items-center gap-4">
                         <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">

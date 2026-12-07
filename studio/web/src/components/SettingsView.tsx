@@ -1,5 +1,5 @@
 ﻿import React, { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, Cpu, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2 } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2 } from "lucide-react";
 import { api, nativePickFile, nativePickFolder } from "../api";
 import type { CacheStats, HealthInfo, StudioSettings, ZernioAccount } from "../types";
 import { HelpTip } from "./HelpTip";
@@ -40,6 +40,19 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheMsg, setCacheMsg] = useState("");
+  const [copiedBotHandle, setCopiedBotHandle] = useState<string | null>(null);
+
+  const handleCopyBotHandle = (handle: string) => {
+    try {
+      void navigator.clipboard.writeText(handle);
+    } catch {
+      /* ignore clipboard fallback */
+    }
+    setCopiedBotHandle(handle);
+    setTimeout(() => {
+      setCopiedBotHandle((cur) => (cur === handle ? null : cur));
+    }, 1500);
+  };
 
   const load = async () => {
     try {
@@ -872,6 +885,36 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   </button>
                 )}
               </div>
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#A1A1AA]">
+                <span>Создать токен:</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyBotHandle("@BotFather")}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[#F4F4F5] font-mono text-[11px] transition-colors"
+                  title="Скопировать @BotFather"
+                >
+                  {copiedBotHandle === "@BotFather" ? (
+                    <>
+                      <Check className="w-3 h-3 text-[#D4D4D8]" />
+                      <span>Скопировано ✓</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>@BotFather</span>
+                      <Copy className="w-3 h-3 text-[#71717A]" />
+                    </>
+                  )}
+                </button>
+                <a
+                  href="https://t.me/BotFather"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center p-1 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[#A1A1AA] hover:text-[#F4F4F5] transition-colors"
+                  title="Открыть @BotFather в Telegram"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
             </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">TG_ALLOWED_USER_IDS</label>
@@ -882,6 +925,36 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 placeholder="user_id через запятую"
                 className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
               />
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#A1A1AA]">
+                <span>Узнать свой user_id:</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyBotHandle("@Getmyid_bot")}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[#F4F4F5] font-mono text-[11px] transition-colors"
+                  title="Скопировать @Getmyid_bot"
+                >
+                  {copiedBotHandle === "@Getmyid_bot" ? (
+                    <>
+                      <Check className="w-3 h-3 text-[#D4D4D8]" />
+                      <span>Скопировано ✓</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>@Getmyid_bot</span>
+                      <Copy className="w-3 h-3 text-[#71717A]" />
+                    </>
+                  )}
+                </button>
+                <a
+                  href="https://t.me/Getmyid_bot"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center p-1 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[#A1A1AA] hover:text-[#F4F4F5] transition-colors"
+                  title="Открыть @Getmyid_bot в Telegram"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
             </div>
           </div>
           <button

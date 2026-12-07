@@ -1,0 +1,111 @@
+name: Build Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'App version (e.g. 1.1.7)'
+        required: false
+        default: '1.1.7'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $v = "${{ github.ref_name }}".TrimStart('v')
+          } else {
+            $v = "${{ github.event.inputs.version }}"
+            if ([string]::IsNullOrWhiteSpace($v)) {
+              $v = (Select-String -Path 'pyproject.toml' -Pattern 'version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+            }
+          }
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "Resolved version: $v"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'studio/web/package-lock.json'
+
+      - name: Build frontend
+        working-directory: studio/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Python dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller pillow
+
+      - name: Download FFmpeg & FFprobe (BtbN GPL win64)
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $zipPath = Join-Path $env:TEMP 'ffmpeg-win64-gpl.zip'
+          $extractDir = Join-Path $env:TEMP 'ffmpeg-win64-extract'
+          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+          curl.exe -L -f --retry 3 --retry-delay 5 -o $zipPath $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download FFmpeg archive" }
+          if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          New-Item -ItemType Directory -Force -Path 'packaging/bin' | Out-Null
+          $ffmpegExe = Get-ChildItem -Path $extractDir -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path $extractDir -Recurse -Filter 'ffprobe.exe' | Select-Object -First 1
+          if (-not $ffmpegExe -or -not $ffprobeExe) { throw "ffmpeg.exe or ffprobe.exe not found in archive" }
+          Copy-Item $ffmpegExe.FullName 'packaging/bin/ffmpeg.exe' -Force
+          Copy-Item $ffprobeExe.FullName 'packaging/bin/ffprobe.exe' -Force
+          & 'packaging/bin/ffmpeg.exe' -version
+          & 'packaging/bin/ffprobe.exe' -version
+
+      - name: Build PyInstaller bundle
+        run: pyinstaller --clean --noconfirm packaging/bocut.spec
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $cand = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $cand) { $iscc = Get-Item $cand }
+          }
+          if (-not $iscc) { throw "Inno Setup compiler (ISCC.exe) not found" }
+          & $iscc.FullName "/DAppVersion=${{ steps.ver.outputs.version }}" "packaging\installer.iss"
+          Get-ChildItem 'dist\installer'
+
+      - name: Upload installer artifact (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: boCut-Studio-${{ steps.ver.outputs.version }}-Setup
+          path: dist/installer/boCut-Studio-${{ steps.ver.outputs.version }}-Setup.exe
+
+      - name: Publish GitHub Release (tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/installer/boCut-Studio-${{ steps.ver.outputs.version }}-Setup.exe
+          generate_release_notes: true

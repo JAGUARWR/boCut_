@@ -38,8 +38,8 @@ const FALLBACK_CONFIG: StudioConfig = {
   movie_part_len: 75,
   movie_start_min: 0,
   movie_start_part: 1,
-  movie_part_badge: true,
-  part_badge_enabled: true,
+  movie_part_badge: false,
+  part_badge_enabled: false,
   part_badge_y: 140,
   part_badge_x_align: "center",
   part_badge_x: null,
@@ -806,16 +806,20 @@ export default function App() {
           setPresets(res.presets);
         }}
         onLaunch={async (cfgToLaunch) => {
-          setConfig(cfgToLaunch);
+          const cleanCfg: StudioConfig =
+            cfgToLaunch.source_mode === "movies"
+              ? cfgToLaunch
+              : { ...cfgToLaunch, part_badge_enabled: false, movie_part_badge: false };
+          setConfig(cleanCfg);
           if (wizardMode === "rerender" && activeProject) {
             const res = await api.rerenderAllClips(
               activeProject.id,
               selectedBatchIds.length > 0 ? selectedBatchIds : null,
-              cfgToLaunch
+              cleanCfg
             );
             setBatchRerender(res.batch);
           } else {
-            await handleStartProjectWithConfig(cfgToLaunch);
+            await handleStartProjectWithConfig(cleanCfg);
           }
           setWizardOpen(false);
         }}

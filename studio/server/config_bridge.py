@@ -33,10 +33,10 @@ def default_studio_config() -> dict:
         "movie_part_len": 75.0,
         "movie_start_min": 0.0,
         "movie_start_part": 1,
-        "movie_part_badge": True,
+        "movie_part_badge": False,
         "render_workers": 1,                # 1 (стабильно) | 2 (мощный ПК; h264_amf всегда 1)
         "max_clips": None,                  # None = все | число (например 10/20/50)
-        "part_badge_enabled": True,
+        "part_badge_enabled": False,
         "part_badge_y": 140,
         "part_badge_x_align": "center",
         "part_badge_x": None,
@@ -127,11 +127,22 @@ def build_banner_settings(cfg: dict) -> BannerSettings | None:
     )
 
 
+def _normalize_crop_mode(raw: Any) -> str:
+    val = str(raw or "blur").strip().lower()
+    if val in ("split", "split_cam", "webcam", "webcam_split", "вебка", "вебка + экран"):
+        return "split"
+    if val in ("auto", "smart", "face"):
+        return "auto"
+    if val in ("center", "centre"):
+        return "center"
+    return "blur"
+
+
 def build_split_settings(cfg: dict) -> SplitSettings | None:
-    if cfg.get("crop_mode") != "split":
+    if _normalize_crop_mode(cfg.get("crop_mode")) != "split":
         return None
     reg = cfg.get("webcam_region") or [0.69, 0.66, 0.30, 0.33]
-    if len(reg) != 4:
+    if not isinstance(reg, (list, tuple)) or len(reg) != 4:
         reg = [0.69, 0.66, 0.30, 0.33]
     return SplitSettings(
         region=tuple(float(v) for v in reg),
@@ -163,7 +174,7 @@ def build_job_config(
         pipeline_source_mode = "video"
 
     is_movies = pipeline_source_mode == "movies"
-    crop_mode_raw = str(cfg.get("crop_mode") or "blur")
+    crop_mode_raw = _normalize_crop_mode(cfg.get("crop_mode"))
     if is_movies and crop_mode_raw == "split":
         crop_mode_raw = "blur"
 
@@ -279,8 +290,19 @@ def build_job_config(
         movie_part_len=max(45.0, min(180.0, float(cfg.get("movie_part_len") or 75.0))),
         movie_start_min=max(0.0, float(cfg.get("movie_start_min") or 0.0)),
         movie_start_part=max(1, int(cfg.get("part_start_number") or cfg.get("movie_start_part") or 1)),
-        movie_part_badge=bool(cfg.get("part_badge_enabled", cfg.get("movie_part_badge", True))),
-        part_badge_enabled=bool(cfg.get("part_badge_enabled", cfg.get("movie_part_badge", True))),
+        movie_part_badge=bool(
+            (overrides.get("part_badge_enabled") if overrides and "part_badge_enabled" in overrides else studio_cfg.get("part_badge_enabled")) is True
+            or (is_movies and cfg.get("movie_part_badge") is True)
+        ),
+        part_badge_enabled=bool(
+            (overrides["part_badge_enabled"] is True)
+            if (overrides and "part_badge_enabled" in overrides and overrides["part_badge_enabled"] is not None)
+            else (
+                (studio_cfg["part_badge_enabled"] is True)
+                if ("part_badge_enabled" in studio_cfg and studio_cfg["part_badge_enabled"] is not None)
+                else (is_movies and cfg.get("movie_part_badge") is True)
+            )
+        ),
         part_badge_y=max(40, min(1750, int(cfg.get("part_badge_y") or 140))),
         part_badge_x_align=str(cfg.get("part_badge_x_align") or "center"),
         part_badge_x=(int(cfg["part_badge_x"]) if cfg.get("part_badge_x") is not None else None),

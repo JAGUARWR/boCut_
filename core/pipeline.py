@@ -81,8 +81,8 @@ class JobConfig:
     movie_part_len: float = 75.0
     movie_start_min: float = 0.0
     movie_start_part: int = 1
-    movie_part_badge: bool = True
-    part_badge_enabled: bool = True
+    movie_part_badge: bool = False
+    part_badge_enabled: bool = False
     part_badge_y: int = 140
     part_badge_x_align: str = "center"
     part_badge_x: int | None = None
@@ -342,7 +342,7 @@ def run_job(
             movie_name = (config.movie_title or Path(src).stem).strip()
             start_num = max(1, int(config.part_start_number or config.movie_start_part or 1))
             prefix = (config.part_badge_prefix or "Часть").strip() or "Часть"
-            badge_on = bool(config.part_badge_enabled and config.movie_part_badge)
+            badge_on = bool(config.part_badge_enabled is True)
             parts = splitter.build_movie_parts(
                 duration,
                 part_len=config.movie_part_len,

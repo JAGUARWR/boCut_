@@ -51,7 +51,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
 
   const badgeEnabled =
     config.source_mode === "movies" &&
-    config.part_badge_enabled !== false &&
+    config.part_badge_enabled === true &&
     config.movie_part_badge !== false;
   const badgePrefix = (config.part_badge_prefix || "Часть").trim() || "Часть";
   const badgeNum = config.part_start_number ?? config.movie_start_part ?? 1;

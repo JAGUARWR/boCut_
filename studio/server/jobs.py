@@ -1849,10 +1849,9 @@ class JobManager:
                 timed_plans = [win]
 
             top_badge_arg: dict[str, Any] | str | None = None
-            if job_cfg.part_badge_enabled and (
+            if bool(job_cfg.part_badge_enabled is True) and (
                 proj.get("source_mode") == "movies"
-                or bool(clip_ov.get("top_badge"))
-                or bool(merged_ov.get("part_badge_enabled"))
+                or bool(merged_ov.get("part_badge_enabled") is True)
             ):
                 part_num = int(
                     merged_ov.get("part_badge_number")

@@ -309,9 +309,16 @@ export const ClipEditorModal: React.FC<Props> = ({
     setError("");
     try {
       if (rerender) {
+        const isMovies = globalConfig.source_mode === "movies";
         const mergedOverrides: Partial<StudioConfig> = {
           ...globalConfig,
           ...overrides,
+          ...(isMovies
+            ? {}
+            : {
+                part_badge_enabled: overrides.part_badge_enabled === true ? true : false,
+                movie_part_badge: overrides.part_badge_enabled === true ? true : false,
+              }),
         };
         const res = await api.rerenderClip(clipId, mergedOverrides, {
           title: title.trim(),

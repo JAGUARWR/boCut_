@@ -219,6 +219,7 @@ export const WysiwygPreview: React.FC<Props> = ({
             <>
               {config.source_mode === "movies" &&
                 (config.movie_split_mode || "parts") === "parts" &&
+                config.part_badge_enabled === true &&
                 config.movie_part_badge !== false && (
                   <div
                     style={{ top: "12%" }}

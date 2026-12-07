@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_VERSION = "1.1.6"
+APP_VERSION = "1.1.7"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -32,9 +32,12 @@ def ascii_cache_dir() -> Path:
     if override and is_ascii_path(override):
         return Path(override)
     if _data_mode():
-        cand = app_dir().parent / "cache"
+        cand = user_data_dir().parent / "cache"
         if is_ascii_path(cand):
             return cand
+        cand2 = app_dir().parent / "cache"
+        if is_ascii_path(cand2):
+            return cand2
     else:
         cand = _REPO_ROOT / "temp" / "ascii_cache"
         if is_ascii_path(cand):
@@ -230,8 +233,18 @@ def is_frozen() -> bool:
     return Path(sys.executable).name.lower() == "bocut.exe"
 
 
+def bundle_dir() -> Path:
+    """Папка read-only ресурсов (sys._MEIPASS в PyInstaller 6+ / _internal, иначе app_dir())."""
+    if is_frozen():
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass).resolve()
+        return Path(sys.executable).resolve().parent
+    return app_dir()
+
+
 def app_dir() -> Path:
-    """Папка с ресурсами приложения (рядом с exe в frozen-режиме, корень в dev)."""
+    """Папка с исполняемым файлом (.exe в frozen-режиме, корень в dev)."""
     if is_frozen():
         return Path(sys.executable).resolve().parent
     return _REPO_ROOT
@@ -304,9 +317,12 @@ def user_data_dir() -> Path:
     if not is_frozen():
         return _REPO_ROOT
     local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
-    if local_app:
-        return Path(local_app) / "boCut"
-    return Path.home() / "AppData" / "Local" / "boCut"
+    if local_app and is_ascii_path(local_app):
+        return Path(local_app) / "boCut" / "data"
+    pub = (os.environ.get("PUBLIC") or "").strip()
+    if pub and is_ascii_path(pub):
+        return Path(pub) / "boCut" / "data"
+    return Path("C:/Users/Public/boCut/data")
 
 
 def env_path() -> Path:
@@ -325,20 +341,27 @@ def logs_dir() -> Path:
     return user_data_dir() / "logs"
 
 
+def _bundle_or_app(rel: str) -> Path:
+    b = bundle_dir() / rel
+    if b.exists():
+        return b
+    return app_dir() / rel
+
+
 def models_dir() -> Path:
-    return app_dir() / "assets" / "models"
+    return _bundle_or_app("assets/models")
 
 
 def fonts_dir() -> Path:
-    return app_dir() / "assets" / "fonts"
+    return _bundle_or_app("assets/fonts")
 
 
 def icon_path() -> Path:
-    return app_dir() / "assets" / "icon.ico"
+    return _bundle_or_app("assets/icon.ico")
 
 
 def web_dist_dir() -> Path:
-    return app_dir() / "studio" / "web" / "dist"
+    return _bundle_or_app("studio/web/dist")
 
 
 def banners_dir() -> Path:
@@ -410,8 +433,11 @@ def ensure_user_data_ready() -> Path:
                         except OSError:
                             pass
 
+        bdir = bundle_dir()
         adir = app_dir()
-        demo_src = adir / "assets" / "banners" / "demo_banner.png"
+        demo_src = bdir / "assets" / "banners" / "demo_banner.png"
+        if not demo_src.is_file():
+            demo_src = adir / "assets" / "banners" / "demo_banner.png"
         demo_dst = udir / "banners" / "demo_banner.png"
         if demo_src.is_file() and not demo_dst.is_file():
             try:
@@ -419,7 +445,9 @@ def ensure_user_data_ready() -> Path:
             except OSError:
                 pass
 
-        ytdlp_src = adir / "bin" / "yt-dlp.exe"
+        ytdlp_src = bdir / "bin" / "yt-dlp.exe"
+        if not ytdlp_src.is_file():
+            ytdlp_src = adir / "bin" / "yt-dlp.exe"
         ytdlp_dst = udir / "bin" / "yt-dlp.exe"
         if ytdlp_src.is_file() and not ytdlp_dst.is_file():
             try:
@@ -432,14 +460,18 @@ def ensure_user_data_ready() -> Path:
 
 
 def find_binary(name: str) -> str | None:
-    """Ищет бинарник в порядке: USER_DATA_DIR/bin -> APP_DIR/bin -> tools/ -> PATH."""
+    """Ищет бинарник в порядке: USER_DATA_DIR/bin -> bundle_dir/bin -> APP_DIR/bin -> tools/ -> PATH."""
     exe_names = (f"{name}.exe", name) if sys.platform.startswith("win") else (name,)
+    bdir = bundle_dir()
     adir = app_dir()
     udir = user_data_dir()
 
     candidate_dirs: list[Path] = [
         udir / "bin",
+        bdir / "bin",
         adir / "bin",
+        bdir,
+        adir,
         adir / "tools",
         adir / "tools" / "bin",
         adir / "tools" / "ffmpeg" / "bin",

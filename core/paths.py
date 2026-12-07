@@ -118,7 +118,9 @@ def banner_search_dirs() -> list[Path]:
     dirs: list[Path] = []
     primary = runtime.banners_dir()
     dirs.append(primary)
-    app_banners = runtime.app_dir() / "assets" / "banners"
+    app_banners = runtime.bundle_dir() / "assets" / "banners"
+    if not app_banners.exists():
+        app_banners = runtime.app_dir() / "assets" / "banners"
     try:
         same = primary.resolve() == app_banners.resolve()
     except OSError:
