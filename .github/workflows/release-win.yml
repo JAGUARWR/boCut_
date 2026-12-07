@@ -87,13 +87,29 @@ jobs:
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
-          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          if (-not $iscc) {
-            $cand = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-            if (Test-Path $cand) { $iscc = Get-Item $cand }
+          $isccPath = $null
+          $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if ($cmd) { $isccPath = $cmd.Source }
+          if (-not $isccPath) {
+            foreach ($cand in @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $cand) { $isccPath = $cand; break }
+            }
           }
-          if (-not $iscc) { throw "Inno Setup compiler (ISCC.exe) not found" }
-          & $iscc.FullName "/DAppVersion=${{ steps.ver.outputs.version }}" "packaging\installer.iss"
+          if (-not $isccPath) {
+            choco install innosetup -y --no-progress
+            foreach ($cand in @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $cand) { $isccPath = $cand; break }
+            }
+          }
+          if (-not $isccPath) { throw "Inno Setup compiler (ISCC.exe) not found" }
+          & $isccPath "/DAppVersion=${{ steps.ver.outputs.version }}" "packaging\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           Get-ChildItem 'dist\installer'
 
       - name: Upload installer artifact (workflow_dispatch)
