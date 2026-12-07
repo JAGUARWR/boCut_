@@ -372,10 +372,14 @@ def _format_cli_progress(
     return " · ".join(parts), pct, bps
 
 
-def _require_ytdlp_exe() -> str:
+def _find_ytdlp_exe_or_none() -> str | None:
     from core import paths
 
-    exe = paths.find_ytdlp()
+    return paths.find_ytdlp()
+
+
+def _require_ytdlp_exe() -> str:
+    exe = _find_ytdlp_exe_or_none()
     if not exe:
         raise RuntimeError(
             "Не найден yt-dlp.exe (ни в %LocalAppData%\\boCut\\bin, ни рядом с приложением). "
@@ -579,15 +583,16 @@ def get_ytdlp_version(force_refresh: bool = False) -> str:
         from core import paths
 
         exe = paths.find_ytdlp()
-        if not exe:
-            return ""
-        from utils.system_check import run_hidden
-        try:
-            proc = run_hidden([exe, "--version"], capture_output=True, text=True, timeout=15)
-            _cached_ytdlp_version = (proc.stdout or "").strip()
-            return _cached_ytdlp_version
-        except Exception:
-            return ""
+        if exe:
+            from utils.system_check import run_hidden
+            try:
+                proc = run_hidden([exe, "--version"], capture_output=True, text=True, timeout=15)
+                ver_str = (proc.stdout or "").strip()
+                if ver_str:
+                    _cached_ytdlp_version = ver_str
+                    return _cached_ytdlp_version
+            except Exception:
+                pass
     try:
         import yt_dlp
         _cached_ytdlp_version = str(yt_dlp.version.__version__)
@@ -793,8 +798,10 @@ def download_video(
     log(f"Скачивание: {url}")
 
     def _do_download() -> Path:
-        if runtime.is_frozen():
-            ytdlp_exe = _require_ytdlp_exe()
+        ytdlp_exe = _find_ytdlp_exe_or_none() if runtime.is_frozen() else None
+        if runtime.is_frozen() and not ytdlp_exe:
+            log("yt-dlp.exe не найден — использую встроенный Python-модуль yt_dlp")
+        if ytdlp_exe:
 
             def _frozen_attempt(opts_run: dict) -> Path:
                 last_error: Exception | None = None
@@ -1008,8 +1015,10 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
     if _is_twitch_vod_url(url):
         options = _apply_hls_ffmpeg_downloader(options, options.get("ffmpeg_location"))
 
-    if runtime.is_frozen():
-        ytdlp_exe = _require_ytdlp_exe()
+    ytdlp_exe = _find_ytdlp_exe_or_none() if runtime.is_frozen() else None
+    if runtime.is_frozen() and not ytdlp_exe:
+        log("yt-dlp.exe не найден — использую встроенный Python-модуль yt_dlp")
+    if ytdlp_exe:
 
         def _frozen_extract(opts_run: dict):
             last_error: Exception | None = None
@@ -1243,7 +1252,7 @@ def download_sections(
             continue
         options = _base_options(ffmpeg_location, str(temp_dir / f"section_{i:03d}.%(ext)s"), log)
         options["format"] = format_for_quality(max_quality)
-        if not runtime.is_frozen():
+        if not (runtime.is_frozen() and _find_ytdlp_exe_or_none()):
             from yt_dlp.utils import download_range_func
             options["download_ranges"] = download_range_func(None, [(start, end)])
         options["force_keyframes_at_cuts"] = True
@@ -1282,12 +1291,9 @@ def probe_media_metadata(url: str, timeout: float = 8.0) -> dict:
         "socket_timeout": max(3, int(round(timeout))),
     })
     try:
-        if runtime.is_frozen():
+        exe = _find_ytdlp_exe_or_none() if runtime.is_frozen() else None
+        if exe:
             from utils.system_check import run_hidden
-
-            exe = runtime.find_ytdlp()
-            if not exe:
-                return {}
             cli_args = _build_cli_args(options, is_probe=True) + [
                 "--dump-single-json", "--skip-download", "--ignore-no-formats-error", src,
             ]
@@ -1409,10 +1415,10 @@ def _probe_video_source(url: str, log) -> dict:
     })
     last_err = ""
 
-    if runtime.is_frozen():
+    exe = _find_ytdlp_exe_or_none() if runtime.is_frozen() else None
+    if exe:
         from utils.system_check import run_hidden
-
-        ytdlp_exe = _require_ytdlp_exe()
+        ytdlp_exe = exe
 
         def _frozen_probe(opts_run: dict):
             nonlocal last_err

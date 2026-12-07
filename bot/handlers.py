@@ -57,7 +57,7 @@ def card_text(d: Draft) -> str:
     lines = [
         "🎛 Задача нарезки",
         f"Источник: {d.src}",
-        f"Режим: {kb.MODE_LABELS[s['source_mode']]} | поиск: гибрид (локальный + Qwen)",
+        f"Режим: {kb.MODE_LABELS[s['source_mode']]} | поиск: автопоиск (локальный)",
         f"Формат: {kb.CROP_LABELS[s['crop_mode']]}",
     ]
     if s["crop_mode"] == "split":
@@ -101,7 +101,7 @@ def job_config_from(d: Draft, sysinfo) -> JobConfig:
         out_dir=paths.OUTPUT_DIR,
         subs_enabled=subs != "Выкл",
         sub_style="Караоке" if subs.startswith("Караоке") else "Фразы",
-        ai_subs_mode="Коррекция ошибок" if subs == "Караоке + ИИ" else "Выкл",
+        ai_subs_mode="Выкл",
         ai_count=int(s["clips"]),
         source_mode=s["source_mode"], split=split,
         banner_mode=banner_mode,

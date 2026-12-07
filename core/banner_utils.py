@@ -162,3 +162,102 @@ def shift_word_timestamps_for_pause(
             item["end"] = round(max(s + 0.05, insert_at), 3)
         shifted.append(item)
     return shifted
+
+
+def probe_banner_dimensions(ffprobe: str, path: str | Path) -> tuple[int, int]:
+    """Возвращает (width, height) баннера через PIL (для изображений) или ffprobe."""
+    p = Path(path)
+    if not p.is_file():
+        return 0, 0
+    if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
+        try:
+            from PIL import Image
+
+            with Image.open(p) as im:
+                return int(im.width), int(im.height)
+        except Exception:
+            pass
+    try:
+        proc = run_hidden(
+            [
+                ffprobe,
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=width,height",
+                "-of", "csv=p=0:s=x",
+                str(p),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        raw = (proc.stdout or "").strip().splitlines()[0]
+        if "x" in raw:
+            a, b = raw.split("x", 1)
+            return int(a), int(b)
+    except Exception:
+        pass
+    return 0, 0
+
+
+def render_banner_preview_png(
+    banner_path: str | Path,
+    ffmpeg: str,
+    ffprobe: str,
+    *,
+    bg_mode: str = "green",
+    similarity: float = 0.22,
+    blend: float = 0.08,
+    duration: float | None = None,
+) -> bytes:
+    """Рендерит прозрачный PNG-кадр баннера через тот же FFmpeg-фильтр удаления фона."""
+    p = Path(banner_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Баннер не найден: {banner_path}")
+    mode = normalize_bg_mode(bg_mode)
+    ext = p.suffix.lower()
+    is_video = ext in (".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif")
+
+    seek_args: list[str] = []
+    if is_video:
+        dur = float(duration or 0.0)
+        if dur <= 0.0 and ext != ".gif":
+            try:
+                from core import processor as _proc
+
+                dur, _ = _proc.probe_banner_media(ffprobe, str(p))
+            except Exception:
+                dur = 0.0
+        if dur > 0.4:
+            seek_ts = max(0.1, round(dur * 0.35, 3))
+            seek_args = ["-ss", f"{seek_ts:.3f}"]
+
+    key_color = detect_green_key_color(p, ffmpeg=ffmpeg) if mode == "green" else DEFAULT_GREEN_HEX
+    key_filter = build_banner_key_filter(
+        mode,
+        key_color=key_color,
+        similarity=similarity,
+        blend=blend,
+    )
+    vf = "format=rgba"
+    if key_filter:
+        vf = f"{vf},{key_filter},format=rgba"
+
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-nostdin",
+        "-v", "error",
+        *seek_args,
+        "-i", str(p),
+        "-frames:v", "1",
+        "-vf", vf,
+        "-f", "image2pipe",
+        "-vcodec", "png",
+        "pipe:1",
+    ]
+    proc = run_hidden(cmd, capture_output=True, timeout=20.0)
+    if proc.returncode != 0 or not proc.stdout:
+        err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"FFmpeg не смог построить превью баннера: {err[:240]}")
+    return proc.stdout

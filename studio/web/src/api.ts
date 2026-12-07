@@ -431,16 +431,6 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
-  testLlm: (payload: {
-    provider?: string;
-    api_key?: string;
-    base_url?: string;
-    model?: string;
-  }) =>
-    req<{ ok: boolean; provider?: string; model?: string; reply?: string; error?: string }>(
-      "/api/llm/test",
-      { method: "POST", body: JSON.stringify(payload) }
-    ),
   getOnboardingDrives: () => req<{ drives: StorageDriveInfo[] }>("/api/onboarding/drives"),
   completeOnboarding: (storage_root: string) =>
     req<{ ok: boolean; settings: StudioSettings }>("/api/onboarding/complete", {

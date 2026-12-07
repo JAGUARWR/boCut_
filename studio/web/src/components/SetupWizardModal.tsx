@@ -303,7 +303,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                           onClick={onOpenWebcamPicker}
                           className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-xs text-[#F3F4F6]"
                         >
-                          Выбрать на кадре
+                          Выбрать на кадре / по скриншоту (Ctrl+V)
                         </button>
                       </div>
                       <div>
@@ -722,29 +722,30 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <div className="grid grid-cols-2 gap-2">
                           {(
                             [
-                              ["ai", "ИИ-поиск моментов", "Выбор лучших сцен по смыслу и речи"],
-                              ["local", "Автопоиск (без ИИ)", "Энергия звука + ключевые фразы"],
-                              ["duration", "Равномерно по длине", "Режет видео подряд равными клипами"],
+                              ["local", "Автопоиск моментов", "Энергия звука, пики речи и ключевые фразы"],
+                              ["duration", "Равномерно по длине", "Для фильмов, сериалов и подкастов"],
                               ["timecodes", "Свои таймкоды", "Ручной список интервалов"],
                             ] as const
-                          ).map(([val, title, desc]) => (
+                          ).map(([val, title, desc]) => {
+                            const effectiveMode = draft.mode === "ai" ? "local" : draft.mode;
+                            return (
                             <button
                               key={val}
                               type="button"
                               onClick={() => patch({ mode: val })}
                               className={`p-3 rounded-xl border text-left transition-colors ${
-                                draft.mode === val
+                                effectiveMode === val
                                   ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
                                   : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
                               }`}
                             >
                               <div className="text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5">
-                                {val === "ai" && <Sparkles className="w-3.5 h-3.5 text-[#F4F4F5]" />}
                                 {title}
                               </div>
                               <div className="text-[11px] text-[#6B7280] mt-0.5">{desc}</div>
                             </button>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
 

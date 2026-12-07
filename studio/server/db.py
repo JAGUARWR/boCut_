@@ -579,10 +579,10 @@ class StudioDB:
             "id": "builtin_podcast_interview",
             "name": "Подкаст / Интервью",
             "builtin": True,
-            "description": "Умный кроп по лицу спикера, фразовые субтитры и ИИ-поиск моментов",
+            "description": "Умный кроп по лицу спикера, фразовые субтитры и автопоиск моментов",
             "config": {
                 "source_mode": "video",
-                "mode": "ai",
+                "mode": "local",
                 "crop_mode": "auto",
                 "retention_preset": "",
                 "sub_style": "Фразы",

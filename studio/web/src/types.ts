@@ -309,7 +309,7 @@ export interface HealthInfo {
   ytdlp_version: string;
   zernio_ok: boolean;
   zernio_key_set?: boolean;
-  ai_ready: boolean;
+  ai_ready?: boolean;
   bot_running: boolean;
   storage_root: string;
   output_dir: string;
@@ -325,6 +325,9 @@ export interface BannerAsset {
   url: string;
   duration?: number;
   has_audio?: boolean;
+  width?: number;
+  height?: number;
+  is_video?: boolean;
 }
 
 export interface AssetsInfo {
@@ -337,7 +340,7 @@ export interface AssetsInfo {
 }
 
 export interface StudioSettings {
-  LLM_PROVIDER: "qwen" | "gemini" | "custom";
+  LLM_PROVIDER?: "qwen" | "gemini" | "custom";
   LLM_API_KEY: string;
   LLM_API_KEY_SET?: boolean;
   LLM_API_KEY_configured?: boolean;

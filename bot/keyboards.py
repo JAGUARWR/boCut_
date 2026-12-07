@@ -133,7 +133,7 @@ def schedule_keyboard(clip_id: str) -> InlineKeyboardMarkup:
 
 def caption_keyboard(clip_id: str) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    b.button(text="🔄 Перегенерировать (Qwen)", callback_data=cb("regen", clip_id))
+    b.button(text="🔄 Пересоздать описание", callback_data=cb("regen", clip_id))
     b.button(text="✍️ Свой текст", callback_data=cb("own", clip_id))
     b.button(text="↩️ Назад", callback_data=cb("back", clip_id))
     b.adjust(1)

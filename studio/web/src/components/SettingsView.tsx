@@ -34,9 +34,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [zernioBusy, setZernioBusy] = useState(false);
   const [zernioAccounts, setZernioAccounts] = useState<ZernioAccount[]>([]);
   const [zernioStatusMsg, setZernioStatusMsg] = useState("");
-  const [llmTesting, setLlmTesting] = useState(false);
-  const [llmTestMsg, setLlmTestMsg] = useState("");
-  const [llmTestErr, setLlmTestErr] = useState("");
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheMsg, setCacheMsg] = useState("");
@@ -81,7 +78,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   };
 
   const handleClearSecret = async (
-    key: "DASHSCOPE_API_KEY" | "ZERNIO_API_KEY" | "TG_BOT_TOKEN" | "GEMINI_API_KEY" | "LLM_API_KEY"
+    key: "ZERNIO_API_KEY" | "TG_BOT_TOKEN"
   ) => {
     setSaving(true);
     setErrMsg("");
@@ -104,16 +101,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
     setErrMsg("");
     try {
       const res = await api.saveSettings({
-        LLM_PROVIDER: form.LLM_PROVIDER,
-        LLM_API_KEY: form.LLM_API_KEY,
-        LLM_BASE_URL: form.LLM_BASE_URL,
-        LLM_MODEL: form.LLM_MODEL,
-        GEMINI_API_KEY: form.GEMINI_API_KEY,
-        GEMINI_MODEL: form.GEMINI_MODEL,
-        DASHSCOPE_API_KEY: form.DASHSCOPE_API_KEY,
-        DASHSCOPE_BASE_URL: form.DASHSCOPE_BASE_URL,
-        DASHSCOPE_MODEL: form.DASHSCOPE_MODEL,
-        DASHSCOPE_VL_MODEL: form.DASHSCOPE_VL_MODEL,
         TG_BOT_TOKEN: form.TG_BOT_TOKEN,
         TG_ALLOWED_USER_IDS: form.TG_ALLOWED_USER_IDS,
         ZERNIO_API_KEY: form.ZERNIO_API_KEY,
@@ -182,32 +169,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
     }
   };
 
-  const handleTestLlm = async () => {
-    setLlmTesting(true);
-    setLlmTestMsg("");
-    setLlmTestErr("");
-    try {
-      const provider = form.LLM_PROVIDER || "qwen";
-      const apiKey =
-        provider === "gemini" ? form.GEMINI_API_KEY : provider === "custom" ? form.LLM_API_KEY : form.DASHSCOPE_API_KEY;
-      const res = await api.testLlm({
-        provider,
-        api_key: apiKey && !apiKey.includes("•") ? apiKey : undefined,
-        base_url: provider === "qwen" ? form.DASHSCOPE_BASE_URL : form.LLM_BASE_URL,
-        model: form.LLM_MODEL,
-      });
-      if (res.ok) {
-        setLlmTestMsg(`✅ Ключ работает (${res.provider || provider}${res.model ? `, ${res.model}` : ""})`);
-      } else {
-        setLlmTestErr(res.error || "Проверка не прошла");
-      }
-    } catch (e) {
-      setLlmTestErr((e as Error).message);
-    } finally {
-      setLlmTesting(false);
-    }
-  };
-
   const handleCheckZernio = async () => {
     setZernioBusy(true);
     setZernioStatusMsg("");
@@ -238,13 +199,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   };
 
   const hw = health?.hardware;
-  const provider = form.LLM_PROVIDER || "qwen";
-  const modelPresets =
-    provider === "gemini"
-      ? ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
-      : provider === "custom"
-      ? ["gpt-4o-mini", "deepseek-chat", "claude-3-5-haiku", "gemini-2.5-flash"]
-      : ["qwen3.8-flash", "qwen3.7-plus", "qwen3.8-max", "qwen3.8-omni-flash"];
 
   const renderSecret = (
     value: string,
@@ -408,141 +362,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               )}
             </div>
           )}
-        </section>
-
-        {/* ИИ-провайдер */}
-        <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">ИИ-провайдер (необязательно)</h2>
-            <HelpTip title="Провайдеры ИИ">
-              <p><strong>Qwen (DashScope):</strong> модели Qwen для хайлайтов и субтитров.</p>
-              <p><strong>Google Gemini:</strong> запросы идут через системный прокси/VPN.</p>
-              <p><strong>Свой шлюз:</strong> любой OpenAI-совместимый URL и произвольная модель.</p>
-            </HelpTip>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            {([
-              { id: "qwen", label: "Qwen (DashScope)" },
-              { id: "gemini", label: "Google Gemini" },
-              { id: "custom", label: "OpenAI / Свой шлюз" },
-            ] as Array<{ id: StudioSettings["LLM_PROVIDER"]; label: string }>).map((p) => {
-              const active = provider === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => updateField("LLM_PROVIDER", p.id)}
-                  className={`p-2 rounded-xl border text-xs font-medium transition ${
-                    active
-                      ? "bg-[#18181B] border-white/[0.16] text-white"
-                      : "bg-[#09090B] border-white/[0.07] text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
-                {provider === "gemini" ? "GEMINI_API_KEY" : provider === "custom" ? "LLM_API_KEY (шлюз)" : "DASHSCOPE_API_KEY"}
-                {(provider === "gemini"
-                  ? form.GEMINI_API_KEY_SET || form.GEMINI_API_KEY_configured
-                  : provider === "custom"
-                  ? form.LLM_API_KEY_SET || form.LLM_API_KEY_configured
-                  : form.DASHSCOPE_API_KEY_SET || form.DASHSCOPE_API_KEY_configured) && (
-                  <span className="text-[#D4D4D8]"> · сохранён</span>
-                )}
-              </label>
-              {provider === "gemini" ? (
-                renderSecret(
-                  form.GEMINI_API_KEY, form.GEMINI_API_KEY_SET || form.GEMINI_API_KEY_configured,
-                  "Ключ Google AI Studio (AIza…)",
-                  (v) => updateField("GEMINI_API_KEY", v), () => void handleClearSecret("GEMINI_API_KEY")
-                )
-              ) : provider === "custom" ? (
-                renderSecret(
-                  form.LLM_API_KEY, form.LLM_API_KEY_SET || form.LLM_API_KEY_configured,
-                  "API-ключ шлюза",
-                  (v) => updateField("LLM_API_KEY", v), () => void handleClearSecret("LLM_API_KEY")
-                )
-              ) : (
-                renderSecret(
-                  form.DASHSCOPE_API_KEY, form.DASHSCOPE_API_KEY_SET || form.DASHSCOPE_API_KEY_configured,
-                  "Вставьте новый ключ sk-…",
-                  (v) => updateField("DASHSCOPE_API_KEY", v), () => void handleClearSecret("DASHSCOPE_API_KEY")
-                )
-              )}
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
-                {provider === "custom" ? "URL шлюза (Base URL)" : "Base URL (необязательно)"}
-              </label>
-              <input
-                type="text"
-                value={provider === "qwen" ? form.DASHSCOPE_BASE_URL : form.LLM_BASE_URL}
-                onChange={(e) => updateField(provider === "qwen" ? "DASHSCOPE_BASE_URL" : "LLM_BASE_URL", e.target.value)}
-                placeholder={
-                  provider === "gemini"
-                    ? "Пусто = generativelanguage.googleapis.com"
-                    : provider === "custom"
-                    ? "https://your-gateway/v1"
-                    : "Пусто = автовыбор"
-                }
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Модель (любая)</label>
-              <input
-                type="text"
-                list="llm-model-presets"
-                value={form.LLM_MODEL}
-                onChange={(e) => updateField("LLM_MODEL", e.target.value)}
-                placeholder="Введите или выберите модель"
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
-              />
-              <datalist id="llm-model-presets">
-                {modelPresets.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </div>
-
-            {provider === "qwen" && (
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">VL-модель (вебка)</label>
-                <select
-                  value={form.DASHSCOPE_VL_MODEL}
-                  onChange={(e) => updateField("DASHSCOPE_VL_MODEL", e.target.value)}
-                  className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
-                >
-                  {["qwen3-vl-flash", "qwen3-vl-plus"].map((m) => (
-                    <option key={m} value={m}>{m}</option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={llmTesting}
-              onClick={handleTestLlm}
-              className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-xs font-medium text-[#F4F4F5] flex items-center gap-1.5 transition disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${llmTesting ? "animate-spin" : ""}`} />
-              {llmTesting ? "Проверка…" : "🔍 Проверить ИИ-ключ"}
-            </button>
-            {llmTestMsg && <span className="text-xs text-[#D4D4D8]">{llmTestMsg}</span>}
-            {llmTestErr && <span className="text-xs text-[#E57373]">{llmTestErr}</span>}
-          </div>
         </section>
 
         {/* Instagram Reels / Zernio */}

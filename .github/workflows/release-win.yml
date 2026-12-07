@@ -9,7 +9,7 @@ on:
       version:
         description: 'App version (e.g. 1.1.7)'
         required: false
-        default: '1.1.8'
+        default: '1.1.9'
 
 permissions:
   contents: write
@@ -80,6 +80,18 @@ jobs:
           Copy-Item $ffprobeExe.FullName 'packaging/bin/ffprobe.exe' -Force
           & 'packaging/bin/ffmpeg.exe' -version
           & 'packaging/bin/ffprobe.exe' -version
+
+      - name: Download yt-dlp.exe
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force -Path 'packaging/bin' | Out-Null
+          $ytUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
+          $ytOut = 'packaging/bin/yt-dlp.exe'
+          curl.exe -L -f --retry 3 --retry-delay 5 -o $ytOut $ytUrl
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ytOut)) { throw "Failed to download yt-dlp.exe" }
+          & $ytOut --version
+          if ($LASTEXITCODE -ne 0) { throw "yt-dlp.exe --version failed" }
 
       - name: Build PyInstaller bundle
         run: pyinstaller --clean --noconfirm packaging/bocut.spec

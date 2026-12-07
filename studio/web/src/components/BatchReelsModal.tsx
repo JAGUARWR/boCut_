@@ -571,18 +571,6 @@ export const BatchReelsModal: React.FC<Props> = ({
                   >
                     Только заголовок
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setCaptionMode("ai")}
-                    className={`px-2 py-1.5 rounded-lg text-[11px] border flex items-center justify-center gap-1 transition ${
-                      captionMode === "ai"
-                        ? "bg-[#222226] border-white/[0.16] text-[#F4F4F5]"
-                        : "bg-[#111113] border-[#262B3D] text-slate-400"
-                    }`}
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    ИИ (Qwen)
-                  </button>
                 </div>
 
                 <div>

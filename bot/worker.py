@@ -154,7 +154,7 @@ class Worker:
             if compressed:
                 parts.append("📦 сжато для TG")
             info = " | ".join(parts)
-            # Соц-подпись от Qwen + реестр клипов: оригинал (не TG-копия)
+            # Соц-подпись + реестр клипов: оригинал (не TG-копия)
             # остаётся на диске для публикации в Reels/TikTok.
             social = await asyncio.to_thread(
                 ai.generate_social_caption, meta.get("title") or "Клип",

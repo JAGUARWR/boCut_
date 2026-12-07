@@ -378,41 +378,20 @@ def run_job(
             log("Поиск пауз по громкости (silencedetect)…")
             segments = splitter.loudness_segments(
                 config.ffmpeg, config.ffprobe, video_path, config.clip_len)
-        elif config.mode == "local":
+        else:
             if not words:
-                raise ValueError("В видео не распознана речь - локальный скоринг невозможен")
-            on_progress("Локальный скоринг моментов…", 0.5)
+                raise ValueError("В видео не распознана речь — автопоиск невозможен, выберите нарезку по длине")
+            on_progress("Локальный автопоиск моментов…", 0.5)
             candidates = local_analyze.find_local(
                 words, duration, count=config.ai_count, media=video_path,
                 log=log, cancel_event=cancel_event)
             if not candidates:
                 raise ValueError("Не нашлось связных фрагментов. Попробуйте режим по длительности.")
             for c in candidates:
-                log(f"Локальный: {splitter.format_ts(c.start)} - "
+                log(f"Момент: {splitter.format_ts(c.start)} - "
                     f"{splitter.format_ts(c.end)} score={c.score:.2f} {c.title}")
             segments = [c.segment for c in candidates]
             titles = [(c.title, c.score) for c in candidates]
-        else:
-            if not events:
-                raise ValueError("В видео не распознана речь - ИИ-хайлайты невозможны")
-            if config.hybrid:
-                on_progress("Локальный отбор кандидатов…", 0.5)
-                candidates = local_analyze.find_local(
-                    words, duration, count=max(config.ai_count * 2, config.ai_count + 3),
-                    media=video_path, log=log, cancel_event=cancel_event)
-                if candidates:
-                    picked = ai.select_highlights(candidates, config.ai_count, cfg,
-                                                  log=log, cancel_event=cancel_event)
-                    segments = [c.segment for c in picked]
-                    titles = [(c.title, c.score) for c in picked]
-                else:
-                    log("Локальных кандидатов нет - ИИ ищет по расшифровке")
-                    segments = ai.find_highlights(events, config.ai_count, duration, cfg,
-                                                  log=log, cancel_event=cancel_event)
-            else:
-                on_progress("ИИ ищет хайлайты…", 0.5)
-                segments = ai.find_highlights(events, config.ai_count, duration, cfg,
-                                              log=log, cancel_event=cancel_event)
         if not is_movie_parts and words and config.mode in ("local", "ai"):
             # Свободные таймкоды ИИ и края окон приводим к целым предложениям:
             # старт с запасом, конец с хвостом после мысли.
@@ -507,11 +486,7 @@ def run_job(
         subs_dir = job_temp / "subs"
 
         def fix_texts(texts: list[str]) -> list[str]:
-            on_progress("ИИ обрабатывает субтитры…", 0.6)
-            if config.ai_subs_mode == "Коррекция ошибок":
-                return ai.correct_texts(texts, cfg, log=log,
-                                        cancel_event=cancel_event, glossary=config.glossary)
-            return ai.improve_texts(texts, cfg, log=log, cancel_event=cancel_event)
+            return texts
 
         def _seg_words_and_end(seg_idx: int, seg) -> tuple[list[Word], float]:
             if (

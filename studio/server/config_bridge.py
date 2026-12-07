@@ -343,13 +343,6 @@ def is_secret_field(name: str) -> bool:
 
 
 _PLAIN_KEYS = (
-    "LLM_PROVIDER",
-    "LLM_BASE_URL",
-    "LLM_MODEL",
-    "GEMINI_MODEL",
-    "DASHSCOPE_BASE_URL",
-    "DASHSCOPE_MODEL",
-    "DASHSCOPE_VL_MODEL",
     "TG_ALLOWED_USER_IDS",
     "TG_BANNERS_DIR",
     "STORAGE_ROOT",
@@ -376,19 +369,9 @@ def mask_secret(value: str) -> str:
 
 def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     env_map = env_file.load_env_map(env_path)
-    ai_cfg = ai.load_config()
     out: dict[str, Any] = {}
     for key in _PLAIN_KEYS:
         out[key] = env_map.get(key) or os.environ.get(key) or ""
-    if not out["DASHSCOPE_MODEL"]:
-        out["DASHSCOPE_MODEL"] = ai_cfg.get("model") or ai.DEFAULT_MODEL
-    if not out["DASHSCOPE_VL_MODEL"]:
-        out["DASHSCOPE_VL_MODEL"] = ai_cfg.get("vl_model") or ai.DEFAULT_VL_MODEL
-    out["LLM_PROVIDER"] = ai._normalize_provider(out.get("LLM_PROVIDER") or ai_cfg.get("provider"))
-    if not out["LLM_MODEL"]:
-        out["LLM_MODEL"] = ai_cfg.get("model") or ""
-    if not out["GEMINI_MODEL"]:
-        out["GEMINI_MODEL"] = ai.DEFAULT_GEMINI_MODEL
     out["PERFORMANCE_MODE"] = hardware.normalize_performance_mode(out.get("PERFORMANCE_MODE"))
     if not out["YTDLP_MAX_QUALITY"]:
         out["YTDLP_MAX_QUALITY"] = "1080p"
@@ -402,8 +385,6 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):
         raw = (env_map.get(key) or os.environ.get(key) or "").strip()
-        if key == "DASHSCOPE_API_KEY" and not raw and ai.has_key(ai_cfg):
-            raw = ai_cfg.get("api_key", "")
         configured = bool(raw)
         out[key] = mask_secret(raw)
         out[f"{key}_SET"] = configured
@@ -418,10 +399,6 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
             val = str(payload[key]).strip()
             if key == "PERFORMANCE_MODE":
                 val = hardware.normalize_performance_mode(val)
-            elif key == "LLM_PROVIDER":
-                val = ai._normalize_provider(val)
-            elif key == "LLM_BASE_URL":
-                val = ai._clean_base_url(val)
             updates[key] = val
 
     payload_secrets = [k for k in payload if is_secret_field(k) and not k.endswith(("_SET", "_configured", "_clear")) and not k.startswith("clear_")]

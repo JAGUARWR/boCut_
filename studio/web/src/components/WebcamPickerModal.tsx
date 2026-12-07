@@ -1,5 +1,5 @@
 ﻿import React, { useEffect, useRef, useState } from "react";
-import { Check, Crosshair, KeyRound, Loader2, SkipForward, Wand2, X } from "lucide-react";
+import { Check, ClipboardPaste, Crosshair, ImageUp, KeyRound, Link2, Loader2, SkipForward, Wand2, X } from "lucide-react";
 import { api, isYoutubeAuthError } from "../api";
 
 interface Props {
@@ -20,6 +20,11 @@ const CORNER_PRESETS: Array<{ label: string; region: [number, number, number, nu
   { label: "↘ Право низ", region: [0.69, 0.66, 0.30, 0.33] },
 ];
 
+type DragMode =
+  | { kind: "draw"; ox: number; oy: number }
+  | { kind: "move"; sx: number; sy: number; orig: [number, number, number, number] }
+  | { kind: "resize"; ox: number; oy: number };
+
 export const WebcamPickerModal: React.FC<Props> = ({
   open,
   source,
@@ -38,42 +43,101 @@ export const WebcamPickerModal: React.FC<Props> = ({
   const [ytNeedAuth, setYtNeedAuth] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [aspectWarning, setAspectWarning] = useState("");
+  const [dropActive, setDropActive] = useState(false);
 
   const boxRef = useRef<HTMLDivElement>(null);
-  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const dragModeRef = useRef<DragMode | null>(null);
+
+  const revokeObjectUrl = () => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+  };
+
+  const loadImageFile = (file: File, via: string) => {
+    if (!file.type.startsWith("image/")) {
+      setError("Выберите изображение (PNG, JPG или WebP).");
+      return;
+    }
+    revokeObjectUrl();
+    const url = URL.createObjectURL(file);
+    objectUrlRef.current = url;
+    setFrameUrl(url);
+    setError("");
+    setYtNeedAuth(false);
+    setAspectWarning("");
+    setStatus(`Скриншот загружен (${via}). Выделите вебку мышью или потяните рамку.`);
+  };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      revokeObjectUrl();
+      return;
+    }
     setRegion(initialRegion);
     setFrameUrl(initialFrameUrl);
     setBaseTime(null);
     setError("");
+    setAspectWarning("");
+    setYtNeedAuth(false);
+
     if (initialFrameUrl) {
-      setStatus("Зажмите левую кнопку мыши и обведите вебку (или нажмите «Авто-вебка»).");
+      setStatus("Выделите вебку мышью, вставьте скриншот (Ctrl+V) или выберите угол.");
       return;
     }
-    if (!source.trim()) {
-      setError("Сначала укажите видеофайл или ссылку.");
+    const clean = source.trim();
+    if (!clean) {
+      setStatus("Сделайте скриншот всего кадра 16:9 (Win+Shift+S) и нажмите Ctrl+V, либо выберите файл.");
+      return;
+    }
+    // Для ссылок (http/https) НЕ запускаем yt-dlp автоматически — даём загрузить скриншот / Ctrl+V / угол
+    if (/^https?:\/\//i.test(clean)) {
+      setStatus("Вставьте скриншот кадра (Ctrl+V), выберите файл или нажмите «Взять кадр по ссылке».");
       return;
     }
     setLoading(true);
-    setYtNeedAuth(false);
-    setStatus("Получаю стоп-кадр видео…");
+    setStatus("Получаю стоп-кадр локального видео…");
     api
-      .grabWebcamFrame(source.trim(), undefined, projectId)
+      .grabWebcamFrame(clean, undefined, projectId)
       .then((res) => {
         setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
         setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
       })
       .catch((e: Error) => {
-        setYtNeedAuth(isYoutubeAuthError(e));
         setError(e.message);
         setStatus("");
       })
       .finally(() => setLoading(false));
   }, [open, source, projectId, initialFrameUrl, initialRegion]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        if (it.type.startsWith("image/")) {
+          const f = it.getAsFile();
+          if (f) {
+            e.preventDefault();
+            loadImageFile(f, "Ctrl+V");
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [open]);
+
   if (!open) return null;
+
+  const isUrlSource = /^https?:\/\//i.test(source.trim());
 
   const relPoint = (clientX: number, clientY: number) => {
     const el = boxRef.current;
@@ -89,56 +153,87 @@ export const WebcamPickerModal: React.FC<Props> = ({
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = relPoint(e.clientX, e.clientY);
-    dragOriginRef.current = pt;
+    dragModeRef.current = { kind: "draw", ox: pt.x, oy: pt.y };
     setRegion([pt.x, pt.y, 0.02, 0.02]);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const origin = dragOriginRef.current;
-    if (!origin) return;
+  const handleBoxPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!frameUrl || loading) return;
+    e.stopPropagation();
+    e.preventDefault();
+    boxRef.current?.setPointerCapture(e.pointerId);
     const pt = relPoint(e.clientX, e.clientY);
-    const x0 = Math.min(origin.x, pt.x);
-    const y0 = Math.min(origin.y, pt.y);
-    const x1 = Math.max(origin.x, pt.x);
-    const y1 = Math.max(origin.y, pt.y);
-    setRegion([
-      Number(x0.toFixed(4)),
-      Number(y0.toFixed(4)),
-      Number(Math.max(0.02, x1 - x0).toFixed(4)),
-      Number(Math.max(0.02, y1 - y0).toFixed(4)),
-    ]);
+    dragModeRef.current = { kind: "move", sx: pt.x, sy: pt.y, orig: [...region] as [number, number, number, number] };
+  };
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!frameUrl || loading) return;
+    e.stopPropagation();
+    e.preventDefault();
+    boxRef.current?.setPointerCapture(e.pointerId);
+    dragModeRef.current = { kind: "resize", ox: region[0], oy: region[1] };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const mode = dragModeRef.current;
+    if (!mode) return;
+    const pt = relPoint(e.clientX, e.clientY);
+    if (mode.kind === "draw") {
+      const x0 = Math.min(mode.ox, pt.x);
+      const y0 = Math.min(mode.oy, pt.y);
+      const x1 = Math.max(mode.ox, pt.x);
+      const y1 = Math.max(mode.oy, pt.y);
+      setRegion([
+        Number(x0.toFixed(4)),
+        Number(y0.toFixed(4)),
+        Number(Math.max(0.02, x1 - x0).toFixed(4)),
+        Number(Math.max(0.02, y1 - y0).toFixed(4)),
+      ]);
+    } else if (mode.kind === "move") {
+      const dx = pt.x - mode.sx;
+      const dy = pt.y - mode.sy;
+      const [ox, oy, ow, oh] = mode.orig;
+      const nx = Math.max(0, Math.min(1 - ow, ox + dx));
+      const ny = Math.max(0, Math.min(1 - oh, oy + dy));
+      setRegion([Number(nx.toFixed(4)), Number(ny.toFixed(4)), ow, oh]);
+    } else if (mode.kind === "resize") {
+      const nw = Math.max(0.05, Math.min(1 - mode.ox, pt.x - mode.ox));
+      const nh = Math.max(0.05, Math.min(1 - mode.oy, pt.y - mode.oy));
+      setRegion([mode.ox, mode.oy, Number(nw.toFixed(4)), Number(nh.toFixed(4))]);
+    }
   };
 
   const handlePointerUp = () => {
-    const origin = dragOriginRef.current;
-    if (!origin) return;
-    dragOriginRef.current = null;
-    setRegion(([cx, cy, cw, ch]) => {
-      if (cw < 0.04 || ch < 0.04) {
-        // Одиночный клик без протяжки — центрируем стандартную рамку вокруг точки
-        const w = 0.28;
-        const h = 0.32;
-        const nx = Math.max(0, Math.min(1 - w, cx - w / 2));
-        const ny = Math.max(0, Math.min(1 - h, cy - h / 2));
-        return [Number(nx.toFixed(4)), Number(ny.toFixed(4)), w, h];
-      }
-      return [cx, cy, cw, ch];
-    });
+    const mode = dragModeRef.current;
+    if (!mode) return;
+    dragModeRef.current = null;
+    if (mode.kind === "draw") {
+      setRegion(([cx, cy, cw, ch]) => {
+        if (cw < 0.04 || ch < 0.04) {
+          const w = 0.28;
+          const h = 0.32;
+          const nx = Math.max(0, Math.min(1 - w, cx - w / 2));
+          const ny = Math.max(0, Math.min(1 - h, cy - h / 2));
+          return [Number(nx.toFixed(4)), Number(ny.toFixed(4)), w, h];
+        }
+        return [cx, cy, cw, ch];
+      });
+    }
     setStatus("Область вебки выделена. Нажмите «Применить вебку».");
   };
 
-  const handleNextFrame = async () => {
+  const handleFetchFromSource = async (timeSec?: number) => {
     if (!source.trim()) return;
-    const nextT = baseTime == null ? 300 : baseTime + 300;
-    setBaseTime(nextT);
     setLoading(true);
     setError("");
     setYtNeedAuth(false);
-    setStatus(`Получаю кадр на ${Math.round(nextT / 60)}-й минуте…`);
+    setAspectWarning("");
+    setStatus(timeSec != null ? `Получаю кадр на ${Math.round(timeSec / 60)}-й мин…` : "Получаю стоп-кадр по ссылке…");
     try {
-      const res = await api.grabWebcamFrame(source.trim(), nextT, projectId);
+      const res = await api.grabWebcamFrame(source.trim(), timeSec, projectId);
+      revokeObjectUrl();
       setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
-      setStatus(`Кадр на ${Math.round(nextT / 60)}-й мин. Выделите вебку или нажмите «Авто-вебка».`);
+      setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
     } catch (e) {
       setYtNeedAuth(isYoutubeAuthError(e));
       setError((e as Error).message);
@@ -146,6 +241,13 @@ export const WebcamPickerModal: React.FC<Props> = ({
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleNextFrame = async () => {
+    if (!source.trim()) return;
+    const nextT = baseTime == null ? 300 : baseTime + 300;
+    setBaseTime(nextT);
+    await handleFetchFromSource(nextT);
   };
 
   const handleYoutubeLoginAndRetry = async () => {
@@ -162,18 +264,13 @@ export const WebcamPickerModal: React.FC<Props> = ({
       }
       onYoutubeLoggedIn?.();
       setYtNeedAuth(false);
-      setLoading(true);
-      setStatus("Вход выполнен! Захватываю стоп-кадр видео…");
-      const res = await api.grabWebcamFrame(source.trim(), baseTime ?? undefined, projectId);
-      setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
-      setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
+      await handleFetchFromSource(baseTime ?? undefined);
     } catch (e) {
       setYtNeedAuth(isYoutubeAuthError(e));
       setError((e as Error).message);
       setStatus("");
     } finally {
       setYtAuthLoading(false);
-      setLoading(false);
     }
   };
 
@@ -186,14 +283,14 @@ export const WebcamPickerModal: React.FC<Props> = ({
     try {
       const res = await api.autoDetectWebcam(source.trim(), baseTime ?? undefined, projectId);
       if (res.frame_url) {
+        revokeObjectUrl();
         setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
       }
       if (res.found && res.bbox) {
         setRegion(res.bbox);
-        const srcTxt = res.source === "local" ? "OpenCV" : "Qwen-VL";
-        setStatus(`Вебка найдена (${srcTxt}): ${res.bbox.map((v) => v.toFixed(2)).join(", ")}`);
+        setStatus(`Вебка найдена (OpenCV): ${res.bbox.map((v) => v.toFixed(2)).join(", ")}`);
       } else {
-        setStatus("Не найдена автоматически — нажмите «Другой кадр» или обведите мышью.");
+        setStatus("Не найдена автоматически — загрузите скриншот (Ctrl+V) или обведите мышью.");
       }
     } catch (e) {
       setYtNeedAuth(isYoutubeAuthError(e));
@@ -204,8 +301,13 @@ export const WebcamPickerModal: React.FC<Props> = ({
     }
   };
 
+  const handleApplyClick = () => {
+    const persistedUrl = frameUrl && frameUrl.startsWith("blob:") ? null : frameUrl;
+    onApply(region, persistedUrl);
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75  flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <div className="w-full max-w-4xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
@@ -223,26 +325,63 @@ export const WebcamPickerModal: React.FC<Props> = ({
         </div>
 
         {/* Toolbar */}
-        <div className="px-4 py-2.5 border-b border-white/[0.07]/70 bg-[#10131C] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-4 py-2.5 border-b border-white/[0.07] bg-[#10131C] flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) loadImageFile(f, "файл");
+                e.target.value = "";
+              }}
+            />
             <button
               type="button"
               disabled={loading}
-              onClick={handleAutoDetect}
+              onClick={() => fileInputRef.current?.click()}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 transition"
             >
-              {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-              Авто-вебка
+              <ImageUp className="w-3.5 h-3.5" />
+              Загрузить скриншот
             </button>
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleNextFrame}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
-            >
-              <SkipForward className="w-3.5 h-3.5" />
-              Другой кадр (+5 мин)
-            </button>
+            {source.trim() && (
+              <>
+                {isUrlSource && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleFetchFromSource(baseTime ?? undefined)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+                  >
+                    {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
+                    Взять кадр по ссылке
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleAutoDetect}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  Авто-вебка
+                </button>
+                {frameUrl && !frameUrl.startsWith("blob:") && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleNextFrame}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+                  >
+                    <SkipForward className="w-3.5 h-3.5" />
+                    Другой кадр (+5 мин)
+                  </button>
+                )}
+              </>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
@@ -262,8 +401,23 @@ export const WebcamPickerModal: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Interactive Frame */}
-        <div className="p-4 bg-[#0B0D12] flex flex-col items-center justify-center min-h-[340px]">
+        {/* Interactive Frame / Screenshot Dropzone */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDropActive(true);
+          }}
+          onDragLeave={() => setDropActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDropActive(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f) loadImageFile(f, "перетаскивание");
+          }}
+          className={`p-4 bg-[#0B0D12] flex flex-col items-center justify-center min-h-[340px] transition ${
+            dropActive ? "ring-2 ring-inset ring-white/30 bg-[#141720]" : ""
+          }`}
+        >
           {frameUrl ? (
             <div
               ref={boxRef}
@@ -276,11 +430,25 @@ export const WebcamPickerModal: React.FC<Props> = ({
                 src={frameUrl}
                 alt="Стоп-кадр видео"
                 draggable={false}
+                onLoad={(e) => {
+                  const im = e.currentTarget;
+                  if (im.naturalWidth > 0 && im.naturalHeight > 0) {
+                    const ratio = im.naturalWidth / im.naturalHeight;
+                    if (ratio < 1.55 || ratio > 1.95) {
+                      setAspectWarning(
+                        "Скриншот не 16:9 — убедитесь, что захватили весь кадр целиком, иначе рамка вебки может сместиться"
+                      );
+                    } else {
+                      setAspectWarning("");
+                    }
+                  }
+                }}
                 className="block max-w-full max-h-[58vh] w-auto h-auto pointer-events-none"
               />
-              {/* Selected Webcam Box */}
+              {/* Selected Webcam Box (movable + resizable) */}
               <div
-                className="pointer-events-none absolute border-2 border-white/[0.12] bg-[#18181B] shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
+                onPointerDown={handleBoxPointerDown}
+                className="absolute border-2 border-[#FAFAFA] bg-white/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)] cursor-move"
                 style={{
                   left: `${region[0] * 100}%`,
                   top: `${region[1] * 100}%`,
@@ -288,13 +456,18 @@ export const WebcamPickerModal: React.FC<Props> = ({
                   height: `${region[3] * 100}%`,
                 }}
               >
-                <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[#18181B] text-[#07130C] text-[10px] font-bold whitespace-nowrap">
+                <span className="pointer-events-none absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[#FAFAFA] text-[#09090B] text-[10px] font-bold whitespace-nowrap">
                   Вебка ({Math.round(region[2] * 100)}%×{Math.round(region[3] * 100)}%)
                 </span>
+                <div
+                  onPointerDown={handleResizePointerDown}
+                  title="Изменить размер"
+                  className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 rounded-sm bg-[#FAFAFA] border border-[#09090B] cursor-nwse-resize"
+                />
               </div>
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-3 text-slate-400 text-xs py-10 max-w-md text-center">
+            <div className="flex flex-col items-center gap-3 text-slate-300 text-xs py-8 max-w-lg text-center">
               {loading || ytAuthLoading ? (
                 <>
                   <Loader2 className="w-6 h-6 animate-spin text-[#F4F4F5]" />
@@ -303,22 +476,46 @@ export const WebcamPickerModal: React.FC<Props> = ({
               ) : ytNeedAuth || isYoutubeAuthError(error) ? (
                 <div className="rounded-xl border border-white/[0.12] bg-[#18181B] p-4 space-y-3 text-left">
                   <div className="text-xs font-medium text-[#D4D4D8] leading-relaxed">
-                    YouTube запросил проверку на бота. Войдите один раз — дальше приложение будет подтягивать всё само.
+                    YouTube запросил проверку на бота. Войдите один раз — либо просто вставьте скриншот кадра через Ctrl+V.
                   </div>
                   <button
                     type="button"
                     disabled={ytAuthLoading}
                     onClick={handleYoutubeLoginAndRetry}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 text-[#09090B] font-semibold text-xs flex items-center justify-center gap-2 transition"
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] disabled:opacity-50 text-[#09090B] font-semibold text-xs flex items-center justify-center gap-2 transition"
                   >
                     {ytAuthLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
-                    {ytAuthLoading ? "Открываем окно входа…" : "🔑 Войти в YouTube"}
+                    {ytAuthLoading ? "Открываем окно входа…" : "Войти в YouTube"}
                   </button>
                   {error && <div className="text-[11px] text-[#E57373]">{error}</div>}
                 </div>
               ) : (
-                <span>{error || "Кадр не загружен"}</span>
+                <div className="w-full rounded-xl border border-dashed border-white/[0.14] bg-[#111113] p-6 space-y-3">
+                  <ClipboardPaste className="w-7 h-7 mx-auto text-[#A1A1AA]" />
+                  <div className="text-xs font-medium text-[#F4F4F5]">
+                    Сделайте скриншот всего кадра 16:9 (Win+Shift+S) и нажмите Ctrl+V, либо выберите файл
+                  </div>
+                  <div className="text-[11px] text-[#71717A]">
+                    Также можно перетащить PNG/JPG сюда, выбрать быстрый угол сверху или нажать «Взять кадр по ссылке».
+                  </div>
+                  <div className="pt-1 flex justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <ImageUp className="w-3.5 h-3.5" />
+                      Выбрать файл
+                    </button>
+                  </div>
+                </div>
               )}
+            </div>
+          )}
+
+          {aspectWarning && (
+            <div className="mt-2.5 w-full rounded-lg border border-white/[0.12] bg-[#18181B] px-3 py-1.5 text-[11px] text-[#D4D4D8]">
+              {aspectWarning}
             </div>
           )}
 
@@ -343,8 +540,8 @@ export const WebcamPickerModal: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            disabled={!frameUrl}
-            onClick={() => onApply(region, frameUrl)}
+            disabled={loading}
+            onClick={handleApplyClick}
             className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 transition"
           >
             <Check className="w-3.5 h-3.5" />

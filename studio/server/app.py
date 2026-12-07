@@ -333,7 +333,6 @@ def create_app(
 
         bot_proc = app.state.bot_proc
         bot_running = bool(bot_proc is not None and bot_proc.poll() is None)
-        ai_cfg = ai.load_config()
         yt_auth = youtube_auth.youtube_auth_status()
         needs_onboarding = (
             not (os.environ.get("STORAGE_ROOT") or "").strip()
@@ -359,7 +358,6 @@ def create_app(
             "zernio_ok": zernio_ok,
             "zernio_key_set": bool(publisher.get_api_key()),
             "zernio_path": zernio or "",
-            "ai_ready": ai.has_key(ai_cfg),
             "bot_running": bot_running,
             "storage_root": str(paths.STORAGE_ROOT),
             "output_dir": str(paths.OUTPUT_DIR),
@@ -1354,12 +1352,72 @@ def create_app(
             raise HTTPException(status_code=404, detail="Файл миниатюры не найден")
         return FileResponse(p, media_type="image/png")
 
+    def _safe_resolve_banner(filename: str) -> Path:
+        raw = (filename or "").strip()
+        if not raw or ".." in raw or "/" in raw or "\\" in raw:
+            raise HTTPException(status_code=400, detail="Некорректное имя баннера")
+        for folder in paths.banner_search_dirs():
+            try:
+                base = folder.resolve()
+                cand = (folder / raw).resolve()
+            except OSError:
+                continue
+            if cand.is_relative_to(base) and cand.is_file() and cand.suffix.lower() in paths.BANNER_EXTENSIONS:
+                return cand
+        raise HTTPException(status_code=404, detail="Баннер не найден")
+
     @app.get("/api/media/banner/{filename}")
+    @app.get("/api/banners/{filename}/media")
     def media_banner(filename: str):
-        p = paths.resolve_banner_file(filename)
-        if p is None or not p.is_file():
-            raise HTTPException(status_code=404, detail="Баннер не найден")
-        return FileResponse(p)
+        import mimetypes
+
+        p = _safe_resolve_banner(filename)
+        media_type, _ = mimetypes.guess_type(str(p))
+        return FileResponse(p, media_type=media_type or "application/octet-stream")
+
+    _banner_preview_cache: dict[tuple[str, int, str, float, float], bytes] = {}
+
+    @app.get("/api/banners/{filename}/preview")
+    def banner_preview_png(
+        filename: str,
+        bg_mode: str = "green",
+        similarity: float = 0.22,
+        blend: float = 0.08,
+    ):
+        from fastapi.responses import Response
+        from core import banner_utils
+
+        p = _safe_resolve_banner(filename)
+        mode = banner_utils.normalize_bg_mode(bg_mode)
+        sim = max(0.01, min(0.80, round(float(similarity), 3)))
+        bld = max(0.0, min(0.60, round(float(blend), 3)))
+        try:
+            mtime_ns = int(p.stat().st_mtime_ns)
+        except OSError:
+            mtime_ns = 0
+        ckey = (p.name, mtime_ns, mode, sim, bld)
+        cached_png = _banner_preview_cache.get(ckey)
+        if cached_png is None:
+            sysinfo = check_system()
+            try:
+                cached_png = banner_utils.render_banner_preview_png(
+                    p,
+                    sysinfo.ffmpeg,
+                    sysinfo.ffprobe,
+                    bg_mode=mode,
+                    similarity=sim,
+                    blend=bld,
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Ошибка генерации превью баннера: {exc}")
+            if len(_banner_preview_cache) >= 64:
+                _banner_preview_cache.pop(next(iter(_banner_preview_cache)))
+            _banner_preview_cache[ckey] = cached_png
+        return Response(
+            content=cached_png,
+            media_type="image/png",
+            headers={"Cache-Control": "private, max-age=300"},
+        )
 
     @app.get("/api/media/preview/{filename}")
     def media_preview(filename: str):
@@ -1420,18 +1478,28 @@ def create_app(
         )
 
     def _enrich_banners(raw_banners: list[dict]) -> list[dict]:
-        from core import processor
+        from core import banner_utils, processor
         sysinfo = check_system()
         out: list[dict] = []
         for b in raw_banners:
             item = dict(b)
+            p_str = str(item.get("path") or "")
+            ext = str(item.get("ext") or "").lower()
+            item["is_video"] = ext in ("mp4", "webm", "mov", "mkv", "avi")
             try:
-                dur, has_audio = processor.probe_banner_media(sysinfo.ffprobe, str(item.get("path") or ""))
+                dur, has_audio = processor.probe_banner_media(sysinfo.ffprobe, p_str)
                 item["duration"] = round(float(dur), 2)
                 item["has_audio"] = bool(has_audio)
             except Exception:
                 item["duration"] = 0.0
                 item["has_audio"] = False
+            try:
+                w, h = banner_utils.probe_banner_dimensions(sysinfo.ffprobe, p_str)
+                item["width"] = w
+                item["height"] = h
+            except Exception:
+                item["width"] = 0
+                item["height"] = 0
             out.append(item)
         return out
 
@@ -1556,11 +1624,6 @@ def create_app(
     @app.post("/api/settings")
     def put_settings(payload: dict[str, Any]) -> dict:
         return {"settings": save_settings_payload(payload)}
-
-    @app.post("/api/llm/test")
-    def llm_test(payload: dict[str, Any] | None = Body(default=None)) -> dict:
-        cfg = ai.apply_test_overrides(ai.load_config(), payload or {})
-        return ai.test_connection(cfg)
 
     @app.get("/api/onboarding/drives")
     def onboarding_drives() -> dict:

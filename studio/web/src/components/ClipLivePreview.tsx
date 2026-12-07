@@ -1,4 +1,5 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { authHeaders } from "../api";
 import type { AssetsInfo, StudioConfig } from "../types";
 
 interface Props {
@@ -20,6 +21,11 @@ const ACCENT_HEX: Record<string, string> = {
 export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = false, onChange }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [draggingBadge, setDraggingBadge] = useState(false);
+  const [draggingBanner, setDraggingBanner] = useState(false);
+  const [bannerMediaUrl, setBannerMediaUrl] = useState<string | null>(null);
+  const [bannerPreviewUrl, setBannerPreviewUrl] = useState<string | null>(null);
+  const [bannerUpdating, setBannerUpdating] = useState(false);
+  const [bannerLoadError, setBannerLoadError] = useState(false);
 
   const accentHex =
     assets?.accents?.find((a) => a.name === config.sub_accent)?.hex ||
@@ -40,9 +46,114 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
     ? ["ЭТО", "ЛУЧШИЙ", "МОМЕНТ"]
     : ["Это", "лучший", "момент"];
 
-  const bannerY = Math.max(0, Math.min(1800, Number(config.banner_y ?? 320)));
-  const bannerTopPct = Math.max(4, Math.min(82, (bannerY / 1920) * 100));
-  const bannerWidthPct = Math.max(25, Math.min(92, Number(config.banner_scale ?? 60)));
+  const bannerY = Math.max(40, Math.min(1880, Number(config.banner_y ?? 320)));
+  const bannerTopPct = (bannerY / 1920) * 100;
+  const bannerWidthPct = Math.max(10, Math.min(100, Number(config.banner_scale ?? 60)));
+  const bannerName = (config.banner_file || "").trim();
+  const bannerAsset = (assets?.banners || []).find((b) => b.name === bannerName || b.path === bannerName);
+  const bannerFileKey = bannerAsset?.name || (bannerName ? bannerName.split(/[/\\]/).pop() || bannerName : "");
+  const bannerExt = (bannerAsset?.ext || bannerFileKey.split(".").pop() || "").toLowerCase();
+  const bannerIsVideo = bannerAsset?.is_video ?? ["mp4", "webm", "mov", "mkv", "avi"].includes(bannerExt);
+  const rawBgMode = config.banner_bg_mode || (config.banner_key_mode === "off" ? "none" : config.banner_key_mode) || "none";
+  const bannerBgMode = (rawBgMode as string) === "off" ? "none" : rawBgMode;
+  const bannerSim = Number(config.banner_key_similarity ?? 0.22);
+  const bannerBlend = Number(config.banner_key_blend ?? 0.08);
+  const needsKeyPreview = bannerBgMode === "green" || bannerBgMode === "black";
+
+  useEffect(() => {
+    if (!bannerFileKey || needsKeyPreview) {
+      setBannerMediaUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      return;
+    }
+    const ctrl = new AbortController();
+    let created: string | null = null;
+    setBannerLoadError(false);
+    fetch(`/api/banners/${encodeURIComponent(bannerFileKey)}/media`, {
+      headers: authHeaders(),
+      credentials: "same-origin",
+      signal: ctrl.signal,
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.blob();
+      })
+      .then((blob) => {
+        created = URL.createObjectURL(blob);
+        setBannerMediaUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return created;
+        });
+      })
+      .catch((err) => {
+        if ((err as Error)?.name !== "AbortError") {
+          setBannerLoadError(true);
+        }
+      });
+    return () => {
+      ctrl.abort();
+    };
+  }, [bannerFileKey, needsKeyPreview]);
+
+  useEffect(() => {
+    if (!bannerFileKey || !needsKeyPreview) {
+      setBannerPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      setBannerUpdating(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    setBannerUpdating(true);
+    setBannerLoadError(false);
+    const timer = window.setTimeout(() => {
+      const qs = new URLSearchParams({
+        bg_mode: bannerBgMode,
+        similarity: bannerSim.toFixed(3),
+        blend: bannerBlend.toFixed(3),
+      });
+      fetch(`/api/banners/${encodeURIComponent(bannerFileKey)}/preview?${qs.toString()}`, {
+        headers: authHeaders(),
+        credentials: "same-origin",
+        signal: ctrl.signal,
+      })
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.blob();
+        })
+        .then((blob) => {
+          const url = URL.createObjectURL(blob);
+          setBannerPreviewUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return url;
+          });
+          setBannerUpdating(false);
+        })
+        .catch((err) => {
+          if ((err as Error)?.name !== "AbortError") {
+            setBannerUpdating(false);
+            setBannerLoadError(true);
+          }
+        });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [bannerFileKey, needsKeyPreview, bannerBgMode, bannerSim, bannerBlend]);
+
+  const updateBannerFromPointer = (clientY: number) => {
+    if (!onChange || !stageRef.current) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ry = Math.max(0.02, Math.min(0.98, (clientY - rect.top) / rect.height));
+    onChange({
+      banner_y: Math.max(40, Math.min(1880, Math.round(ry * 1920))),
+    });
+  };
 
   const hookY = Math.max(0, Math.min(1600, Number(config.hook_y ?? 220)));
   const hookTopPct = Math.max(4, Math.min(72, (hookY / 1920) * 100));
@@ -91,9 +202,16 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
         ref={stageRef}
         onPointerMove={(e) => {
           if (draggingBadge) updateBadgeFromPointer(e.clientX, e.clientY);
+          if (draggingBanner) updateBannerFromPointer(e.clientY);
         }}
-        onPointerUp={() => setDraggingBadge(false)}
-        onPointerCancel={() => setDraggingBadge(false)}
+        onPointerUp={() => {
+          setDraggingBadge(false);
+          setDraggingBanner(false);
+        }}
+        onPointerCancel={() => {
+          setDraggingBadge(false);
+          setDraggingBanner(false);
+        }}
         className={`relative aspect-[9/16] ${
           compact ? "w-[210px]" : "w-[260px]"
         } rounded-2xl overflow-hidden bg-[#09090B] border border-white/[0.1] select-none shrink-0`}
@@ -223,20 +341,85 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
           </div>
         )}
 
-        {/* Баннер */}
-        {config.banner_file && (
+        {/* Реальный баннер (перетаскиваемый по вертикали) */}
+        {bannerFileKey && (
           <div
             style={{
               top: `${bannerTopPct}%`,
               width: `${bannerWidthPct}%`,
+              aspectRatio:
+                bannerAsset?.width && bannerAsset?.height
+                  ? `${bannerAsset.width} / ${bannerAsset.height}`
+                  : undefined,
             }}
-            className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 px-2 py-1.5 rounded-lg bg-[#09090B]/90 border border-white/20 text-center"
+            onPointerDown={(e) => {
+              if (!onChange) return;
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setDraggingBanner(true);
+            }}
+            title={onChange ? "Перетащите баннер по вертикали" : bannerFileKey}
+            className={`group absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 ${
+              onChange ? (draggingBanner ? "cursor-grabbing" : "cursor-grab") : ""
+            }`}
           >
-            <div className="text-[10px] font-medium text-[#F4F4F5] truncate">
-              Баннер: {config.banner_file}
-            </div>
-            <div className="text-[9px] text-[#A1A1AA]">
-              {config.banner_mode === "timed" ? "В паузах речи" : "Постоянно"} · {config.banner_scale}%
+            {bannerLoadError ? (
+              <div className="px-2 py-1.5 rounded-lg bg-[#09090B]/90 border border-white/20 text-center">
+                <div className="text-[10px] font-medium text-[#F4F4F5] truncate">{bannerFileKey}</div>
+                <div className="text-[9px] text-[#A1A1AA]">{bannerWidthPct}%</div>
+              </div>
+            ) : needsKeyPreview ? (
+              bannerPreviewUrl ? (
+                <img
+                  src={bannerPreviewUrl}
+                  alt={bannerFileKey}
+                  draggable={false}
+                  className={`w-full h-auto block pointer-events-none transition-opacity duration-150 ${
+                    bannerUpdating ? "opacity-70" : "opacity-100"
+                  }`}
+                />
+              ) : (
+                <div className="px-2 py-2 rounded border border-dashed border-white/20 bg-black/40 text-center text-[10px] text-[#A1A1AA]">
+                  Вырезаем фон…
+                </div>
+              )
+            ) : bannerMediaUrl ? (
+              bannerIsVideo ? (
+                <video
+                  src={bannerMediaUrl}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  style={{ mixBlendMode: bannerBgMode === "black_screen" ? "screen" : "normal" }}
+                  className="w-full h-auto block pointer-events-none"
+                />
+              ) : (
+                <img
+                  src={bannerMediaUrl}
+                  alt={bannerFileKey}
+                  draggable={false}
+                  style={{ mixBlendMode: bannerBgMode === "black_screen" ? "screen" : "normal" }}
+                  className="w-full h-auto block pointer-events-none"
+                />
+              )
+            ) : (
+              <div className="px-2 py-2 rounded border border-dashed border-white/15 bg-black/30 text-center text-[10px] text-[#A1A1AA]">
+                Загрузка…
+              </div>
+            )}
+
+            <div
+              className={`pointer-events-none absolute inset-0 rounded border border-dashed border-white/40 transition-opacity ${
+                draggingBanner ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+              }`}
+            />
+            <div
+              className={`pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/80 border border-white/15 text-[9px] text-[#E4E4E7] whitespace-nowrap transition-opacity ${
+                draggingBanner ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+              }`}
+            >
+              {bannerFileKey} · {bannerWidthPct}%
             </div>
           </div>
         )}
