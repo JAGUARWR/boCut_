@@ -32,6 +32,8 @@ def _kill_orphaned_bocut_tools() -> int:
             ["powershell", "-NoProfile", "-Command", ps_script],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=6,
             **runtime.subprocess_hidden_kwargs(),
         )

@@ -99,7 +99,7 @@ def _make_thumb(ffmpeg: str, mp4_path: Path, thumb_path: Path, duration: float) 
             "-i", str(mp4_path), "-frames:v", "1", "-vf", "scale=360:-2",
             str(thumb_path),
         ],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
     )
     if proc.returncode == 0 and thumb_path.is_file() and thumb_path.stat().st_size > 0:
         return str(thumb_path)

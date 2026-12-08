@@ -570,6 +570,8 @@ def kill_process_tree(proc_or_pid) -> None:
                 ["taskkill", "/F", "/T", "/PID", str(int(pid))],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=4,
                 **subprocess_hidden_kwargs(),
             )

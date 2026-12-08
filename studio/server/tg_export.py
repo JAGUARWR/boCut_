@@ -90,7 +90,7 @@ def _prepare_upload_file(
         "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
         str(out),
     ]
-    proc = run_hidden(cmd, capture_output=True, text=True, timeout=600)
+    proc = run_hidden(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     if proc.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
         err = (proc.stderr or "")[-300:]
         raise RuntimeError(f"Не удалось сжать видео до 49 МБ: {err}")

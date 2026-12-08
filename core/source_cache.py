@@ -139,7 +139,7 @@ def _probe_video_info(ffprobe: str | None, video_path: Path) -> tuple[float, int
                 probe_bin, "-v", "error", "-select_streams", "v:0",
                 "-show_entries", "stream=width,height", "-of", "csv=p=0", str(video_path),
             ],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
         )
         if proc.returncode == 0:
             for line in (proc.stdout or "").strip().splitlines():

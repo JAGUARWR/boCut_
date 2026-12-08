@@ -203,7 +203,7 @@ class Worker:
             args += ["-preset", "fast"]
         args += ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k",
                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)]
-        proc = run_hidden(args, capture_output=True, text=True,
+        proc = run_hidden(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=max(120.0, duration * 6))
         if proc.returncode != 0 or not out.exists() or out.stat().st_size < 10000:
             raise RuntimeError("сжатие для TG не удалось: " + (proc.stderr or "")[-200:])

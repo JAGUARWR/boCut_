@@ -26,7 +26,7 @@ def _probe_dims(source: Path) -> tuple[int, int, float]:
         [ffprobe, "-v", "error", "-select_streams", "v:0",
          "-show_entries", "stream=width,height,r_frame_rate",
          "-of", "csv=p=0", str(source)],
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     width, height, rate = proc.stdout.strip().split(",")
     num, _, den = rate.partition("/")
     fps = float(num) / float(den or 1) if float(den or 1) else 30.0

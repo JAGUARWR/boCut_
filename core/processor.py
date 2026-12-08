@@ -89,7 +89,7 @@ def preflight_hardware_encoder(
         cmd += ["-quality", ffmpeg_preset or "balanced"]
     cmd += ["-f", "null", "-"]
     try:
-        proc = run_hidden(cmd, capture_output=True, text=True, timeout=12.0)
+        proc = run_hidden(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12.0)
         return proc.returncode == 0
     except Exception:
         return False
@@ -112,6 +112,8 @@ def has_video_stream(ffprobe: str, path: str | Path) -> bool:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15.0,
         )
         if proc.returncode == 0:
@@ -130,7 +132,7 @@ def _probe_banner_codec(path: str, ffprobe: str | None = None) -> str:
         proc = run_hidden(
             [binary, "-v", "error", "-select_streams", "v:0",
              "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         return (proc.stdout or "").strip().lower()
     except Exception:
         return ""
@@ -142,7 +144,7 @@ def probe_banner_media(ffprobe: str, path: str) -> tuple[float, bool]:
         proc = run_hidden(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         duration = float((proc.stdout or "0").strip() or 0)
     except Exception:
         duration = 0.0
@@ -150,7 +152,7 @@ def probe_banner_media(ffprobe: str, path: str) -> tuple[float, bool]:
         proc = run_hidden(
             [ffprobe, "-v", "error", "-select_streams", "a:0",
              "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         has_audio = (proc.stdout or "").strip() == "audio"
     except Exception:
         has_audio = False
@@ -257,7 +259,7 @@ def detect_letterbox_crop(
                 "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x",
                 str(input_path),
             ],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
         )
         raw_dim = (pr.stdout or "").strip().splitlines()[0]
         if "x" in raw_dim:
