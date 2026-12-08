@@ -799,6 +799,41 @@ export const SetupWizardModal: React.FC<Props> = ({
                               );
                             })}
                           </div>
+
+                          {(draft.search_engine || "smart") === "smart" && (
+                            <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                              <div className="text-xs text-[#9CA3AF]">Стратегия отбора</div>
+                              <div className="grid grid-cols-2 gap-2">
+                                {(
+                                  [
+                                    ["strict", "Только сильные"],
+                                    ["fill", "Добирать до лимита"],
+                                  ] as const
+                                ).map(([fm, label]) => {
+                                  const active = (draft.smart_fill_mode || "strict") === fm;
+                                  return (
+                                    <button
+                                      key={fm}
+                                      type="button"
+                                      onClick={() => patch({ smart_fill_mode: fm })}
+                                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                                        active
+                                          ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                                          : "bg-[#111113] border-white/[0.06] text-[#9CA3AF]"
+                                      }`}
+                                    >
+                                      {label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="text-[11px] text-[#71717A] leading-snug">
+                                {(draft.smart_fill_mode || "strict") === "strict"
+                                  ? "Берёт только цепляющие моменты с хорошим хуком и концовкой. Клипов может получиться меньше лимита, зато без воды."
+                                  : "Старается набрать ровно столько клипов, сколько указано в лимите — подключит даже спокойные моменты, если ярких не хватило."}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -818,7 +853,14 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <div className="grid grid-cols-2 gap-4">
                           <div>
                             <div className="flex justify-between text-xs mb-1">
-                              <span className="text-[#9CA3AF]">Количество клипов</span>
+                              <span className="text-[#9CA3AF]">
+                                {(draft.mode === "local" || draft.mode === "ai") &&
+                                (draft.search_engine || "smart") === "smart"
+                                  ? (draft.smart_fill_mode || "strict") === "strict"
+                                    ? "Максимум клипов (потолок)"
+                                    : "Сколько клипов нарезать"
+                                  : "Количество клипов"}
+                              </span>
                               <span className="text-[#F3F4F6] tabular-nums">{draft.ai_count}</span>
                             </div>
                             <input

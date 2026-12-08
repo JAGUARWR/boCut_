@@ -16,6 +16,7 @@ def default_studio_config() -> dict:
         "source_mode": "video",             # video | stream_vod | movies
         "mode": "local",                    # local | ai | duration | loudness | timecodes
         "search_engine": "smart",           # smart (E5 смысл и хуки) | fast (классический)
+        "smart_fill_mode": "strict",        # strict | fill
         "clip_len": 45.0,
         "timecodes": "00:01:10-00:01:55\n00:03:00-00:03:45",
         "ai_count": 5,
@@ -255,6 +256,7 @@ def build_job_config(
         src=src,
         mode=str(cfg.get("mode") or "local"),
         search_engine=str(cfg.get("search_engine") or "smart").lower(),
+        smart_fill_mode=str(cfg.get("smart_fill_mode") or "strict").lower(),
         clip_len=float(cfg.get("clip_len") or 45.0),
         timecodes=str(cfg.get("timecodes") or ""),
         crop_mode=crop_mode_raw,

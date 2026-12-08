@@ -196,12 +196,14 @@ def find_smart_clips(
     min_len: float = 20.0,
     max_len: float = 65.0,
     source_mode: str = "video",
+    smart_fill_mode: str = "strict",
+    min_score: float = 42.0,
     media=None,
     embedder: EmbedderProto | None = None,
     log: Callable[[str], None] | None = None,
     cancel_event=None,
 ) -> list[local_analyze.Candidate]:
-    """Умный отбор клипов: смысл, хук начала, аудио-арка, чистые границы и дедупликация."""
+    """Умный отбор клипов: смысл, хук начала, аудио-арка, чистые границы и центрированная дедупликация."""
     log = log or (lambda _m: None)
     utterances = build_utterances(words)
     if not utterances:
@@ -326,41 +328,81 @@ def find_smart_clips(
 
         scored.sort(key=lambda item: item[0], reverse=True)
 
+        # Центрирование эмбеддингов для дедупликации (убирает общий фон одного спикера)
+        mean_vec = utt_vecs.mean(axis=0) if utt_vecs.shape[0] > 0 else np.zeros(1, dtype=np.float32)
+
+        def _center_norm(v: np.ndarray) -> np.ndarray:
+            if v.shape != mean_vec.shape:
+                return v
+            c = v - mean_vec
+            norm = float(np.linalg.norm(c))
+            return (c / norm).astype(np.float32) if norm > 1e-9 else v
+
+        fill_mode = str(smart_fill_mode or "strict").strip().lower()
+        if fill_mode not in ("strict", "fill"):
+            fill_mode = "strict"
+
         selected: list[local_analyze.Candidate] = []
         selected_vecs: list[np.ndarray] = []
 
-        for score_100, i, j, c_vec in scored:
-            if len(selected) >= count:
-                break
-            start_sec = max(0.0, utterances[i].start - 0.15)
-            end_sec = min(duration, utterances[j].end + 0.25)
-            if end_sec - start_sec < 8.0:
-                continue
+        def _run_pass(score_floor: float, min_gap: float, dedup_thresh: float) -> None:
+            for score_100, i, j, c_vec in scored:
+                if len(selected) >= count:
+                    break
+                if score_100 < score_floor:
+                    continue
+                start_sec = max(0.0, utterances[i].start - 0.15)
+                end_sec = min(duration, utterances[j].end + 0.25)
+                if end_sec - start_sec < 8.0:
+                    continue
 
-            # Запрет пересечения по времени
-            overlaps = any(not (end_sec <= c.start or start_sec >= c.end) for c in selected)
-            if overlaps:
-                continue
-
-            # Семантическая дедупликация (cos > 0.84)
-            too_similar = any(float(np.dot(c_vec, sv)) > 0.84 for sv in selected_vecs)
-            if too_similar:
-                continue
-
-            seg = splitter.Segment(round(start_sec, 3), round(end_sec, 3))
-            title = _make_clip_title(utterances, i, j)
-            full_text = " ".join(u.text for u in utterances[i : j + 1]).strip()
-            selected.append(
-                local_analyze.Candidate(
-                    start=seg.start,
-                    end=seg.end,
-                    score=score_100,
-                    parts={"engine": "e5_smart"},
-                    title=title,
-                    text=full_text,
+                # Запрет пересечения по времени
+                overlaps = any(
+                    not (end_sec + min_gap <= c.start or start_sec >= c.end + min_gap)
+                    for c in selected
                 )
+                if overlaps:
+                    continue
+
+                # Центрированная семантическая дедупликация (0.86)
+                c_centered = _center_norm(c_vec)
+                too_similar = any(float(np.dot(c_centered, sv)) > dedup_thresh for sv in selected_vecs)
+                if too_similar:
+                    continue
+
+                seg = splitter.Segment(round(start_sec, 3), round(end_sec, 3))
+                title = _make_clip_title(utterances, i, j)
+                full_text = " ".join(u.text for u in utterances[i : j + 1]).strip()
+                selected.append(
+                    local_analyze.Candidate(
+                        start=seg.start,
+                        end=seg.end,
+                        score=score_100,
+                        parts={"engine": "e5_smart"},
+                        title=title,
+                        text=full_text,
+                    )
+                )
+                selected_vecs.append(c_centered)
+
+        # Проход 1: строгий отбор только сильных моментов
+        _run_pass(score_floor=float(min_score), min_gap=0.0, dedup_thresh=0.86)
+
+        if fill_mode == "strict":
+            # Гарантируем хотя бы 1 лучший момент, если ни один не перешёл порог
+            if not selected and scored:
+                _run_pass(score_floor=0.0, min_gap=0.0, dedup_thresh=0.86)
+                del selected[1:]
+            log(
+                f"Умный поиск (только сильные): отобрано {len(selected)} из {len(scored)} моментов "
+                f"(лимит: {count} — остальные отсеяны как слабые)"
             )
-            selected_vecs.append(c_vec)
+        else:
+            if len(selected) < count:
+                _run_pass(score_floor=0.0, min_gap=0.0, dedup_thresh=0.90)
+            if len(selected) < count:
+                _run_pass(score_floor=0.0, min_gap=0.0, dedup_thresh=1.01)
+            log(f"Умный поиск (добор до лимита): отобрано {len(selected)} из {len(scored)} моментов")
 
         selected.sort(key=lambda c: c.start)
         return selected

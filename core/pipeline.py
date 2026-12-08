@@ -29,6 +29,7 @@ class JobConfig:
     src: str
     mode: str = "local"                 # duration | timecodes | loudness | local | ai
     search_engine: str = "smart"        # smart (E5 смысл и хуки) | fast (классический)
+    smart_fill_mode: str = "strict"     # strict (только сильные) | fill (добирать до лимита)
     clip_len: float = 45.0
     timecodes: str = ""
     crop_mode: str = "center"           # center | blur | auto | split
@@ -396,6 +397,7 @@ def run_job(
                         min_len=max(15.0, config.clip_len * 0.45),
                         max_len=max(45.0, config.clip_len * 1.45),
                         source_mode=config.source_mode,
+                        smart_fill_mode=getattr(config, "smart_fill_mode", "strict"),
                         media=video_path,
                         log=log,
                         cancel_event=cancel_event,
