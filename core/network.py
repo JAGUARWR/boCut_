@@ -9,16 +9,63 @@
 from __future__ import annotations
 
 import os
+import re
+import socket
 import sys
+import urllib.request
+
+LOCAL_PROXY_PORTS: tuple[int, ...] = (7890, 10808, 10809, 2080, 2081, 1080, 8080)
 
 
-def resolve_active_proxy() -> str | None:
-    """Активный прокси из env (HTTP(S)_PROXY) или системных настроек Windows.
+def normalize_proxy_url(raw: str | None) -> str | None:
+    """Нормализует пользовательский URL прокси (добавляет http://, если не указана схема)."""
+    val = (raw or "").strip()
+    if not val:
+        return None
+    if "://" not in val:
+        return f"http://{val}"
+    return val
 
-    Возвращает URL вида ``http://127.0.0.1:7890`` либо ``None``, если прокси нет.
-    """
-    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
-        value = os.environ.get(var)
+
+def mask_proxy_url(proxy: str | None) -> str:
+    """Скрывает логин/пароль в URL прокси для безопасного логирования и отчётов."""
+    if not proxy:
+        return ""
+    return re.sub(r"(://)([^:/@\s]+):([^/@\s]+)@", r"\1***:***@", proxy)
+
+
+def detect_local_proxy(timeout: float = 0.15) -> str | None:
+    """Проверяет локальные порты популярных VPN/прокси-клиентов на 127.0.0.1."""
+    for port in LOCAL_PROXY_PORTS:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+                scheme = "socks5h" if port == 1080 else "http"
+                return f"{scheme}://127.0.0.1:{port}"
+        except OSError:
+            continue
+    return None
+
+
+def test_youtube_reachability(proxy: str | None = None, timeout: float = 3.5) -> tuple[bool, str]:
+    """Проверяет доступность YouTube напрямую или через указанный прокси."""
+    handler = urllib.request.ProxyHandler({"https": proxy, "http": proxy} if proxy else {})
+    opener = urllib.request.build_opener(handler)
+    req = urllib.request.Request(
+        "https://www.youtube.com/generate_204",
+        method="HEAD",
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return (200 <= resp.status < 400, f"HTTP {resp.status}")
+    except Exception as exc:
+        return (False, str(exc))
+
+
+def resolve_active_proxy(*, probe_local: bool = False) -> str | None:
+    """Активный прокси из CUSTOM_PROXY, env (HTTP(S)_PROXY), системного реестра Windows или локальных портов VPN."""
+    for var in ("CUSTOM_PROXY", "BOCUT_PROXY", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        value = normalize_proxy_url(os.environ.get(var))
         if value:
             return value
     if sys.platform.startswith("win"):
@@ -50,4 +97,6 @@ def resolve_active_proxy() -> str | None:
                     return server if "://" in server else f"http://{server}"
         except OSError:
             pass
+    if probe_local:
+        return detect_local_proxy()
     return None

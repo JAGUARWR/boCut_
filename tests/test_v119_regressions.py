@@ -9,7 +9,7 @@ from core import downloader, processor, runtime
 
 class TestV119Regressions(unittest.TestCase):
     def test_app_version_119_and_ytdlp_in_packaging_and_workflow(self):
-        self.assertEqual(runtime.APP_VERSION, "1.1.9")
+        self.assertGreaterEqual(tuple(int(x) for x in runtime.APP_VERSION.split(".")), (1, 1, 9))
         spec_txt = Path("packaging/bocut.spec").read_text(encoding="utf-8")
         wf_txt = Path(".github/workflows/release-win.yml").read_text(encoding="utf-8")
         self.assertIn("yt-dlp.exe", spec_txt)

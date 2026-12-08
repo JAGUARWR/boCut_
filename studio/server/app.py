@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from core import ai, downloader, hardware, paths, publisher, retention_bg, runtime, source_cache, splitter, webcam_detect, youtube_auth
+from core import ai, downloader, hardware, network, paths, publisher, retention_bg, runtime, source_cache, splitter, webcam_detect, youtube_auth
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
 from studio.server import scheduler, streamers
@@ -172,6 +172,63 @@ class StreamerCheckReq(BaseModel):
 
 class PrioritizeReq(BaseModel):
     force_now: bool = False
+
+
+def _tail_text_file(path: Path, max_lines: int = 120) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(lines[-max_lines:])
+    except Exception as exc:
+        return f"<не удалось прочитать {path.name}: {exc}>"
+
+
+def _build_diagnostics_report() -> str:
+    """Собирает диагностический отчёт с обязательным скрытием всех токенов и секретов."""
+    import re as _re
+
+    lines: list[str] = [
+        f"boCut Studio Diagnostic Report ({datetime.now(timezone.utc).isoformat()})",
+        f"Version: {runtime.APP_VERSION} | Frozen: {bool(getattr(sys, 'frozen', False))}",
+        f"OS: {platform.platform()} | Python: {platform.python_version()}",
+    ]
+    try:
+        sysinfo = check_system()
+        lines.append(
+            f"FFmpeg: {sysinfo.ffmpeg} | Encoder: {sysinfo.encoder} ({', '.join(sysinfo.available_encoders)})"
+        )
+    except Exception as exc:
+        lines.append(f"System check error: {exc}")
+
+    active_proxy = network.resolve_active_proxy(probe_local=False)
+    local_proxy = network.detect_local_proxy()
+    lines.append(
+        f"Proxy (configured): {network.mask_proxy_url(active_proxy) or 'none'} | "
+        f"Local VPN port: {local_proxy or 'none'}"
+    )
+
+    data_dir = runtime.user_data_dir()
+    for log_name, log_path in (
+        ("studio.log", runtime.logs_dir() / "studio.log"),
+        ("last_error.log", data_dir / "last_error.log"),
+    ):
+        tail = _tail_text_file(log_path, max_lines=100)
+        if tail:
+            lines.append(f"\n--- {log_name} (tail) ---")
+            lines.append(tail)
+
+    raw_report = "\n".join(lines)
+    scrubbed = sanitize_diagnostic_text(raw_report)
+    scrubbed = _re.sub(
+        r"(TG_BOT_TOKEN|ZERNIO_API_KEY|BOCUT_API_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY|API_KEY|TOKEN|PASSWORD)\s*[:=]\s*[^\s\r\n]+",
+        r"\1=***",
+        scrubbed,
+        flags=_re.IGNORECASE,
+    )
+    scrubbed = _re.sub(r"\b\d{8,12}:[A-Za-z0-9_-]{20,}\b", "<TG_TOKEN_MASKED>", scrubbed)
+    scrubbed = _re.sub(r"(://)([^:/@\s]+):([^/@\s]+)@", r"\1***:***@", scrubbed)
+    return scrubbed
 
 
 def create_app(
@@ -1642,6 +1699,21 @@ def create_app(
             updates["STORAGE_ROOT"] = storage_root
         settings = save_settings_payload(updates)
         return {"ok": True, "settings": settings}
+
+    @app.post("/api/network/test-proxy")
+    def test_network_proxy(payload: dict[str, Any] = Body(default={})) -> dict:
+        raw_proxy = str(payload.get("proxy") or "").strip()
+        effective = network.normalize_proxy_url(raw_proxy) or network.resolve_active_proxy(probe_local=True)
+        ok, detail = network.test_youtube_reachability(effective)
+        return {
+            "ok": ok,
+            "proxy": network.mask_proxy_url(effective),
+            "detail": detail,
+        }
+
+    @app.get("/api/diagnostics/report")
+    def get_diagnostics_report() -> dict:
+        return {"report": _build_diagnostics_report()}
 
     @app.post("/api/tools/update-ytdlp")
     @app.post("/api/ytdlp/update")

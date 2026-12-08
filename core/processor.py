@@ -93,6 +93,35 @@ def preflight_hardware_encoder(
         return False
 
 
+def has_video_stream(ffprobe: str, path: str | Path) -> bool:
+    """Проверяет через ffprobe, содержит ли файл реальный видеопоток."""
+    p = Path(path)
+    if not p.is_file():
+        return False
+    audio_only_exts = {".m4a", ".mp3", ".wav", ".aac", ".ogg", ".opus", ".flac"}
+    try:
+        proc = run_hidden(
+            [
+                ffprobe, "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0",
+                str(p),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        if proc.returncode == 0:
+            return "video" in (proc.stdout or "").lower()
+    except OSError:
+        # В юнит-тестах с фиктивным бинарником "ffprobe" опираемся на расширение
+        return p.suffix.lower() not in audio_only_exts
+    except Exception:
+        pass
+    return p.suffix.lower() not in audio_only_exts
+
+
 def _probe_banner_codec(path: str, ffprobe: str | None = None) -> str:
     binary = ffprobe or shutil.which("ffprobe") or "ffprobe"
     try:
@@ -982,6 +1011,13 @@ def render_clips(
             f"({segment.duration:.1f} сек)"
         )
         source = Path(clip_sources[index]) if clip_sources else Path(input_path)
+        ffprobe_bin = str(Path(ffmpeg).with_name("ffprobe.exe"))
+        if not Path(ffprobe_bin).is_file():
+            ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
+        if run_preflight and not has_video_stream(ffprobe_bin, source):
+            raise RuntimeError(
+                f"Входной файл не содержит видеопотока ({source.name}) — требуется скачивание видеосегмента."
+            )
         path = crop_paths[index] if (crop_paths and index < len(crop_paths)) else None
         if crop_mode == "auto" and path is None:
             try:

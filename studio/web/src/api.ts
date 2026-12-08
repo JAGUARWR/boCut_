@@ -438,6 +438,12 @@ export const api = {
       body: JSON.stringify({ storage_root }),
     }),
   updateYtdlp: () => req<{ ok: boolean; version: string }>("/api/tools/update-ytdlp", { method: "POST" }),
+  testProxy: (proxy?: string) =>
+    req<{ ok: boolean; proxy: string; detail: string }>("/api/network/test-proxy", {
+      method: "POST",
+      body: JSON.stringify({ proxy: proxy || "" }),
+    }),
+  getDiagnosticsReport: () => req<{ report: string }>("/api/diagnostics/report"),
   youtubeLogin: () =>
     req<{ ok: boolean; logged_in: boolean; cookies_count: number; error?: string }>("/api/youtube/login", {
       method: "POST",

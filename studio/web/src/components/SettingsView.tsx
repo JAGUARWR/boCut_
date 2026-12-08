@@ -38,6 +38,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheMsg, setCacheMsg] = useState("");
   const [copiedBotHandle, setCopiedBotHandle] = useState<string | null>(null);
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTestMsg, setProxyTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [diagCopying, setDiagCopying] = useState(false);
+  const [diagCopied, setDiagCopied] = useState(false);
 
   const handleCopyBotHandle = (handle: string) => {
     try {
@@ -112,6 +116,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         YTDLP_COOKIES_FILE: form.YTDLP_COOKIES_FILE,
         YTDLP_MAX_QUALITY: form.YTDLP_MAX_QUALITY || "1080p",
         YTDLP_AUTO_VOD_MINUTES: form.YTDLP_AUTO_VOD_MINUTES ?? "25",
+        CUSTOM_PROXY: form.CUSTOM_PROXY ?? "",
         PERFORMANCE_MODE: form.PERFORMANCE_MODE,
       });
       setForm(res.settings);
@@ -137,6 +142,40 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
       setYtErr((e as Error).message);
     } finally {
       setYtLoading(false);
+    }
+  };
+
+  const handleTestProxy = async () => {
+    setProxyTesting(true);
+    setProxyTestMsg(null);
+    try {
+      const res = await api.testProxy(form?.CUSTOM_PROXY || "");
+      const used = res.proxy ? `через ${res.proxy}` : "напрямую";
+      setProxyTestMsg({
+        ok: res.ok,
+        text: res.ok
+          ? `YouTube доступен (${used}, ${res.detail})`
+          : `YouTube недоступен (${used}): ${res.detail}`,
+      });
+    } catch (e) {
+      setProxyTestMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setProxyTesting(false);
+    }
+  };
+
+  const handleCopyDiagnostics = async () => {
+    setDiagCopying(true);
+    setErrMsg("");
+    try {
+      const res = await api.getDiagnosticsReport();
+      await navigator.clipboard.writeText(res.report);
+      setDiagCopied(true);
+      setTimeout(() => setDiagCopied(false), 2500);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    } finally {
+      setDiagCopying(false);
     }
   };
 
@@ -911,13 +950,48 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           {cacheMsg && <div className="text-xs text-[#D4D4D8]">{cacheMsg}</div>}
         </section>
 
+        {/* Сеть и прокси */}
+        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Сеть и прокси (необязательно)</h2>
+              <p className="text-xs text-[#A1A1AA]">
+                Если YouTube не открывается или выдаёт DNS-ошибку, укажите локальный прокси VPN или нажмите «Проверить» для автопоиска портов (7890, 10808, 2080, 1080).
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={form.CUSTOM_PROXY ?? ""}
+              onChange={(e) => updateField("CUSTOM_PROXY", e.target.value)}
+              placeholder="http://127.0.0.1:7890 или socks5://127.0.0.1:10808"
+              className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-zinc-600"
+            />
+            <button
+              type="button"
+              disabled={proxyTesting}
+              onClick={() => void handleTestProxy()}
+              className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-zinc-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              {proxyTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              Проверить
+            </button>
+          </div>
+          {proxyTestMsg && (
+            <div className={`text-xs ${proxyTestMsg.ok ? "text-emerald-400" : "text-[#E57373]"}`}>
+              {proxyTestMsg.text}
+            </div>
+          )}
+        </section>
+
         {errMsg && (
           <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-xl p-3">
             {errMsg}
           </div>
         )}
 
-        <div className="flex items-center gap-3 pb-6">
+        <div className="flex flex-wrap items-center gap-3 pb-6">
           <button
             type="button"
             disabled={saving}
@@ -926,6 +1000,21 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           >
             <Save className="w-4 h-4" />
             {saving ? "Сохранение…" : "Сохранить настройки в .env"}
+          </button>
+          <button
+            type="button"
+            disabled={diagCopying}
+            onClick={() => void handleCopyDiagnostics()}
+            className="px-4 py-2.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-zinc-200 flex items-center gap-2 disabled:opacity-50"
+          >
+            {diagCopying ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : diagCopied ? (
+              <Check className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <Copy className="w-4 h-4" />
+            )}
+            {diagCopied ? "Отчёт скопирован" : "Скопировать отчёт об ошибке"}
           </button>
           {savedMsg && (
             <span className="text-xs text-[#D4D4D8] flex items-center gap-1">

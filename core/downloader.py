@@ -92,6 +92,15 @@ _NETWORK_MARKERS = (
     "SSL", "EOF", "timed out", "timeout", "Connection", "connection",
     "network", "Network", "Unable to download", "Remote end closed",
     "reset by peer", "Temporary failure",
+    "Failed to resolve", "getaddrinfo failed", "NameResolutionError",
+)
+
+_DNS_ERROR_MARKERS = (
+    "failed to resolve",
+    "getaddrinfo failed",
+    "nameresolutionerror",
+    "temporary failure in name resolution",
+    "name or service not known",
 )
 
 _BOT_CHECK_MARKERS = (
@@ -115,6 +124,57 @@ _CLIENT_ATTEMPTS = (
 
 def _is_network_error(message: str) -> bool:
     return any(marker in message for marker in _NETWORK_MARKERS)
+
+
+def _is_dns_error(message: str) -> bool:
+    low = (message or "").lower()
+    return any(marker in low for marker in _DNS_ERROR_MARKERS)
+
+
+def _maybe_retry_recoverable(
+    exc: Exception,
+    cur_opts: dict,
+    log: Callable[[str], None],
+) -> dict | None:
+    """Возвращает обновлённые opts для немедленного повтора при HLS-разрыве или DNS-сбое."""
+    if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
+        log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
+        nxt = _apply_hls_ffmpeg_downloader(cur_opts, cur_opts.get("ffmpeg_location"))
+        nxt["_hls_ffmpeg_retried"] = True
+        return nxt
+    if _is_dns_error(str(exc)) and not cur_opts.get("_dns_retried"):
+        nxt = dict(cur_opts)
+        nxt["force_ipv4"] = True
+        nxt["source_address"] = "0.0.0.0"
+        nxt["_dns_retried"] = True
+        if not nxt.get("proxy"):
+            detected = network.resolve_active_proxy(probe_local=True)
+            if detected:
+                nxt["proxy"] = detected
+                log(
+                    f"DNS-сбой: обнаружен локальный прокси {network.mask_proxy_url(detected)}, "
+                    "повторяю с --force-ipv4…"
+                )
+                return nxt
+        log("DNS-сбой (Failed to resolve) — повторяю с --force-ipv4…")
+        return nxt
+    return None
+
+
+def _format_final_network_error(url: str, last_error: Exception | None) -> str:
+    err_str = str(last_error or "")
+    if _is_dns_error(err_str):
+        return (
+            "Не удалось подключиться к серверу (ошибка DNS: Failed to resolve). "
+            "Включите VPN в режиме TUN/системного прокси или укажите прокси в «Настройки → Сеть и прокси», "
+            "либо скачайте видео через cobalt.tools и выберите как локальный «Файл»."
+        )
+    if "youtube.com" in url.lower() or "youtu.be" in url.lower():
+        return (
+            f"Загрузка с YouTube не удалась (сеть/VPN). Проверьте прокси в «Настройки → Сеть и прокси» "
+            f"или скачайте через cobalt.tools и загрузите как «Файл». Последняя ошибка: {err_str[:240]}"
+        )
+    return f"Загрузка не удалась во всех попытках (сеть/VPN). Последняя ошибка: {err_str[:300]}"
 
 
 def _is_bot_check_error(message: str) -> bool:
@@ -1045,10 +1105,9 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                         except DownloadCancelled:
                             raise
                         except Exception as exc:
-                            if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
-                                log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
-                                cur_opts = _apply_hls_ffmpeg_downloader(cur_opts, cur_opts.get("ffmpeg_location"))
-                                cur_opts["_hls_ffmpeg_retried"] = True
+                            retry_opts = _maybe_retry_recoverable(exc, cur_opts, log)
+                            if retry_opts is not None:
+                                cur_opts = retry_opts
                                 continue
                             last_error = exc
                             message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
@@ -1060,10 +1119,7 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                             else:
                                 time.sleep(2.0)
                             break
-            raise RuntimeError(
-                "Загрузка не удалась во всех попытках (сеть/VPN). Последняя ошибка: "
-                + str(last_error)[:300]
-            )
+            raise RuntimeError(_format_final_network_error(url, last_error))
 
         return _run_with_youtube_bypass(url, options, _frozen_extract, log, cancel_event=cancel_event)
 
@@ -1097,10 +1153,9 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                             time.sleep(2.0)
                         break
                     except Exception as exc:
-                        if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
-                            log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
-                            cur_opts = _apply_hls_ffmpeg_downloader(cur_opts, cur_opts.get("ffmpeg_location"))
-                            cur_opts["_hls_ffmpeg_retried"] = True
+                        retry_opts = _maybe_retry_recoverable(exc, cur_opts, log)
+                        if retry_opts is not None:
+                            cur_opts = retry_opts
                             continue
                         last_error = exc
                         message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
@@ -1112,10 +1167,7 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                         else:
                             time.sleep(2.0)
                         break
-        raise RuntimeError(
-            "Загрузка не удалась во всех попытках (сеть/VPN). Последняя ошибка: "
-            + str(last_error)[:300]
-        )
+        raise RuntimeError(_format_final_network_error(url, last_error))
 
     return _run_with_youtube_bypass(url, options, _py_extract, log, cancel_event=cancel_event)
 

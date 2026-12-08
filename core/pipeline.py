@@ -662,7 +662,12 @@ def run_job(
             _emit_cp(pre_crop=pre_crop or "")
 
     if on_plan_ready:
-        on_plan_ready(video_path, metas, words or [], segments, clip_sources)
+        plan_source = (
+            clip_sources[0]
+            if (effective_source_mode == "stream" and clip_sources and clip_sources[0].is_file())
+            else video_path
+        )
+        on_plan_ready(plan_source, metas, words or [], segments, clip_sources)
 
     on_progress("Рендер клипов…", 0.8)
     render_target_dir = config.clips_dir if config.clips_dir is not None else config.out_dir

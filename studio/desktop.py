@@ -47,7 +47,7 @@ def _free_port() -> int:
 
 
 def _wait_health(port: int, api_token: str = "", timeout: float = 15.0) -> bool:
-    url = f"http://127.0.0.1:{port}/api/ping"
+    url = f"http://127.0.0.1:{port}/api/health"
     headers = {"X-API-Token": api_token} if api_token else {}
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -59,6 +59,52 @@ def _wait_health(port: int, api_token: str = "", timeout: float = 15.0) -> bool:
         except Exception:
             time.sleep(0.15)
     return False
+
+
+def _has_webview2_runtime() -> bool:
+    """Проверяет наличие Microsoft Edge WebView2 Runtime в реестре Windows."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import winreg
+
+        subkeys = [
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        ]
+        for root, path in subkeys:
+            try:
+                with winreg.OpenKey(root, path) as key:
+                    pv, _ = winreg.QueryValueEx(key, "pv")
+                    if str(pv or "").strip():
+                        return True
+            except OSError:
+                continue
+    except Exception:
+        return True
+    return False
+
+
+def _configure_webview2_env(software_render: bool) -> None:
+    """Настраивает обход системного прокси для localhost и опциональный софтверный рендер WebView2."""
+    for env_key in ("NO_PROXY", "no_proxy"):
+        existing = [x.strip() for x in (os.environ.get(env_key) or "").split(",") if x.strip()]
+        for host in ("127.0.0.1", "localhost"):
+            if host not in existing:
+                existing.append(host)
+        os.environ[env_key] = ",".join(existing)
+
+    args = (os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") or "").strip()
+    extra: list[str] = [args] if args else []
+    if "--proxy-bypass-list=" not in args:
+        extra.append("--proxy-bypass-list=<-loopback>")
+    if software_render:
+        for flag in ("--disable-gpu", "--disable-gpu-compositing"):
+            if flag not in args:
+                extra.append(flag)
+    if extra:
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(extra).strip()
 
 
 class StudioApi:
@@ -600,12 +646,34 @@ def main() -> None:
 
     log_path = _setup_logging()
     try:
+        runtime.ensure_user_data_ready()
+        if not _has_webview2_runtime():
+            _show_fatal(
+                "boCut Studio — требуется WebView2",
+                "Не найден Microsoft Edge WebView2 Runtime.\n\n"
+                "Скачайте и установите Evergreen Bootstrapper по ссылке:\n"
+                "https://developer.microsoft.com/en-us/microsoft-edge/webview2/\n\n"
+                "После установки перезапустите boCut Studio.",
+            )
+            raise SystemExit(1)
+
+        boot_marker = runtime.user_data_dir() / "ui_boot_pending"
+        software_render = (
+            "--software-render" in sys.argv[1:]
+            or (os.environ.get("BOCUT_SOFTWARE_RENDER") or "").strip() == "1"
+            or boot_marker.is_file()
+        )
+        if boot_marker.is_file():
+            logging.getLogger("studio").warning(
+                "Обнаружен незавершённый прошлый запуск UI (ui_boot_pending) — включаю софтверный рендер WebView2"
+            )
+        _configure_webview2_env(software_render=software_render)
+
         import uvicorn
         import webview
 
         from studio.server.app import create_app
 
-        runtime.ensure_user_data_ready()
         load_dotenv(runtime.env_path(), override=True)
         paths.configure()
         api_token = (os.environ.get("BOCUT_API_TOKEN") or "").strip() or secrets.token_urlsafe(32)
@@ -659,9 +727,25 @@ def main() -> None:
             width=1440,
             height=900,
             min_size=(1160, 740),
-            background_color="#0D0F14",
+            background_color="#09090B",
         )
         js_api.bind(window)
+        try:
+            boot_marker.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+        except Exception:
+            pass
+
+        def _on_loaded() -> None:
+            try:
+                boot_marker.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        try:
+            window.events.loaded += _on_loaded
+        except Exception:
+            boot_marker.unlink(missing_ok=True)
+
         try:
             webview.start(icon=str(icon) if icon.is_file() else None)
         finally:

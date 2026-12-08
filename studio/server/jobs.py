@@ -1042,9 +1042,14 @@ class JobManager:
                     {"word": w.text, "start": round(w.start, 3), "end": round(w.end, 3)}
                     for w in words
                 ]
+                plan_media = video_path
+                if clip_sources and not processor.has_video_stream(sysinfo.ffprobe, plan_media):
+                    valid_cs = next((cs for cs in clip_sources if cs.is_file() and processor.has_video_stream(sysinfo.ffprobe, cs)), None)
+                    if valid_cs is not None:
+                        plan_media = valid_cs
                 self.db.update_project(
                     project_id,
-                    source_media_path=str(video_path),
+                    source_media_path=str(plan_media) if processor.has_video_stream(sysinfo.ffprobe, plan_media) else "",
                     transcript=full_transcript,
                 )
                 existing_by_idx = (
@@ -1364,8 +1369,11 @@ class JobManager:
             proj = self.db.get_project(clip["project_id"])
             merged_cfg = merge_studio_config(proj["config"] if proj else {}, config_dict)
             src_media = Path(clip["source_media_path"] or (proj["source_media_path"] if proj else "") or "")
-            if not src_media.is_file():
-                raise FileNotFoundError("Исходник клипа не найден на диске")
+            if not src_media.is_file() or not processor.has_video_stream(sysinfo.ffprobe, src_media):
+                if proj:
+                    src_media = self._resolve_or_restore_project_source(proj, sysinfo)
+                else:
+                    raise FileNotFoundError("Исходник клипа с видеопотоком не найден на диске")
             rel_start = float(clip["rel_start_sec"])
             rel_end = min(float(clip["rel_end_sec"]), rel_start + 5.0)
             time_offset = rel_start - float(clip["start_sec"])
@@ -1377,6 +1385,8 @@ class JobManager:
             src_media = Path(raw_src)
             if not src_media.is_file():
                 raise ValueError("Тест-рендер без готового клипа поддерживается для локального видеофайла")
+            if not processor.has_video_stream(sysinfo.ffprobe, src_media):
+                raise ValueError(f"Файл {src_media.name} не содержит видеопотока (только аудио)")
             total_dur = splitter.probe_duration(sysinfo.ffprobe, src_media)
             rel_start = min(max(0.0, float(start_sec if start_sec is not None else 10.0)), max(0.0, total_dur - 1.0))
             rel_end = min(total_dur, rel_start + 5.0)
@@ -1388,6 +1398,11 @@ class JobManager:
                 {"word": "boCut", "start": rel_start + 3.5, "end": rel_start + 4.8},
             ]
 
+        if not processor.has_video_stream(sysinfo.ffprobe, src_media):
+            raise RuntimeError(
+                f"Файл {src_media.name} не содержит видеопотока (только аудио). "
+                "Перезапустите проект или восстановите видеоисходник."
+            )
         job_cfg = build_job_config(str(src_media), merged_cfg, sysinfo, preview_dir)
         found_reg = _maybe_autodetect_split(job_cfg, src_media, sysinfo.ffmpeg)
         work_dir = preview_dir / f"work_{secrets.token_hex(4)}"
@@ -1687,7 +1702,7 @@ class JobManager:
         raw_src_media = str(proj.get("source_media_path") or "").strip()
         if raw_src_media:
             p = Path(raw_src_media)
-            if p.is_file() and p.stat().st_size > 0:
+            if p.is_file() and p.stat().st_size > 0 and processor.has_video_stream(sysinfo.ffprobe, p):
                 return p
 
         src_url_or_path = str(proj.get("source_url_or_path") or "").strip()
@@ -1703,7 +1718,10 @@ class JobManager:
         work_dir = _project_work_dir(proj["id"], proj)
         if work_dir.is_dir():
             for ext in ("*.mp4", "*.mkv", "*.webm", "*.mov", "*.m4v"):
-                cands = [f for f in work_dir.glob(ext) if f.is_file() and f.stat().st_size > 10000]
+                cands = [
+                    f for f in work_dir.glob(ext)
+                    if f.is_file() and f.stat().st_size > 10000 and processor.has_video_stream(sysinfo.ffprobe, f)
+                ]
                 if cands:
                     chosen = max(cands, key=lambda f: f.stat().st_size)
                     self.db.update_project(proj["id"], source_media_path=str(chosen))
@@ -1769,6 +1787,11 @@ class JobManager:
                 if k in config_overrides:
                     merged_ov.pop(k, None)
 
+        if not processor.has_video_stream(sysinfo.ffprobe, src_media):
+            raise RuntimeError(
+                f"Файл {src_media.name} не содержит видеопотока (только аудио). "
+                "Перезапустите проект или восстановите видеоисходник."
+            )
         job_cfg = build_job_config(
             str(src_media),
             merged_cfg,

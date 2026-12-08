@@ -94,29 +94,28 @@ export const WebcamPickerModal: React.FC<Props> = ({
       setStatus("Сделайте скриншот всего кадра 16:9 (Win+Shift+S) и нажмите Ctrl+V, либо выберите файл.");
       return;
     }
-    // Для ссылок (http/https) НЕ запускаем yt-dlp автоматически — даём загрузить скриншот / Ctrl+V / угол
+    // Никогда не запускаем авто-скачивание / ffprobe при открытии модалки — кадр берётся только по явному клику
     if (/^https?:\/\//i.test(clean)) {
       setStatus("Вставьте скриншот кадра (Ctrl+V), выберите файл или нажмите «Взять кадр по ссылке».");
-      return;
+    } else {
+      setStatus("Вставьте скриншот кадра (Ctrl+V), выберите файл или нажмите «Взять кадр из видео».");
     }
-    setLoading(true);
-    setStatus("Получаю стоп-кадр локального видео…");
-    api
-      .grabWebcamFrame(clean, undefined, projectId)
-      .then((res) => {
-        setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
-        setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
-      })
-      .catch((e: Error) => {
-        setError(e.message);
-        setStatus("");
-      })
-      .finally(() => setLoading(false));
   }, [open, source, projectId, initialFrameUrl, initialRegion]);
 
   useEffect(() => {
     if (!open) return;
     const onPaste = (e: ClipboardEvent) => {
+      const files = e.clipboardData?.files;
+      if (files && files.length > 0) {
+        for (let i = 0; i < files.length; i += 1) {
+          const f = files[i];
+          if (f && f.type.startsWith("image/")) {
+            e.preventDefault();
+            loadImageFile(f, "Ctrl+V");
+            return;
+          }
+        }
+      }
       const items = e.clipboardData?.items;
       if (!items) return;
       for (let i = 0; i < items.length; i += 1) {
@@ -131,9 +130,33 @@ export const WebcamPickerModal: React.FC<Props> = ({
         }
       }
     };
-    window.addEventListener("paste", onPaste);
-    return () => window.removeEventListener("paste", onPaste);
+    window.addEventListener("paste", onPaste, { capture: true });
+    return () => window.removeEventListener("paste", onPaste, { capture: true });
   }, [open]);
+
+  const handlePasteFromClipboard = async () => {
+    setError("");
+    if (!navigator.clipboard || typeof navigator.clipboard.read !== "function") {
+      setError("Нажмите Ctrl+V на клавиатуре или выберите файл скриншота вручную.");
+      return;
+    }
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.split("/")[1] || "png";
+          const file = new File([blob], `clipboard.${ext}`, { type: imgType });
+          loadImageFile(file, "буфер обмена");
+          return;
+        }
+      }
+      setError("В буфере обмена нет изображения. Сделайте скриншот (Win+Shift+S) и попробуйте снова.");
+    } catch {
+      setError("Не удалось прочитать буфер кнопкой — нажмите Ctrl+V на клавиатуре или выберите файл.");
+    }
+  };
 
   if (!open) return null;
 
@@ -347,19 +370,26 @@ export const WebcamPickerModal: React.FC<Props> = ({
               <ImageUp className="w-3.5 h-3.5" />
               Загрузить скриншот
             </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void handlePasteFromClipboard()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Вставить из буфера (Ctrl+V)
+            </button>
             {source.trim() && (
               <>
-                {isUrlSource && (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void handleFetchFromSource(baseTime ?? undefined)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
-                  >
-                    {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
-                    Взять кадр по ссылке
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleFetchFromSource(baseTime ?? undefined)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+                >
+                  {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
+                  {isUrlSource ? "Взять кадр по ссылке" : "Взять кадр из видео"}
+                </button>
                 <button
                   type="button"
                   disabled={loading}
@@ -390,6 +420,8 @@ export const WebcamPickerModal: React.FC<Props> = ({
                 key={p.label}
                 type="button"
                 onClick={() => {
+                  setError("");
+                  setYtNeedAuth(false);
                   setRegion(p.region);
                   setStatus(`Выбран угол: ${p.label}`);
                 }}
