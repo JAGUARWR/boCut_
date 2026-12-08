@@ -153,15 +153,19 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           New-Item -ItemType Directory -Force -Path 'build_deps' | Out-Null
 
-          $wv2Out = 'build_deps/MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
-          curl.exe -L -f --retry 3 --retry-delay 5 -o $wv2Out 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+          $wv2Out = 'build_deps\MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          curl.exe -L -f --retry 3 --retry-delay 5 -w "WebView2 url=%{url_effective} size=%{size_download}`n" -o $wv2Out 'https://go.microsoft.com/fwlink/?linkid=2124701'
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $wv2Out)) { throw 'Failed to download WebView2 Standalone Installer' }
-          if ((Get-Item $wv2Out).Length -lt 100000000) { throw 'WebView2 installer size < 100 MB' }
+          $wv2Size = (Get-Item $wv2Out).Length
+          Write-Host "WebView2 downloaded: $wv2Out ($wv2Size bytes)"
+          if ($wv2Size -lt 100000000) { throw "WebView2 installer size < 100 MB ($wv2Size bytes)" }
 
-          $vcOut = 'build_deps/vc_redist.x64.exe'
-          curl.exe -L -f --retry 3 --retry-delay 5 -o $vcOut 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
+          $vcOut = 'build_deps\vc_redist.x64.exe'
+          curl.exe -L -f --retry 3 --retry-delay 5 -w "VC++ url=%{url_effective} size=%{size_download}`n" -o $vcOut 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $vcOut)) { throw 'Failed to download vc_redist.x64.exe' }
-          if ((Get-Item $vcOut).Length -lt 10000000) { throw 'vc_redist.x64.exe size < 10 MB' }
+          $vcSize = (Get-Item $vcOut).Length
+          Write-Host "VC++ downloaded: $vcOut ($vcSize bytes)"
+          if ($vcSize -lt 10000000) { throw "vc_redist.x64.exe size < 10 MB ($vcSize bytes)" }
 
       - name: Build Inno Setup installer
         shell: pwsh
