@@ -22,14 +22,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime
+from core.runtime import CancelledError
 from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
-
-
-class CancelledError(RuntimeError):
-    pass
 
 
 @dataclass
@@ -1180,6 +1177,14 @@ def render_clips(
             plans.append(window)
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Рендер отменён пользователем")
+    active_encoder = encoder
+    active_preset = ffmpeg_preset
+    if active_encoder != "libx264" and len(segments) > 0 and run_preflight:
+        if not preflight_hardware_encoder(ffmpeg, active_encoder, active_preset):
+            log(f"Pre-flight тест {active_encoder} не прошёл — переключаю всю задачу на libx264")
+            active_encoder = "libx264"
+            active_preset = "veryfast"
+
     retention_video_path: Path | None = None
     max_seg_dur = max((s.duration for s in segments), default=30.0)
     if crop_mode == "split" and split is not None:
@@ -1195,6 +1200,7 @@ def render_clips(
             ffmpeg=ffmpeg,
             width=WIDTH,
             height=zone_h,
+            encoder=active_encoder,
             cache_dir=retention_cache_dir,
             cancel_event=cancel_event,
             log=log,
@@ -1204,13 +1210,6 @@ def render_clips(
         # Раньше здесь стояло `crop_mode != "full_retention"`, из-за чего в режиме
         # «Фулл + Залипалка» базовая залипалка вообще не попадала в рендер.
         retention_video_path = _render_preset_clip(retention_preset)
-    active_encoder = encoder
-    active_preset = ffmpeg_preset
-    if active_encoder != "libx264" and len(segments) > 0 and run_preflight:
-        if not preflight_hardware_encoder(ffmpeg, active_encoder, active_preset):
-            log(f"Pre-flight тест {active_encoder} не прошёл — переключаю всю задачу на libx264")
-            active_encoder = "libx264"
-            active_preset = "veryfast"
 
     # Для h264_amf строго 1 воркер (драйвер AMD вешается при 2+ потоках).
     if active_encoder == "h264_amf":

@@ -1429,6 +1429,18 @@ def render_preview_png(preset_id: str, size_mode: str = "hd") -> bytes:
     return buf.tobytes()
 
 
+def _retention_encoder_args(encoder: str) -> list[str]:
+    """Параметры видеокодера для залипалки (единообразно с core.processor)."""
+    enc = (encoder or "libx264").strip()
+    if enc == "h264_nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0"]
+    if enc == "h264_qsv":
+        return ["-c:v", "h264_qsv", "-global_quality", "22", "-preset", "medium"]
+    if enc == "h264_amf":
+        return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "22", "-qp_p", "22"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]
+
+
 def render_retention_video(
     preset_id: str,
     duration: float,
@@ -1451,86 +1463,101 @@ def render_retention_video(
     total_frames = max(1, math.ceil(dur * fps_val))
     dt = 1.0 / fps_val
 
-    sim = create_simulation(preset_id, width=w, height=h)
-    staged = out_path.with_name(f".ret_tmp_{out_path.stem}_{int(time.time() * 1000)}.mp4")
-    cmd = [
-        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "rawvideo", "-pix_fmt", "bgr24",
-        "-s", f"{w}x{h}", "-r", str(fps_val),
-        "-i", "-",
-        "-an",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-        str(staged),
-    ]
     if log:
         log(f"Генерация залипалки «{get_preset_info(preset_id)['name']}» ({w}x{h}, {dur:.1f} с)…")
 
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        **runtime.subprocess_hidden_kwargs(),
-    )
-    stderr_chunks: list[str] = []
+    def _render_once(active_encoder: str) -> Path:
+        sim = create_simulation(preset_id, width=w, height=h)
+        staged = out_path.with_name(f".ret_tmp_{out_path.stem}_{int(time.time() * 1000)}.mp4")
+        cmd = [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "bgr24",
+            "-s", f"{w}x{h}", "-r", str(fps_val),
+            "-i", "-",
+            "-an",
+            *_retention_encoder_args(active_encoder),
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            str(staged),
+        ]
 
-    def _drain_stderr() -> None:
-        # stderr вычитывается пока кадры пишутся в stdin: иначе ffmpeg
-        # блокируется на полном pipe-буфере, перестаёт читать stdin и
-        # генерация зависает навсегда (взаимная блокировка пайпов).
-        try:
-            for line in proc.stderr:
-                stderr_chunks.append(line.decode("utf-8", errors="replace"))
-        except (OSError, ValueError):
-            pass
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            **runtime.subprocess_hidden_kwargs(),
+        )
+        stderr_chunks: list[str] = []
 
-    stderr_reader = threading.Thread(target=_drain_stderr, daemon=True)
-    stderr_reader.start()
-    try:
-        assert proc.stdin is not None
+        def _drain_stderr() -> None:
+            # stderr вычитывается пока кадры пишутся в stdin: иначе ffmpeg
+            # блокируется на полном pipe-буфере, перестаёт читать stdin и
+            # генерация зависает навсегда (взаимная блокировка пайпов).
+            try:
+                for line in proc.stderr:
+                    stderr_chunks.append(line.decode("utf-8", errors="replace"))
+            except (OSError, ValueError):
+                pass
+
+        stderr_reader = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_reader.start()
         try:
-            for _ in range(total_frames):
-                if cancel_event is not None and cancel_event.is_set():
-                    runtime.kill_process_tree(proc)
-                    raise RuntimeError("Генерация залипалки отменена")
-                frame = sim.step(dt)
-                proc.stdin.write(frame.tobytes())
-        except (BrokenPipeError, OSError) as exc:
-            rc = proc.wait(timeout=15)
-            stderr_reader.join(timeout=5)
-            raise RuntimeError(
-                f"FFmpeg прервал приём кадров залипалки (код {rc}): "
-                f"{''.join(stderr_chunks)[-300:]}"
-            ) from exc
-        proc.stdin.close()
-        try:
-            rc = proc.wait(timeout=max(120.0, dur * 10.0))
-        except subprocess.TimeoutExpired:
+            assert proc.stdin is not None
+            try:
+                for _ in range(total_frames):
+                    if cancel_event is not None and cancel_event.is_set():
+                        runtime.kill_process_tree(proc)
+                        raise RuntimeError("Генерация залипалки отменена")
+                    frame = sim.step(dt)
+                    proc.stdin.write(frame.tobytes())
+            except (BrokenPipeError, OSError) as exc:
+                rc = proc.wait(timeout=15)
+                stderr_reader.join(timeout=5)
+                raise RuntimeError(
+                    f"FFmpeg прервал приём кадров залипалки (код {rc}): "
+                    f"{''.join(stderr_chunks)[-300:]}"
+                ) from exc
+            proc.stdin.close()
+            try:
+                rc = proc.wait(timeout=max(120.0, dur * 10.0))
+            except subprocess.TimeoutExpired:
+                runtime.kill_process_tree(proc)
+                raise RuntimeError(
+                    f"FFmpeg не завершил рендер залипалки за {max(120.0, dur * 10.0):.0f} с"
+                )
+            stderr_reader.join(timeout=10)
+            stderr_data = "".join(stderr_chunks)
+            if rc != 0 or not staged.is_file() or staged.stat().st_size < 1000:
+                raise RuntimeError(f"FFmpeg сбой при рендере залипалки (код {rc}): {stderr_data[-300:]}")
+            try:
+                staged.replace(out_path)
+            except OSError:
+                shutil.move(str(staged), str(out_path))
+            return out_path
+        except BaseException:
             runtime.kill_process_tree(proc)
-            raise RuntimeError(
-                f"FFmpeg не завершил рендер залипалки за {max(120.0, dur * 10.0):.0f} с"
-            )
-        stderr_reader.join(timeout=10)
-        stderr_data = "".join(stderr_chunks)
-        if rc != 0 or not staged.is_file() or staged.stat().st_size < 1000:
-            raise RuntimeError(f"FFmpeg сбой при рендере залипалки (код {rc}): {stderr_data[-300:]}")
-        try:
-            staged.replace(out_path)
-        except OSError:
-            shutil.move(str(staged), str(out_path))
-        return out_path
-    except BaseException:
-        runtime.kill_process_tree(proc)
-        staged.unlink(missing_ok=True)
+            staged.unlink(missing_ok=True)
+            raise
+        finally:
+            for pipe in (proc.stdin, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+
+    chosen_encoder = (encoder or "libx264").strip()
+    if chosen_encoder not in ("libx264", "h264_nvenc", "h264_qsv", "h264_amf"):
+        chosen_encoder = "libx264"
+
+    try:
+        return _render_once(chosen_encoder)
+    except Exception as exc:
+        if chosen_encoder != "libx264" and not (cancel_event is not None and cancel_event.is_set()):
+            if log:
+                log(f"Аппаратный кодер {chosen_encoder} не сработал для залипалки ({exc}) — переключаюсь на libx264")
+            return _render_once("libx264")
         raise
-    finally:
-        for pipe in (proc.stdin, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
 
 
 def ensure_retention_clip(
@@ -1540,6 +1567,7 @@ def ensure_retention_clip(
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     fps: int = DEFAULT_FPS,
+    encoder: str = "libx264",
     cache_dir: Path | None = None,
     cancel_event=None,
     log: Callable[[str], None] | None = None,
@@ -1562,6 +1590,7 @@ def ensure_retention_clip(
             width=w,
             height=h,
             fps=fps_val,
+            encoder=encoder,
             cancel_event=cancel_event,
             log=log,
         )

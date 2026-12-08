@@ -1321,22 +1321,41 @@ class JobManager:
                 new_cfg["webcam_locked"] = True
                 self.db.update_project(project_id, config=new_cfg)
 
-            run_job(
-                job_cfg,
-                on_progress=on_progress,
-                on_clip_done=on_clip_done,
+            def _on_render_lock_wait() -> None:
+                if is_stale():
+                    return
+                self._append_log(project_id, "Ожидание освобождения рендера (бот/другой процесс)…")
+                self.db.update_project(
+                    project_id,
+                    status="queued",
+                    stage="Ожидание освобождения рендера…",
+                )
+
+            with runtime.render_lock(
+                lock_dir=self.db.db_path.parent,
                 cancel_event=cancel_event,
-                log=_on_log,
-                renderer=renderer,
-                on_plan_ready=on_plan_ready,
-                on_webcam_detected=on_webcam_detected,
-                checkpoint=cp,
-                on_checkpoint=on_checkpoint,
-                work_dir=work_dir,
-                skip_existing_clips=is_resume,
-                register_process=lambda p: self.register_process(project_id, p, run_token=run_token),
-                unregister_process=lambda p: self.unregister_process(project_id, p, run_token=run_token),
-            )
+                on_wait=_on_render_lock_wait,
+            ):
+                if not is_stale() and not cancel_event.is_set():
+                    cur_p = self.db.get_project(project_id)
+                    if cur_p and cur_p.get("status") == "queued":
+                        self.db.update_project(project_id, status="running", stage="Запуск задачи…")
+                run_job(
+                    job_cfg,
+                    on_progress=on_progress,
+                    on_clip_done=on_clip_done,
+                    cancel_event=cancel_event,
+                    log=_on_log,
+                    renderer=renderer,
+                    on_plan_ready=on_plan_ready,
+                    on_webcam_detected=on_webcam_detected,
+                    checkpoint=cp,
+                    on_checkpoint=on_checkpoint,
+                    work_dir=work_dir,
+                    skip_existing_clips=is_resume,
+                    register_process=lambda p: self.register_process(project_id, p, run_token=run_token),
+                    unregister_process=lambda p: self.unregister_process(project_id, p, run_token=run_token),
+                )
             if not is_stale() and not cancel_event.is_set():
                 self._append_log(project_id, "Готово!")
                 self.db.update_project(project_id, status="ready", stage="Готово", progress=1.0, queue_order=0)
@@ -1478,15 +1497,21 @@ class JobManager:
                 sysinfo,
                 cancel_event=cancel_event,
             )
-            self._rerender_single_clip_atomic(
-                proj,
-                clip,
-                src_media,
-                sysinfo,
+            with runtime.render_lock(
+                lock_dir=self.db.db_path.parent,
                 cancel_event=cancel_event,
-                renderer=renderer,
-                section_offset_sec=_sec_offset,
-            )
+                on_wait=lambda: self.db.update_clip(clip_id, status="queued"),
+            ):
+                self.db.update_clip(clip_id, status="rendering", error_text="")
+                self._rerender_single_clip_atomic(
+                    proj,
+                    clip,
+                    src_media,
+                    sysinfo,
+                    cancel_event=cancel_event,
+                    renderer=renderer,
+                    section_offset_sec=_sec_offset,
+                )
         except CancelledError:
             mp4 = str((clip or {}).get("mp4_path") or "").strip()
             st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
@@ -1591,33 +1616,34 @@ class JobManager:
                 and (float(w["end"]) + time_offset) > rel_start
                 and (float(w["start"]) + time_offset) < rel_end
             ]
-            rendered = render_clips(
-                sysinfo.ffmpeg,
-                src_media,
-                [splitter.Segment(rel_start, rel_end)],
-                work_dir,
-                job_cfg.crop_mode,
-                job_cfg.encoder,
-                banner=job_cfg.banner,
-                subtitle_paths=[ass_path] if ass_path else None,
-                fonts_dir=fonts_dir,
-                split=job_cfg.split,
-                banner_mode=job_cfg.banner_mode,
-                timed_plans=timed_plans,
-                duck_volume=job_cfg.banner_duck_volume,
-                banner_audio_volume=job_cfg.banner_audio_volume,
-                workers=job_cfg.render_workers,
-                ffmpeg_threads=job_cfg.ffmpeg_threads,
-                ffmpeg_preset=job_cfg.ffmpeg_preset,
-                below_normal=job_cfg.below_normal,
-                censor_intervals_list=[preview_cens] if preview_cens else None,
-                retention_preset=job_cfg.retention_preset,
-                retention_cache_dir=preview_dir / "retention_bg",
-                audio_stream_index=job_cfg.audio_stream_index,
-                retention_video=job_cfg.retention_video,
-                retention_videos=list(job_cfg.retention_videos or []),
-                retention_height_pct=job_cfg.retention_height_pct,
-            )
+            with runtime.render_lock(lock_dir=self.db.db_path.parent, timeout=10.0):
+                rendered = render_clips(
+                    sysinfo.ffmpeg,
+                    src_media,
+                    [splitter.Segment(rel_start, rel_end)],
+                    work_dir,
+                    job_cfg.crop_mode,
+                    job_cfg.encoder,
+                    banner=job_cfg.banner,
+                    subtitle_paths=[ass_path] if ass_path else None,
+                    fonts_dir=fonts_dir,
+                    split=job_cfg.split,
+                    banner_mode=job_cfg.banner_mode,
+                    timed_plans=timed_plans,
+                    duck_volume=job_cfg.banner_duck_volume,
+                    banner_audio_volume=job_cfg.banner_audio_volume,
+                    workers=job_cfg.render_workers,
+                    ffmpeg_threads=job_cfg.ffmpeg_threads,
+                    ffmpeg_preset=job_cfg.ffmpeg_preset,
+                    below_normal=job_cfg.below_normal,
+                    censor_intervals_list=[preview_cens] if preview_cens else None,
+                    retention_preset=job_cfg.retention_preset,
+                    retention_cache_dir=preview_dir / "retention_bg",
+                    audio_stream_index=job_cfg.audio_stream_index,
+                    retention_video=job_cfg.retention_video,
+                    retention_videos=list(job_cfg.retention_videos or []),
+                    retention_height_pct=job_cfg.retention_height_pct,
+                )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
             final = preview_dir / filename
             shutil.move(str(rendered[0]), str(final))
@@ -2398,50 +2424,58 @@ class JobManager:
                         st["stage"] = msg
                         st["status"] = status
 
-            for idx, cid in enumerate(clip_ids, start=1):
-                if ev.is_set():
-                    break
-                clip = self.db.get_clip(cid)
-                if not clip:
-                    continue
-                with self._lock:
-                    st = self._batch_rerender_jobs.get(project_id)
-                    if st:
-                        st["status"] = "running"
-                        st["stage"] = f"Перерендер клипа {idx} из {total}…"
-                        st["progress"] = round((idx - 1) / max(1, total), 4)
-                try:
-                    clip_src, clip_offset = self._resolve_clip_source_video(
-                        proj,
-                        clip,
-                        sysinfo,
-                        cancel_event=ev,
-                        status_cb=lambda m: _set_stage(m, status="restoring"),
-                    )
-                    proj = self.db.get_project(project_id) or proj
-                    self._rerender_single_clip_atomic(
-                        proj,
-                        clip,
-                        clip_src,
-                        sysinfo,
-                        config_overrides=overrides,
-                        cancel_event=ev,
-                        renderer=renderer,
-                        section_offset_sec=clip_offset,
-                    )
-                    done += 1
-                except CancelledError:
-                    break
-                except Exception as exc:
-                    errors += 1
-                    log.exception("Ошибка пакетного перерендера клипа %s (%s)", cid, project_id)
-                    self._append_log(project_id, f"Клип {idx}/{total} — ошибка: {exc}")
-                with self._lock:
-                    st = self._batch_rerender_jobs.get(project_id)
-                    if st:
-                        st["done"] = done
-                        st["errors"] = errors
-                        st["progress"] = round(idx / max(1, total), 4)
+            try:
+                with runtime.render_lock(
+                    lock_dir=self.db.db_path.parent,
+                    cancel_event=ev,
+                    on_wait=lambda: _set_stage("Ожидание освобождения рендера…", status="queued"),
+                ):
+                    for idx, cid in enumerate(clip_ids, start=1):
+                        if ev.is_set():
+                            break
+                        clip = self.db.get_clip(cid)
+                        if not clip:
+                            continue
+                        with self._lock:
+                            st = self._batch_rerender_jobs.get(project_id)
+                            if st:
+                                st["status"] = "running"
+                                st["stage"] = f"Перерендер клипа {idx} из {total}…"
+                                st["progress"] = round((idx - 1) / max(1, total), 4)
+                        try:
+                            clip_src, clip_offset = self._resolve_clip_source_video(
+                                proj,
+                                clip,
+                                sysinfo,
+                                cancel_event=ev,
+                                status_cb=lambda m: _set_stage(m, status="restoring"),
+                            )
+                            proj = self.db.get_project(project_id) or proj
+                            self._rerender_single_clip_atomic(
+                                proj,
+                                clip,
+                                clip_src,
+                                sysinfo,
+                                config_overrides=overrides,
+                                cancel_event=ev,
+                                renderer=renderer,
+                                section_offset_sec=clip_offset,
+                            )
+                            done += 1
+                        except CancelledError:
+                            break
+                        except Exception as exc:
+                            errors += 1
+                            log.exception("Ошибка пакетного перерендера клипа %s (%s)", cid, project_id)
+                            self._append_log(project_id, f"Клип {idx}/{total} — ошибка: {exc}")
+                        with self._lock:
+                            st = self._batch_rerender_jobs.get(project_id)
+                            if st:
+                                st["done"] = done
+                                st["errors"] = errors
+                                st["progress"] = round(idx / max(1, total), 4)
+            except CancelledError:
+                pass
 
             with self._lock:
                 st = self._batch_rerender_jobs.get(project_id)
