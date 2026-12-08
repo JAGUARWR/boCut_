@@ -73,6 +73,7 @@ def default_studio_config() -> dict:
         "banner_pause_video": None,         # None = auto (True для timed с озвучкой)
         "banner_pause_at_sec": None,        # None = авто (середина), либо конкретная секунда паузы
         "banner_duck": 0.20,
+        "banner_audio_volume": 1.0,
         "hook_enabled": False,
         "hook_text": "",
         "hook_size": 64,
@@ -460,6 +461,7 @@ def build_job_config(
         auto_detect_webcam=(not is_movies and crop_mode_raw == "split" and not bool(cfg.get("webcam_locked"))),
         banner_mode=str(cfg.get("banner_mode") or "loop"),
         banner_duck_volume=max(0.0, min(1.0, float(cfg.get("banner_duck", 0.20)))),
+        banner_audio_volume=max(0.0, min(2.0, float(cfg.get("banner_audio_volume", 1.0)))),
         ffmpeg=sysinfo.ffmpeg,
         ffprobe=sysinfo.ffprobe,
         encoder=encoder,

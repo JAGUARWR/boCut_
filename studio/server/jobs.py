@@ -32,7 +32,7 @@ from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer, SplitSettings, render_clips, split_heights
 from studio.server.config_bridge import build_job_config, merge_studio_config
 from studio.server.db import StudioDB
-from utils.system_check import PROJECT_ROOT, check_system, run_hidden
+from utils.system_check import check_system, run_hidden
 
 log = logging.getLogger("studio.jobs")
 
@@ -153,8 +153,11 @@ def _build_clip_ass(
 
     fonts_dir: Path | None = None
     font = job_cfg.sub_font or ("Montserrat ExtraBold" if job_cfg.sub_style == "Караоке" else "Arial")
-    if font == "Montserrat ExtraBold":
-        fonts_dir = PROJECT_ROOT / "assets" / "fonts"
+    hook_font = str(getattr(job_cfg, "hook_font_name", "") or "").strip().lower()
+    if str(font).strip().lower().startswith("montserrat") or (
+        job_cfg.hook_enabled and hook_font.startswith("montserrat")
+    ):
+        fonts_dir = runtime.fonts_dir()
 
     words = [
         transcriber.Word(
@@ -457,10 +460,15 @@ class JobManager:
         renderers: list[Renderer] = []
         procs: list[Any] = []
         with self._cond:
-            for ev in self._cancel_events.values():
-                evs.append(ev)
+            evs.extend(self._cancel_events.values())
+            evs.extend(self._batch_cancels.values())
+            evs.extend(self._batch_rerender_cancels.values())
             renderers.extend(self._renderers.values())
             renderers.extend(self._batch_rerender_renderers.values())
+            for ev, r in self._single_rerender_targets.values():
+                evs.append(ev)
+                if r is not None:
+                    renderers.append(r)
             for pset in self._active_procs.values():
                 procs.extend(pset)
             self._active_procs.clear()
@@ -1597,6 +1605,7 @@ class JobManager:
                 banner_mode=job_cfg.banner_mode,
                 timed_plans=timed_plans,
                 duck_volume=job_cfg.banner_duck_volume,
+                banner_audio_volume=job_cfg.banner_audio_volume,
                 workers=job_cfg.render_workers,
                 ffmpeg_threads=job_cfg.ffmpeg_threads,
                 ffmpeg_preset=job_cfg.ffmpeg_preset,
@@ -1984,12 +1993,12 @@ class JobManager:
             dl_dir = work_dir / f"section_restore_{clip_idx:03d}"
             dl_dir.mkdir(parents=True, exist_ok=True)
             job_cfg = build_job_config(src_url, proj.get("config") or {}, sysinfo, _project_out_dir(proj))
-            segs = [splitter.Segment(c_start, max(c_start + 1.0, c_end))]
+            sec_ranges = [(c_start, max(c_start + 1.0, c_end))]
             downloaded = downloader.download_sections(
-                src_url,
-                segs,
-                dl_dir,
-                Path(sysinfo.ffmpeg).parent,
+                url=src_url,
+                temp_dir=dl_dir,
+                ffmpeg_location=Path(sysinfo.ffmpeg).parent,
+                ranges=sec_ranges,
                 cancel_event=cancel_event,
                 max_quality=job_cfg.max_quality,
             )
@@ -2027,7 +2036,7 @@ class JobManager:
                 "crop_mode", "layout", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
                 "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
-                "banner_pause_video", "banner_pause_at_sec", "banner_duck",
+                "banner_pause_video", "banner_pause_at_sec", "banner_duck", "banner_audio_volume",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
                 "subtitle_y_pct",
                 "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
@@ -2206,6 +2215,7 @@ class JobManager:
                 banner_mode=job_cfg.banner_mode,
                 timed_plans=timed_plans,
                 duck_volume=job_cfg.banner_duck_volume,
+                banner_audio_volume=job_cfg.banner_audio_volume,
                 workers=1,
                 ffmpeg_threads=job_cfg.ffmpeg_threads,
                 ffmpeg_preset=job_cfg.ffmpeg_preset,
@@ -2289,7 +2299,7 @@ class JobManager:
                 st["stage"] = "Отмена перерендера…"
             self._cond.notify_all()
         if renderer is not None:
-            renderer.terminate_all()
+            renderer.cancel()
         return True
 
     def start_batch_rerender(

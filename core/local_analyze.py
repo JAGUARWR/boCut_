@@ -336,6 +336,24 @@ def cached_energy_curve(media: Path, hop: float = 0.25) -> tuple[list[float], fl
     return value
 
 
+def _audio_energy_curve(
+    media: Path | str,
+    duration: float = 0.0,
+    step_sec: float = 1.0,
+) -> list[float]:
+    """Возвращает нормализованную [0..1] покадровую кривую энергии аудио для smart_cutter."""
+    if not media:
+        return []
+    media_path = Path(media)
+    if not media_path.is_file():
+        return []
+    hop = max(0.1, float(step_sec))
+    db_curve, _ = cached_energy_curve(media_path, hop=hop)
+    if not db_curve:
+        return []
+    return [max(0.0, min(1.0, (float(db) + 50.0) / 48.0)) for db in db_curve]
+
+
 def _energy_stats(curve: list[float], mean_db: float, start: float, end: float,
                   hop: float) -> tuple[float, float]:
     if not curve:

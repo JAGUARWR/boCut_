@@ -544,22 +544,67 @@ def start_background_download(model_key: str) -> dict[str, Any]:
     return get_model_status(model_key)
 
 
+def _is_under_dir(target: Path, parent: Path) -> bool:
+    try:
+        target.resolve(strict=False).relative_to(parent.resolve(strict=False))
+        return True
+    except ValueError:
+        return False
+
+
+def _remove_model_tree(target: Path | None, bundled_root: Path) -> bool:
+    if target is None or not target.exists():
+        return False
+    if _is_under_dir(target, bundled_root):
+        return False
+    shutil.rmtree(target, ignore_errors=True)
+    return not target.exists()
+
+
+def _whisper_cache_dirs(model_key: str, model_size: str, finder: Callable[[], Path | None]) -> list[Path]:
+    from core import transcriber
+
+    repo_ids = [transcriber._whisper_repo_id(model_size)]
+    reg_repo = str((MODEL_REGISTRY.get(model_key) or {}).get("repo_id") or "").strip()
+    if reg_repo and reg_repo not in repo_ids:
+        repo_ids.append(reg_repo)
+
+    candidates: list[Path] = []
+    found = finder()
+    if found is not None:
+        candidates.append(found)
+    candidates.append(models_base_dir() / model_key)
+    for rid in repo_ids:
+        candidates.append(Path(paths.MODELS_CACHE_DIR) / f"models--{rid.replace('/', '--')}")
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for p in candidates:
+        key = str(p.resolve(strict=False)).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(p)
+    return unique
+
+
 def delete_model(model_key: str) -> bool:
     if model_key not in MODEL_REGISTRY:
         raise KeyError(f"Неизвестная модель: {model_key}")
     if model_key in _downloading_keys:
         raise RuntimeError("Модель сейчас скачивается — дождитесь завершения")
+    bundled_root = bundled_models_dir()
     removed = False
     if model_key == "e5_small_onnx":
-        mdir = models_base_dir() / "e5_small_onnx"
-        if mdir.exists():
-            shutil.rmtree(mdir, ignore_errors=True)
-            removed = True
+        removed = _remove_model_tree(models_base_dir() / "e5_small_onnx", bundled_root)
+    elif model_key == "whisper_small":
+        for d in _whisper_cache_dirs("whisper_small", "small", _find_whisper_small_dir):
+            if _remove_model_tree(d, bundled_root):
+                removed = True
+    elif model_key == "whisper_large_v3_turbo":
+        for d in _whisper_cache_dirs("whisper_large_v3_turbo", "large-v3-turbo", _find_whisper_turbo_dir):
+            if _remove_model_tree(d, bundled_root):
+                removed = True
     else:
-        tdir = _find_whisper_turbo_dir()
-        if tdir is not None and tdir.exists():
-            shutil.rmtree(tdir, ignore_errors=True)
-            removed = True
+        raise KeyError(f"Удаление модели {model_key} не поддерживается")
     _download_errors.pop(model_key, None)
     return removed
 
