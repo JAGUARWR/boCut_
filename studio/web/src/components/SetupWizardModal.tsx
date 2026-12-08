@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { AssetsInfo, RetentionVideoItem, StudioConfig } from "../types";
+import { normalizeStudioConfig, safeNum } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
@@ -60,7 +61,7 @@ export const SetupWizardModal: React.FC<Props> = ({
   const isRerender = mode === "rerender";
   const visibleSteps = isRerender ? STEPS.filter((s) => s.id !== "slicing") : STEPS;
   const [step, setStep] = useState<WizardStep>("frame");
-  const [draft, setDraft] = useState<StudioConfig>(initialConfig);
+  const [draft, setDraft] = useState<StudioConfig>(() => normalizeStudioConfig(initialConfig));
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState("");
   const [cacheInfo, setCacheInfo] = useState<{ cached: boolean; height: number } | null>(null);
@@ -68,38 +69,44 @@ export const SetupWizardModal: React.FC<Props> = ({
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [presetSavedMsg, setPresetSavedMsg] = useState("");
+  const [sampleHookText, setSampleHookText] = useState("Почему этот момент все пересматривают?");
+  const [localRetentions, setLocalRetentions] = useState<RetentionVideoItem[] | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    const isMovies = initialConfig.source_mode === "movies";
+    const norm = normalizeStudioConfig(initialConfig);
+    const isMovies = norm.source_mode === "movies";
     setDraft(
       isMovies
-        ? initialConfig
-        : { ...initialConfig, part_badge_enabled: false, movie_part_badge: false }
+        ? norm
+        : { ...norm, part_badge_enabled: false, movie_part_badge: false }
     );
     setStep("frame");
     setLaunchError("");
     setPresetSavedMsg("");
     setSavingPreset(false);
     setPresetName("");
+    setLocalRetentions(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {
-    if (!open || !initialConfig.webcam_locked) return;
+    if (!open || !initialConfig?.webcam_locked) return;
     setDraft((prev) => ({
       ...prev,
-      webcam_region: initialConfig.webcam_region,
+      webcam_region: Array.isArray(initialConfig.webcam_region) && initialConfig.webcam_region.length === 4
+        ? initialConfig.webcam_region
+        : prev.webcam_region,
       webcam_locked: true,
     }));
-  }, [open, initialConfig.webcam_locked, initialConfig.webcam_region]);
+  }, [open, initialConfig?.webcam_locked, initialConfig?.webcam_region]);
 
   useEffect(() => {
     if (!open || isRerender) {
       setCacheInfo(null);
       return;
     }
-    const clean = source.trim();
+    const clean = String(source || "").trim();
     if (!clean || !/^https?:\/\//i.test(clean)) {
       setCacheInfo(null);
       return;
@@ -171,14 +178,30 @@ export const SetupWizardModal: React.FC<Props> = ({
     }
   };
 
-  const retentionList = assets?.retention_presets || [];
+  const retentionList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
   const retentionVer = assets?.retention_preview_version || "1";
-  const [sampleHookText, setSampleHookText] = useState("Почему этот момент все пересматривают?");
-  const [localRetentions, setLocalRetentions] = useState<RetentionVideoItem[] | null>(null);
-  const retentionsList = localRetentions ?? assets?.retentions ?? [];
-  const effectiveAssets = assets ? { ...assets, retentions: retentionsList } : null;
-  const fonts = assets?.fonts || ["Montserrat ExtraBold", "Montserrat Bold", "Inter Bold", "Roboto Bold"];
-  const accents = assets?.accents || [
+  const retentionsList = Array.isArray(localRetentions)
+    ? localRetentions
+    : Array.isArray(assets?.retentions)
+    ? assets.retentions
+    : [];
+  const effectiveAssets: AssetsInfo | null = assets
+    ? { ...assets, retentions: retentionsList }
+    : retentionsList.length > 0
+    ? {
+        banners: [],
+        retentions: retentionsList,
+        fonts: [],
+        accents: [],
+        default_config: draft,
+      }
+    : null;
+  const fonts = Array.isArray(assets?.fonts) && assets.fonts.length > 0
+    ? assets.fonts
+    : ["Montserrat ExtraBold", "Montserrat Bold", "Inter Bold", "Roboto Bold"];
+  const accents = Array.isArray(assets?.accents) && assets.accents.length > 0
+    ? assets.accents
+    : [
     { name: "Жёлтый", hex: "#FACC15" },
     { name: "Белый", hex: "#FFFFFF" },
     { name: "Голубой", hex: "#38BDF8" },

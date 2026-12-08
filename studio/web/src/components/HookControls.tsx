@@ -1,5 +1,6 @@
 import React from "react";
 import type { StudioConfig } from "../types";
+import { safeNum } from "../utils/configNorm";
 
 interface Props {
   mode: "wizard" | "editor";
@@ -28,8 +29,8 @@ export function HookControls({
     (value[k] !== undefined ? value[k] : fallback?.[k] !== undefined ? fallback[k] : def) as StudioConfig[K];
 
   const enabled = Boolean(get("hook_enabled", false));
-  const hookText = String(get("hook_text", ""));
-  const fontSize = Number(get("hook_font_size", 58) || 58);
+  const hookText = String(get("hook_text", "") ?? "");
+  const fontSize = Math.max(28, Math.min(110, Math.round(safeNum(get("hook_font_size", 58), 58))));
   const fontName = String(get("hook_font_name", "Montserrat ExtraBold") || "Montserrat ExtraBold");
   const textColor = String(get("hook_text_color", "#FFFFFF") || "#FFFFFF");
   const bgStyle = (get("hook_bg_style", "dark_box") || "dark_box") as
@@ -37,13 +38,14 @@ export function HookControls({
     | "dark_box"
     | "light_box"
     | "accent_box";
-  const bgOpacity = Number(get("hook_bg_opacity", 0.75) ?? 0.75);
-  const outlineWidth = Number(get("hook_outline_width", 3) ?? 3);
-  const durationSec = Number(get("hook_duration_sec", 3.5) || 3.5);
-  const maxWidthPct = Number(get("hook_max_width_pct", 84) || 84);
+  const bgOpacity = Math.max(0, Math.min(1, safeNum(get("hook_bg_opacity", 0.75), 0.75)));
+  const outlineWidth = Math.max(0, Math.min(8, Math.round(safeNum(get("hook_outline_width", 3), 3))));
+  const durationSec = Math.max(1.5, Math.min(10, safeNum(get("hook_duration_sec", 3.5), 3.5)));
+  const maxWidthPct = Math.max(50, Math.min(96, Math.round(safeNum(get("hook_max_width_pct", 84), 84))));
   const uppercase = Boolean(get("hook_uppercase", false));
-  const xPct = Number(get("hook_x_pct", 50) ?? 50);
-  const yPct = Number(get("hook_y_pct", 20) ?? 20);
+  const xPct = Math.max(10, Math.min(90, safeNum(get("hook_x_pct", 50), 50)));
+  const yPct = Math.max(8, Math.min(88, safeNum(get("hook_y_pct", 20), 20)));
+  const fontOptions = Array.isArray(fonts) && fonts.length > 0 ? fonts : DEFAULT_FONTS;
 
   return (
     <div
@@ -115,7 +117,7 @@ export function HookControls({
                 onChange={(e) => onChange({ hook_font_name: e.target.value })}
                 className="w-full px-2 py-1.5 rounded-lg bg-[#111113] border border-white/[0.08] text-xs text-[#F3F4F6]"
               >
-                {fonts.map((f) => (
+                {fontOptions.map((f) => (
                   <option key={f} value={f}>
                     {f}
                   </option>

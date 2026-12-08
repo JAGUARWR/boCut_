@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { RetentionVideoItem, StudioConfig } from "../types";
+import { safeNum } from "../utils/configNorm";
 
 interface Props {
   retentionVideo: string;
@@ -33,8 +34,11 @@ export function RetentionVideoControls({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  const curPct = Math.max(35, Math.min(65, Math.round(Number(retentionHeightPct || 50))));
-  const selectedList = Array.isArray(retentionVideos) ? retentionVideos : [];
+  const safeRetentions = Array.isArray(retentions) ? retentions : [];
+  const curPct = Math.max(35, Math.min(65, Math.round(safeNum(retentionHeightPct, 50))));
+  const selectedList = Array.isArray(retentionVideos)
+    ? retentionVideos.filter((x): x is string => typeof x === "string" && x.length > 0)
+    : [];
   const selectedSet = new Set(selectedList);
 
   const toggleItem = (name: string) => {
@@ -45,7 +49,7 @@ export function RetentionVideoControls({
   };
 
   const selectAll = () => {
-    onChange({ retention_videos: retentions.map((r) => r.name) });
+    onChange({ retention_videos: safeRetentions.map((r) => r.name) });
   };
 
   const clearAll = () => {
@@ -114,7 +118,7 @@ export function RetentionVideoControls({
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          {retentions.length > 0 && (
+          {safeRetentions.length > 0 && (
             <>
               <button
                 type="button"
@@ -153,9 +157,9 @@ export function RetentionVideoControls({
         </div>
       </div>
 
-      {retentions.length > 0 ? (
+      {safeRetentions.length > 0 ? (
         <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
-          {retentions.map((r) => {
+          {safeRetentions.map((r) => {
             const checked = selectedSet.has(r.name);
             return (
               <div
