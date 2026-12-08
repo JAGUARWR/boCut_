@@ -48,6 +48,10 @@ runtime_rules.cache.json
 
 # Studio web: зависимости игнорируем, собранный dist РАЗРЕШЁН (установка без Node.js)
 studio/web/node_modules/
+kadr-studio/node_modules/
+kadr-studio/dist/
+kadr-studio/src-tauri/target/
+kadr-studio/src-tauri/gen/
 
 # Личные баннеры (кроме демо-баннера и служебных файлов)
 assets/banners/*
