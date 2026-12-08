@@ -7,6 +7,7 @@ import { ClipsGrid } from "./components/ClipsGrid";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { ProjectsView } from "./components/ProjectsView";
 import { PublishModal } from "./components/PublishModal";
+import { RepairModal } from "./components/RepairModal";
 import { SendToBotModal } from "./components/SendToBotModal";
 import { SettingsView } from "./components/SettingsView";
 import { SetupWizardModal } from "./components/SetupWizardModal";
@@ -15,7 +16,7 @@ import { StreamersView } from "./components/StreamersView";
 import { Drawer } from "./components/ui";
 import { WebcamPickerModal } from "./components/WebcamPickerModal";
 import { WysiwygPreview } from "./components/WysiwygPreview";
-import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, StudioConfig } from "./types";
+import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, RepairResult, StudioConfig } from "./types";
 
 const FALLBACK_CONFIG: StudioConfig = {
   source_mode: "video",
@@ -604,6 +605,27 @@ export default function App() {
     }
   };
 
+  const [repairModalOpen, setRepairModalOpen] = useState(false);
+  const [repairBusy, setRepairBusy] = useState(false);
+  const [repairResult, setRepairResult] = useState<RepairResult | null>(null);
+  const [repairError, setRepairError] = useState("");
+
+  const handleRunRepair = async () => {
+    setRepairModalOpen(true);
+    setRepairBusy(true);
+    setRepairError("");
+    setRepairResult(null);
+    try {
+      const res = await api.repairSystem();
+      setRepairResult(res);
+      await refreshHealth(true);
+    } catch (e) {
+      setRepairError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRepairBusy(false);
+    }
+  };
+
   if (!sessionReady) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#09090B] text-xs text-[#71717A]">
@@ -690,6 +712,8 @@ export default function App() {
             onOpenWizard={handleOpenWizard}
             onOpenRerenderWizard={handleOpenRerenderWizard}
             onOpenPreviewDrawer={() => setPreviewDrawerOpen(true)}
+            onRepairClick={() => void handleRunRepair()}
+            repairBusy={repairBusy}
             onBatchRerender={async (projectId, clipIds, overrides) => {
               setErrorMsg("");
               try {
@@ -925,6 +949,15 @@ export default function App() {
           const res = await api.rerenderAllClips(activeProject.id, null, overrides);
           setBatchRerender(res.batch);
         }}
+      />
+
+      <RepairModal
+        open={repairModalOpen}
+        busy={repairBusy}
+        result={repairResult}
+        error={repairError}
+        onRetry={() => void handleRunRepair()}
+        onClose={() => setRepairModalOpen(false)}
       />
 
       <OnboardingModal

@@ -196,9 +196,8 @@ def _build_diagnostics_report() -> str:
     ]
     try:
         sysinfo = check_system()
-        lines.append(
-            f"FFmpeg: {sysinfo.ffmpeg} | Encoder: {sysinfo.encoder} ({', '.join(sysinfo.available_encoders)})"
-        )
+        enc = getattr(sysinfo, "encoder", None) or ("h264_nvenc" if getattr(sysinfo, "nvenc", False) else "libx264")
+        lines.append(f"FFmpeg: {sysinfo.ffmpeg} | Encoder: {enc}")
     except Exception as exc:
         lines.append(f"System check error: {exc}")
 

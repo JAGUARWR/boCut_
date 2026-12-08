@@ -22,6 +22,7 @@ import {
   Terminal,
   Trash2,
   Volume2,
+  Wrench,
   X,
   Zap,
 } from "lucide-react";
@@ -74,6 +75,8 @@ interface Props {
   onOpenWizard?: () => void;
   onOpenRerenderWizard?: () => void;
   onOpenPreviewDrawer?: () => void;
+  onRepairClick?: () => void;
+  repairBusy?: boolean;
   onBatchRerender?: (projectId: string, clipIds: string[] | null, overrides: Partial<StudioConfig>) => Promise<void>;
   onCancelBatchRerender?: (projectId: string) => Promise<void>;
 }
@@ -169,6 +172,8 @@ export const ClipsGrid: React.FC<Props> = ({
   onOpenWizard,
   onOpenRerenderWizard,
   onOpenPreviewDrawer,
+  onRepairClick,
+  repairBusy = false,
   onBatchRerender,
   onCancelBatchRerender,
 }) => {
@@ -348,6 +353,18 @@ export const ClipsGrid: React.FC<Props> = ({
               className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
             >
               Макет и превью
+            </button>
+          )}
+          {onRepairClick && (
+            <button
+              type="button"
+              disabled={repairBusy}
+              onClick={onRepairClick}
+              title="Остановить зависшие процессы, обновить yt-dlp и проверить сеть"
+              className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+            >
+              {repairBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
+              Починить
             </button>
           )}
         </div>

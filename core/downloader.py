@@ -708,7 +708,7 @@ def _download_ytdlp_exe_to_user_bin() -> str:
     dst = bin_dir / ("yt-dlp.exe" if sys.platform.startswith("win") else "yt-dlp")
     tmp = bin_dir / ("yt-dlp.new.exe" if sys.platform.startswith("win") else "yt-dlp.new")
 
-    proxy = _system_proxy()
+    proxy = network.resolve_active_proxy(probe_local=True)
     client_kw: dict = {"follow_redirects": True, "timeout": 180.0}
     if proxy:
         client_kw["proxy"] = proxy
@@ -720,8 +720,8 @@ def _download_ytdlp_exe_to_user_bin() -> str:
                     for chunk in resp.iter_bytes(chunk_size=1024 * 256):
                         if chunk:
                             fh.write(chunk)
-        if not tmp.is_file() or tmp.stat().st_size < 1_000_000:
-            raise RuntimeError("Скачанный файл yt-dlp.exe повреждён или слишком мал")
+        if not tmp.is_file() or tmp.stat().st_size <= 5_000_000:
+            raise RuntimeError("Скачанный файл yt-dlp.exe повреждён или слишком мал (< 5 МБ)")
         ver_proc = run_hidden([str(tmp), "--version"], capture_output=True, text=True, timeout=20)
         ver = (ver_proc.stdout or "").strip()
         if ver_proc.returncode != 0 or not ver:
@@ -739,28 +739,12 @@ def _download_ytdlp_exe_to_user_bin() -> str:
 
 
 def update_ytdlp_binary() -> str:
+    """Обновляет yt-dlp.exe напрямую по HTTP в USER_DATA_DIR/bin/yt-dlp.exe (без pip)."""
     global _cached_ytdlp_version
 
-    if runtime.is_frozen():
-        ver = _download_ytdlp_exe_to_user_bin()
-        _cached_ytdlp_version = ver
-        return ver
-
-    proc = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=180,
-        **runtime.subprocess_hidden_kwargs(),
-    )
-    if proc.returncode != 0:
-        raise RuntimeError((proc.stderr or proc.stdout)[-400:])
-    ver_proc = subprocess.run(
-        [sys.executable, "-c", "import yt_dlp; print(yt_dlp.version.__version__)"],
-        capture_output=True, text=True, encoding="utf-8",
-        timeout=15,
-        **runtime.subprocess_hidden_kwargs(),
-    )
-    return (ver_proc.stdout or "").strip()
+    ver = _download_ytdlp_exe_to_user_bin()
+    _cached_ytdlp_version = ver
+    return ver
 
 
 def _is_youtube_url(url: str) -> bool:

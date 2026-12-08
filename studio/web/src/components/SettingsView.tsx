@@ -1018,7 +1018,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               className="shrink-0 px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-[#FAFAFA] flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               {repairBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
-              {repairBusy ? "Выполняю починку…" : "Диагностика и починка"}
+              {repairBusy ? "Выполняю…" : "Починить"}
             </button>
           </div>
           {repairResult && (

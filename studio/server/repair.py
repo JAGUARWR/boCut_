@@ -186,11 +186,15 @@ def run_system_repair(job_manager: Any) -> dict[str, Any]:
     # 6. Проверяем FFmpeg и аппаратный энкодер
     try:
         sysinfo = check_system(force_refresh=True)
+        enc = getattr(sysinfo, "encoder", None) or ("h264_nvenc" if getattr(sysinfo, "nvenc", False) else "libx264")
+        hw = getattr(sysinfo, "hardware", None)
+        gpu_name = getattr(hw, "gpu_name", "") if hw is not None else ""
+        detail = f"FFmpeg готов · кодер: {enc}" + (f" ({gpu_name})" if gpu_name else "")
         steps.append({
             "id": "hardware",
             "label": "FFmpeg и видеокодер",
             "ok": True,
-            "detail": f"Энкодер: {sysinfo.encoder} (доступно: {', '.join(sysinfo.available_encoders)})",
+            "detail": detail,
         })
     except Exception as exc:
         steps.append({

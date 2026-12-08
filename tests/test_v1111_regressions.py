@@ -9,6 +9,7 @@ from unittest import mock
 
 from core import downloader, runtime_rules
 from studio.server import repair as server_repair
+from utils.system_check import SystemInfo
 
 
 class TestV1111Regressions(unittest.TestCase):
@@ -90,7 +91,7 @@ class TestV1111Regressions(unittest.TestCase):
                 mock.patch("studio.server.repair.network.test_youtube_reachability", return_value=(True, "HTTP 204")),
                 mock.patch(
                     "studio.server.repair.check_system",
-                    return_value=mock.MagicMock(encoder="h264_nvenc", available_encoders=["h264_nvenc", "libx264"]),
+                    return_value=SystemInfo(ffmpeg="ffmpeg.exe", ffprobe="ffprobe.exe", nvenc=True),
                 ),
             ):
                 res = server_repair.run_system_repair(_FakeJobManager())
@@ -100,6 +101,54 @@ class TestV1111Regressions(unittest.TestCase):
             self.assertFalse(part_file.exists())
             self.assertFalse(gpu_cache.exists())
             self.assertEqual([s["id"] for s in res["steps"]], ["processes", "ytdlp", "rules", "cache", "network", "hardware"])
+            hw_step = next(s for s in res["steps"] if s["id"] == "hardware")
+            self.assertTrue(hw_step["ok"])
+            self.assertIn("h264_nvenc", hw_step["detail"])
+
+    def test_update_ytdlp_binary_never_uses_pip_and_downloads_exe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            udata = Path(tmp)
+            fake_payload = b"MZ" + (b"0" * 5_500_000)
+
+            class _FakeStreamResp:
+                def raise_for_status(self) -> None:
+                    return None
+
+                def iter_bytes(self, chunk_size: int = 1024):
+                    yield fake_payload
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            class _FakeClient:
+                def __init__(self, **_kw):
+                    pass
+
+                def stream(self, *_args, **_kw):
+                    return _FakeStreamResp()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            with (
+                mock.patch("core.downloader.runtime.is_frozen", return_value=False),
+                mock.patch("core.downloader.runtime.user_data_dir", return_value=udata),
+                mock.patch("core.downloader.network.resolve_active_proxy", return_value="http://127.0.0.1:7890"),
+                mock.patch("httpx.Client", _FakeClient),
+                mock.patch("utils.system_check.run_hidden", return_value=mock.MagicMock(returncode=0, stdout="2026.12.08\n")),
+            ):
+                ver = downloader.update_ytdlp_binary()
+
+            self.assertEqual(ver, "2026.12.08")
+            dst = udata / "bin" / ("yt-dlp.exe" if Path("C:/").exists() else "yt-dlp")
+            self.assertTrue(dst.is_file())
+            self.assertGreater(dst.stat().st_size, 5_000_000)
 
 
 if __name__ == "__main__":
