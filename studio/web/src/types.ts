@@ -20,6 +20,7 @@ export interface StudioConfig {
   source_mode: "video" | "stream_vod" | "movies";
   mode: "local" | "ai" | "duration" | "loudness" | "timecodes";
   search_engine?: "smart" | "fast";
+  smart_fill_mode?: "strict" | "fill";
   clip_len: number;
   timecodes: string;
   ai_count: number;
