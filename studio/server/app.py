@@ -22,9 +22,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from core import ai, downloader, hardware, network, paths, publisher, retention_bg, runtime, source_cache, splitter, webcam_detect, youtube_auth
+from core import ai, downloader, hardware, network, paths, publisher, retention_bg, runtime, runtime_rules, source_cache, splitter, webcam_detect, youtube_auth
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
+from studio.server import repair as server_repair
 from studio.server import scheduler, streamers
 from studio.server.config_bridge import (
     default_studio_config,
@@ -1714,6 +1715,19 @@ def create_app(
     @app.get("/api/diagnostics/report")
     def get_diagnostics_report() -> dict:
         return {"report": _build_diagnostics_report()}
+
+    @app.post("/api/system/repair")
+    def repair_system() -> dict:
+        return server_repair.run_system_repair(manager)
+
+    @app.get("/api/runtime-rules")
+    def get_runtime_rules() -> dict:
+        return runtime_rules.get_rules_status()
+
+    @app.post("/api/runtime-rules/refresh")
+    def refresh_runtime_rules() -> dict:
+        runtime_rules.load_runtime_rules(force_refresh=True)
+        return runtime_rules.get_rules_status()
 
     @app.post("/api/tools/update-ytdlp")
     @app.post("/api/ytdlp/update")

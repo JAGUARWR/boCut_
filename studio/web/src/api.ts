@@ -13,6 +13,7 @@ import type {
   Preset,
   Project,
   QueuedJobSummary,
+  RepairResult,
   RetentionPreset,
   SchedulePreviewItem,
   StorageDriveInfo,
@@ -444,6 +445,7 @@ export const api = {
       body: JSON.stringify({ proxy: proxy || "" }),
     }),
   getDiagnosticsReport: () => req<{ report: string }>("/api/diagnostics/report"),
+  repairSystem: () => req<RepairResult>("/api/system/repair", { method: "POST" }),
   youtubeLogin: () =>
     req<{ ok: boolean; logged_in: boolean; cookies_count: number; error?: string }>("/api/youtube/login", {
       method: "POST",

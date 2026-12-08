@@ -351,6 +351,22 @@ class JobManager:
             except Exception:
                 pass
 
+    def stop_all_active_processes(self) -> int:
+        """Останавливает все активные процессы и рендеры, запущенные студией."""
+        evs: list[threading.Event] = []
+        renderers: list[Renderer] = []
+        procs: list[Any] = []
+        with self._cond:
+            for ev in self._cancel_events.values():
+                evs.append(ev)
+            renderers.extend(self._renderers.values())
+            renderers.extend(self._batch_rerender_renderers.values())
+            for pset in self._active_procs.values():
+                procs.extend(pset)
+            self._active_procs.clear()
+        self._kill_targets(evs, renderers, procs)
+        return len(procs) + len(renderers)
+
     def _collect_project_targets_locked(
         self,
         project_id: str,

@@ -1,7 +1,7 @@
 ﻿import React, { useEffect, useState } from "react";
-import { Check, CheckCircle2, ChevronDown, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2 } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
 import { api, nativePickFile, nativePickFolder } from "../api";
-import type { CacheStats, HealthInfo, StudioSettings, ZernioAccount } from "../types";
+import type { CacheStats, HealthInfo, RepairResult, StudioSettings, ZernioAccount } from "../types";
 import { HelpTip } from "./HelpTip";
 
 interface Props {
@@ -42,6 +42,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [proxyTestMsg, setProxyTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [diagCopying, setDiagCopying] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
+  const [repairBusy, setRepairBusy] = useState(false);
+  const [repairResult, setRepairResult] = useState<RepairResult | null>(null);
 
   const handleCopyBotHandle = (handle: string) => {
     try {
@@ -176,6 +178,21 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
       setErrMsg((e as Error).message);
     } finally {
       setDiagCopying(false);
+    }
+  };
+
+  const handleRepairSystem = async () => {
+    setRepairBusy(true);
+    setErrMsg("");
+    setRepairResult(null);
+    try {
+      const res = await api.repairSystem();
+      setRepairResult(res);
+      await onHealthRefresh(true);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    } finally {
+      setRepairBusy(false);
     }
   };
 
@@ -981,6 +998,44 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           {proxyTestMsg && (
             <div className={`text-xs ${proxyTestMsg.ok ? "text-emerald-400" : "text-[#E57373]"}`}>
               {proxyTestMsg.text}
+            </div>
+          )}
+        </section>
+
+        {/* Диагностика и починка */}
+        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Диагностика и починка</h2>
+              <p className="text-xs text-[#A1A1AA]">
+                Останавливает зависшие процессы FFmpeg/yt-dlp, обновляет yt-dlp.exe и правила загрузки, сбрасывает битый кэш WebView2 и проверяет сеть и кодеры.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={repairBusy}
+              onClick={() => void handleRepairSystem()}
+              className="shrink-0 px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-[#FAFAFA] flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              {repairBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
+              {repairBusy ? "Выполняю починку…" : "Диагностика и починка"}
+            </button>
+          </div>
+          {repairResult && (
+            <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 space-y-2">
+              {repairResult.steps.map((step) => (
+                <div key={step.id} className="flex items-start gap-2 text-xs">
+                  {step.ok ? (
+                    <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#D4D4D8]" />
+                  ) : (
+                    <X className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#E57373]" />
+                  )}
+                  <div className="min-w-0">
+                    <span className="font-medium text-[#FAFAFA]">{step.label}: </span>
+                    <span className={step.ok ? "text-[#A1A1AA]" : "text-[#E57373]"}>{step.detail}</span>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </section>

@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from core import network, runtime, source_cache, youtube_auth
+from core import network, runtime, runtime_rules, source_cache, youtube_auth
 from core.youtube_auth import (  # noqa: F401
     detect_installed_browsers,
     format_netscape_cookies,
@@ -131,6 +131,29 @@ def _is_dns_error(message: str) -> bool:
     return any(marker in low for marker in _DNS_ERROR_MARKERS)
 
 
+def _effective_client_attempts() -> tuple[dict | None, ...]:
+    """Клиенты YouTube с учётом удалённых runtime_rules.json."""
+    try:
+        rules = runtime_rules.load_runtime_rules(force_refresh=False)
+        yt_clients = (rules.get("ytdlp") or {}).get("youtube_player_clients") or ["android", "tv"]
+    except Exception:
+        yt_clients = ["android", "tv"]
+    return (
+        None,
+        {"player_client": list(yt_clients)},
+        {"player_client": ["ios"]},
+        {"player_client": ["mweb"]},
+    )
+
+
+def _should_use_twitch_ffmpeg() -> bool:
+    try:
+        rules = runtime_rules.load_runtime_rules(force_refresh=False)
+        return str((rules.get("ytdlp") or {}).get("twitch_m3u8_downloader") or "ffmpeg").lower() == "ffmpeg"
+    except Exception:
+        return True
+
+
 def _maybe_retry_recoverable(
     exc: Exception,
     cur_opts: dict,
@@ -142,7 +165,12 @@ def _maybe_retry_recoverable(
         nxt = _apply_hls_ffmpeg_downloader(cur_opts, cur_opts.get("ffmpeg_location"))
         nxt["_hls_ffmpeg_retried"] = True
         return nxt
-    if _is_dns_error(str(exc)) and not cur_opts.get("_dns_retried"):
+    try:
+        rules = runtime_rules.load_runtime_rules(force_refresh=False)
+        allow_ipv4_retry = bool((rules.get("ytdlp") or {}).get("force_ipv4_on_dns_error", True))
+    except Exception:
+        allow_ipv4_retry = True
+    if allow_ipv4_retry and _is_dns_error(str(exc)) and not cur_opts.get("_dns_retried"):
         nxt = dict(cur_opts)
         nxt["force_ipv4"] = True
         nxt["source_address"] = "0.0.0.0"
@@ -547,6 +575,14 @@ def _build_cli_args(opts: dict, *, clients: dict | None = None, is_probe: bool =
     effective_clients = clients or (opts.get("extractor_args") or {}).get("youtube")
     if effective_clients and effective_clients.get("player_client"):
         args += ["--extractor-args", f"youtube:player_client={','.join(effective_clients['player_client'])}"]
+    if not is_probe:
+        try:
+            rules = runtime_rules.load_runtime_rules(force_refresh=False)
+            extra_args = runtime_rules.sanitize_extra_args((rules.get("ytdlp") or {}).get("extra_args"))
+            if extra_args:
+                args.extend(extra_args)
+        except Exception:
+            pass
     return args
 
 
@@ -851,7 +887,7 @@ def download_video(
         "ffmpeg_location": str(ffmpeg_location),
         "concurrent_fragment_downloads": 8,
     })
-    if _is_twitch_vod_url(url):
+    if _is_twitch_vod_url(url) and _should_use_twitch_ffmpeg():
         options = _apply_hls_ffmpeg_downloader(options, ffmpeg_location)
     if options.get("proxy"):
         log(f"Прокси: {options['proxy']}")
@@ -865,7 +901,7 @@ def download_video(
 
             def _frozen_attempt(opts_run: dict) -> Path:
                 last_error: Exception | None = None
-                attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
+                attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
                 for round_no in range(2):
                     for clients in attempts:
                         if cancel_event is not None and cancel_event.is_set():
@@ -949,7 +985,7 @@ def download_video(
 
         def _py_attempt(opts_run: dict) -> Path:
             last_error: Exception | None = None
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
+            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
             for round_no in range(2):
                 for clients in attempts:
                     if cancel_event is not None and cancel_event.is_set():
@@ -1072,7 +1108,7 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
                           register_process: Callable[[subprocess.Popen], None] | None = None,
                           unregister_process: Callable[[subprocess.Popen], None] | None = None):
     """Перебор клиентов + переподключение при зависании скорости + автообход YouTube."""
-    if _is_twitch_vod_url(url):
+    if _is_twitch_vod_url(url) and _should_use_twitch_ffmpeg():
         options = _apply_hls_ffmpeg_downloader(options, options.get("ffmpeg_location"))
 
     ytdlp_exe = _find_ytdlp_exe_or_none() if runtime.is_frozen() else None
@@ -1082,7 +1118,7 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
 
         def _frozen_extract(opts_run: dict):
             last_error: Exception | None = None
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
+            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
             for _round in range(2):
                 for clients in attempts:
                     if cancel_event is not None and cancel_event.is_set():
@@ -1127,7 +1163,7 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
 
     def _py_extract(opts_run: dict):
         last_error: Exception | None = None
-        attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
+        attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
         for _round in range(2):
             for clients in attempts:
                 if cancel_event is not None and cancel_event.is_set():
@@ -1188,7 +1224,7 @@ def download_audio(
     log = log or (lambda _msg: None)
     options = _base_options(ffmpeg_location, str(temp_dir / "audio.%(ext)s"), log)
     options["format"] = "ba[abr<=64]/ba[abr<=96]/ba/b[height<=360]/b"
-    if _is_twitch_vod_url(url):
+    if _is_twitch_vod_url(url) and _should_use_twitch_ffmpeg():
         options = _apply_hls_ffmpeg_downloader(options, ffmpeg_location)
     log(f"Скачивание только аудио (экономный режим): {url}")
     try:
@@ -1474,7 +1510,7 @@ def _probe_video_source(url: str, log) -> dict:
 
         def _frozen_probe(opts_run: dict):
             nonlocal last_err
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
+            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
             for clients in attempts:
                 cli_args = _build_cli_args(opts_run, clients=clients, is_probe=True) + [
                     "--dump-single-json", "--skip-download", "--ignore-no-formats-error", url,
@@ -1507,7 +1543,7 @@ def _probe_video_source(url: str, log) -> dict:
 
         def _py_probe(opts_run: dict):
             nonlocal last_err
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _CLIENT_ATTEMPTS
+            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
             for clients in attempts:
                 opts = dict(opts_run)
                 if clients:

@@ -339,6 +339,18 @@ export interface AssetsInfo {
   default_config: StudioConfig;
 }
 
+export interface RepairStep {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface RepairResult {
+  ok: boolean;
+  steps: RepairStep[];
+}
+
 export interface StudioSettings {
   LLM_PROVIDER?: "qwen" | "gemini" | "custom";
   LLM_API_KEY: string;
