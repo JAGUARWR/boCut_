@@ -21,6 +21,7 @@ import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo,
 const FALLBACK_CONFIG: StudioConfig = {
   source_mode: "video",
   mode: "local",
+  search_engine: "smart",
   clip_len: 45,
   timecodes: "00:01:10-00:01:55\n00:03:00-00:03:45",
   ai_count: 5,

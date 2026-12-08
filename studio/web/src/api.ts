@@ -10,6 +10,7 @@ import type {
   Clip,
   ClipEditorData,
   HealthInfo,
+  ModelsListResponse,
   Preset,
   Project,
   QueuedJobSummary,
@@ -446,6 +447,13 @@ export const api = {
     }),
   getDiagnosticsReport: () => req<{ report: string }>("/api/diagnostics/report"),
   repairSystem: () => req<RepairResult>("/api/system/repair", { method: "POST" }),
+  getModels: () => req<ModelsListResponse>("/api/models"),
+  downloadModel: (key: string) =>
+    req<{ model: ModelsListResponse["models"][number] }>(`/api/models/${encodeURIComponent(key)}/download`, {
+      method: "POST",
+    }),
+  deleteModel: (key: string) =>
+    req<{ ok: boolean }>(`/api/models/${encodeURIComponent(key)}`, { method: "DELETE" }),
   youtubeLogin: () =>
     req<{ ok: boolean; logged_in: boolean; cookies_count: number; error?: string }>("/api/youtube/login", {
       method: "POST",

@@ -39,7 +39,7 @@ hiddenimports = [
     "uvicorn.lifespan.on",
 ]
 
-for pkg in ("webview", "faster_whisper", "ctranslate2", "cv2", "PIL", "yt_dlp", "numpy"):
+for pkg in ("webview", "faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "cv2", "PIL", "yt_dlp", "numpy"):
     try:
         d, b, h = collect_all(pkg)
         datas.extend(d)

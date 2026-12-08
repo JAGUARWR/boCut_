@@ -1,7 +1,7 @@
 ﻿import React, { useEffect, useState } from "react";
 import { Check, CheckCircle2, ChevronDown, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
 import { api, nativePickFile, nativePickFolder } from "../api";
-import type { CacheStats, HealthInfo, RepairResult, StudioSettings, ZernioAccount } from "../types";
+import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, StudioSettings, ZernioAccount } from "../types";
 import { HelpTip } from "./HelpTip";
 
 interface Props {
@@ -44,6 +44,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [diagCopied, setDiagCopied] = useState(false);
   const [repairBusy, setRepairBusy] = useState(false);
   const [repairResult, setRepairResult] = useState<RepairResult | null>(null);
+  const [modelsInfo, setModelsInfo] = useState<ModelsListResponse | null>(null);
+  const [modelBusyKey, setModelBusyKey] = useState<string | null>(null);
 
   const handleCopyBotHandle = (handle: string) => {
     try {
@@ -59,13 +61,26 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
 
   const load = async () => {
     try {
-      const [res, st] = await Promise.all([api.getSettings(), api.getCacheStats().catch(() => null)]);
+      const [res, st, mods] = await Promise.all([
+        api.getSettings(),
+        api.getCacheStats().catch(() => null),
+        api.getModels().catch(() => null),
+      ]);
       setForm(res.settings);
       if (st) setCacheStats(st);
+      if (mods) setModelsInfo(mods);
     } catch (e) {
       setErrMsg((e as Error).message);
     }
   };
+
+  useEffect(() => {
+    if (!modelsInfo?.models.some((m) => m.status === "downloading")) return;
+    const t = window.setInterval(() => {
+      api.getModels().then((m) => setModelsInfo(m)).catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(t);
+  }, [modelsInfo]);
 
   useEffect(() => {
     load();
@@ -119,6 +134,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         YTDLP_MAX_QUALITY: form.YTDLP_MAX_QUALITY || "1080p",
         YTDLP_AUTO_VOD_MINUTES: form.YTDLP_AUTO_VOD_MINUTES ?? "25",
         CUSTOM_PROXY: form.CUSTOM_PROXY ?? "",
+        WHISPER_MODEL: form.WHISPER_MODEL || "auto",
         PERFORMANCE_MODE: form.PERFORMANCE_MODE,
       });
       setForm(res.settings);
@@ -965,6 +981,101 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             </div>
           </div>
           {cacheMsg && <div className="text-xs text-[#D4D4D8]">{cacheMsg}</div>}
+        </section>
+
+        {/* Локальные модели */}
+        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Локальные модели</h2>
+            <p className="text-xs text-[#A1A1AA]">
+              Модели не вшиваются в установщик и скачиваются один раз в локальный кэш при первом использовании.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-[11px] text-slate-400">Модель распознавания речи (Whisper)</label>
+            <select
+              value={form.WHISPER_MODEL || "auto"}
+              onChange={(e) =>
+                updateField("WHISPER_MODEL", e.target.value as StudioSettings["WHISPER_MODEL"])
+              }
+              className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+            >
+              <option value="auto">Авто (по видеокарте)</option>
+              <option value="small">small (быстро, для CPU и слабых GPU)</option>
+              <option value="medium">medium (баланс скорости и качества)</option>
+              <option value="large-v3-turbo">large-v3-turbo (максимальная точность русского)</option>
+            </select>
+            {modelsInfo?.whisper && (
+              <div className="text-[11px] text-[#A1A1AA] tabular-nums">
+                Сейчас: {modelsInfo.whisper.effective}
+                {modelsInfo.whisper.gpu_name
+                  ? ` · ${modelsInfo.whisper.gpu_name} (${Math.round(modelsInfo.whisper.vram_mb / 1024)} ГБ)`
+                  : ""}
+              </div>
+            )}
+          </div>
+
+          {modelsInfo?.models.map((m) => {
+            const busy = modelBusyKey === m.key || m.status === "downloading";
+            const statusText =
+              m.status === "installed"
+                ? `Готова (${(m.size_bytes / (1024 * 1024)).toFixed(0)} МБ)`
+                : m.status === "downloading"
+                ? "Скачивается…"
+                : "Скачается при первом запуске";
+            return (
+              <div
+                key={m.key}
+                className="flex items-center justify-between gap-3 rounded-xl bg-[#09090B] border border-white/[0.07] px-3 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[#FAFAFA] truncate">
+                    {m.name} (~{m.approx_mb} МБ)
+                  </div>
+                  <div className="text-[11px] text-[#71717A]">{statusText}</div>
+                  {m.error && <div className="text-[11px] text-[#E57373] truncate">{m.error}</div>}
+                </div>
+                {m.status === "installed" ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setModelBusyKey(m.key);
+                      try {
+                        await api.deleteModel(m.key);
+                        const next = await api.getModels();
+                        setModelsInfo(next);
+                      } finally {
+                        setModelBusyKey(null);
+                      }
+                    }}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 disabled:opacity-50"
+                  >
+                    Удалить
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setModelBusyKey(m.key);
+                      try {
+                        await api.downloadModel(m.key);
+                        const next = await api.getModels();
+                        setModelsInfo(next);
+                      } finally {
+                        setModelBusyKey(null);
+                      }
+                    }}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {busy && <Loader2 className="w-3 h-3 animate-spin" />}
+                    {busy ? "Загрузка…" : "Скачать сейчас"}
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </section>
 
         {/* Сеть и прокси */}

@@ -15,6 +15,7 @@ def default_studio_config() -> dict:
     return {
         "source_mode": "video",             # video | stream_vod | movies
         "mode": "local",                    # local | ai | duration | loudness | timecodes
+        "search_engine": "smart",           # smart (E5 смысл и хуки) | fast (классический)
         "clip_len": 45.0,
         "timecodes": "00:01:10-00:01:55\n00:03:00-00:03:45",
         "ai_count": 5,
@@ -253,13 +254,14 @@ def build_job_config(
     return JobConfig(
         src=src,
         mode=str(cfg.get("mode") or "local"),
+        search_engine=str(cfg.get("search_engine") or "smart").lower(),
         clip_len=float(cfg.get("clip_len") or 45.0),
         timecodes=str(cfg.get("timecodes") or ""),
         crop_mode=crop_mode_raw,
         banner=build_banner_settings(cfg),
         out_dir=out_dir,
         subs_enabled=subs_enabled,
-        sub_model=str(cfg.get("sub_model") or "small"),
+        sub_model=str(os.environ.get("WHISPER_MODEL") or cfg.get("sub_model") or "auto"),
         sub_lang=cfg.get("sub_lang") or None,
         ai_count=max(1, min(200, int(cfg.get("ai_count") or 5))),
         hybrid=bool(cfg.get("hybrid", True)),
@@ -367,6 +369,7 @@ _PLAIN_KEYS = (
     "PERFORMANCE_MODE",
     "ONBOARDING_DONE",
     "CUSTOM_PROXY",
+    "WHISPER_MODEL",
 )
 
 
@@ -393,6 +396,8 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
         out["SOURCE_CACHE_MAX_GB"] = "20"
     if out["SOURCE_CACHE_TTL_DAYS"] == "":
         out["SOURCE_CACHE_TTL_DAYS"] = "7"
+    if not out.get("WHISPER_MODEL"):
+        out["WHISPER_MODEL"] = "auto"
 
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):

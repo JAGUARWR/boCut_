@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from core import ai, downloader, hardware, network, paths, publisher, retention_bg, runtime, runtime_rules, source_cache, splitter, webcam_detect, youtube_auth
+from core import ai, downloader, hardware, models_manager, network, paths, publisher, retention_bg, runtime, runtime_rules, source_cache, splitter, transcriber, webcam_detect, youtube_auth
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
 from studio.server import repair as server_repair
@@ -1727,6 +1727,43 @@ def create_app(
     def refresh_runtime_rules() -> dict:
         runtime_rules.load_runtime_rules(force_refresh=True)
         return runtime_rules.get_rules_status()
+
+    @app.get("/api/models")
+    def list_local_models() -> dict:
+        sysinfo = check_system()
+        hw = getattr(sysinfo, "hardware", None)
+        cuda_ok = bool(getattr(hw, "whisper_cuda_ok", False))
+        vram_mb = runtime.get_nvidia_vram_mb()
+        requested = (os.environ.get("WHISPER_MODEL") or "auto").strip().lower() or "auto"
+        effective_whisper = transcriber.resolve_whisper_model(
+            requested, cuda_available=cuda_ok, vram_mb=vram_mb
+        )
+        return {
+            "models": models_manager.list_models_status(),
+            "whisper": {
+                "requested": requested,
+                "effective": effective_whisper,
+                "cuda_available": cuda_ok,
+                "gpu_name": getattr(hw, "gpu_name", "") if hw is not None else "",
+                "vram_mb": vram_mb,
+            },
+        }
+
+    @app.post("/api/models/{model_key}/download")
+    def download_local_model(model_key: str) -> dict:
+        if model_key not in models_manager.MODEL_REGISTRY:
+            raise HTTPException(status_code=404, detail="Модель не найдена")
+        return {"model": models_manager.start_background_download(model_key)}
+
+    @app.delete("/api/models/{model_key}")
+    def delete_local_model(model_key: str) -> dict:
+        if model_key not in models_manager.MODEL_REGISTRY:
+            raise HTTPException(status_code=404, detail="Модель не найдена")
+        try:
+            removed = models_manager.delete_model(model_key)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return {"ok": True, "removed": removed, "model": models_manager.get_model_status(model_key)}
 
     @app.post("/api/tools/update-ytdlp")
     @app.post("/api/ytdlp/update")

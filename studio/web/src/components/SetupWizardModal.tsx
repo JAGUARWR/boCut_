@@ -763,6 +763,45 @@ export const SetupWizardModal: React.FC<Props> = ({
                         </div>
                       </div>
 
+                      {(draft.mode === "local" || draft.mode === "ai") && (
+                        <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-2">
+                          <div className="text-xs text-[#9CA3AF]">Движок автопоиска</div>
+                          <div className="grid grid-cols-2 gap-2">
+                            {(
+                              [
+                                [
+                                  "smart",
+                                  "Умный поиск (смысл и хуки)",
+                                  "Находит цельные истории, сильное начало и чистые границы (E5, ~120 МБ скачается один раз)",
+                                ],
+                                [
+                                  "fast",
+                                  "Быстрый поиск",
+                                  "Классический поиск по пикам звука и речи без доп. моделей",
+                                ],
+                              ] as const
+                            ).map(([eng, title, desc]) => {
+                              const active = (draft.search_engine || "smart") === eng;
+                              return (
+                                <button
+                                  key={eng}
+                                  type="button"
+                                  onClick={() => patch({ search_engine: eng })}
+                                  className={`p-2.5 rounded-lg border text-left transition-colors ${
+                                    active
+                                      ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
+                                      : "bg-[#111113] border-white/[0.06] text-[#9CA3AF]"
+                                  }`}
+                                >
+                                  <div className="text-xs font-medium text-[#F3F4F6]">{title}</div>
+                                  <div className="text-[11px] text-[#6B7280] mt-0.5 leading-snug">{desc}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       {draft.mode === "timecodes" ? (
                         <div>
                           <label className="block text-xs text-[#9CA3AF] mb-1.5">

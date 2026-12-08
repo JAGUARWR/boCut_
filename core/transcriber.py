@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from core import network, paths
+from core import network, paths, runtime
 from core.processor import CancelledError
 
 
@@ -196,6 +196,15 @@ def _fmt_mmss(seconds: float) -> str:
 
 
 def _whisper_repo_id(model_size: str) -> str:
+    if model_size == "large-v3-turbo":
+        try:
+            from faster_whisper import utils as fw_utils
+
+            if "large-v3-turbo" in getattr(fw_utils, "_MODELS", {}):
+                return fw_utils._MODELS["large-v3-turbo"]
+        except Exception:
+            pass
+        return "deepdml/faster-whisper-large-v3-turbo-ct2"
     try:
         from faster_whisper import utils as fw_utils
 
@@ -204,6 +213,29 @@ def _whisper_repo_id(model_size: str) -> str:
         return fw_utils._MODELS.get(model_size, f"Systran/faster-whisper-{model_size}")
     except Exception:
         return model_size if "/" in model_size else f"Systran/faster-whisper-{model_size}"
+
+
+def resolve_whisper_model(
+    requested: str | None = None,
+    *,
+    cuda_available: bool | None = None,
+    vram_mb: int | None = None,
+) -> str:
+    """Выбирает модель Whisper: 'auto' -> 'large-v3-turbo' при CUDA и VRAM >= 6000 МБ, иначе 'small'."""
+    req = (requested or os.environ.get("WHISPER_MODEL") or "auto").strip().lower()
+    if req in ("small", "medium", "large-v3-turbo"):
+        return req
+    if cuda_available is None:
+        try:
+            import ctranslate2
+
+            cuda_available = int(ctranslate2.get_cuda_device_count()) > 0
+        except Exception:
+            cuda_available = False
+    if not cuda_available:
+        return "small"
+    vram = runtime.get_nvidia_vram_mb() if vram_mb is None else int(vram_mb)
+    return "large-v3-turbo" if vram >= 6000 else "small"
 
 
 def _is_valid_model_dir(model_dir: Path) -> bool:
@@ -513,6 +545,8 @@ def transcribe_words(
     log = log or (lambda _msg: None)
     model = None
     using_mock = model_size in _MODELS
+    if not using_mock:
+        model_size = resolve_whisper_model(model_size, cuda_available=(device == "cuda"))
     cache_key = (model_size, device, compute_type, int(cpu_threads))
     active_device = device
 
@@ -612,18 +646,37 @@ def transcribe_words(
                     )
                     _MODELS[cache_key] = model
             except WhisperDownloadError:
-                raise
-            except Exception as exc:
-                if device != "cuda":
+                if model_size != "large-v3-turbo":
                     raise
-                log(f"CUDA для Whisper недоступен ({exc}), переключаюсь на CPU (int8)…")
-                active_device = "cpu"
-                cache_key = (model_size, "cpu", "int8", int(cpu_threads))
+                log("⚠️ Не удалось скачать Whisper large-v3-turbo — откатываюсь на 'small'…")
+                model_size = "small"
+                cache_key = (model_size, device, compute_type, int(cpu_threads))
                 model = _load_whisper_model(
-                    WhisperModel, model_size, "cpu", "int8", cpu_threads, log,
+                    WhisperModel, model_size, device, compute_type, cpu_threads, log,
                     progress=progress, cancel_event=cancel_event,
                 )
                 _MODELS[cache_key] = model
+            except Exception as exc:
+                if model_size == "large-v3-turbo" and ("out of memory" in str(exc).lower() or "cuda" in str(exc).lower()):
+                    log(f"⚠️ Сбой large-v3-turbo ({exc}) — откатываюсь на 'small'…")
+                    model_size = "small"
+                    cache_key = (model_size, device, compute_type, int(cpu_threads))
+                    model = _load_whisper_model(
+                        WhisperModel, model_size, device, compute_type, cpu_threads, log,
+                        progress=progress, cancel_event=cancel_event,
+                    )
+                    _MODELS[cache_key] = model
+                elif device != "cuda":
+                    raise
+                else:
+                    log(f"CUDA для Whisper недоступен ({exc}), переключаюсь на CPU (int8)…")
+                    active_device = "cpu"
+                    cache_key = (model_size, "cpu", "int8", int(cpu_threads))
+                    model = _load_whisper_model(
+                        WhisperModel, model_size, "cpu", "int8", cpu_threads, log,
+                        progress=progress, cancel_event=cancel_event,
+                    )
+                    _MODELS[cache_key] = model
 
         try:
             words, info = _run_with_model(model, active_device, effective_input)
@@ -632,18 +685,24 @@ def transcribe_words(
         except Exception as exc:
             if active_device != "cuda" or using_mock:
                 raise
-            log(f"Сбой Whisper на CUDA ({exc}), повтор на CPU (int8)…")
+            log(f"Сбой Whisper на CUDA ({exc}), повтор…")
             _MODELS.pop(cache_key, None)
             del model
             gc.collect()
-            active_device = "cpu"
-            cache_key = (model_size, "cpu", "int8", int(cpu_threads))
+            if model_size == "large-v3-turbo" and "out of memory" in str(exc).lower():
+                log("⚠️ CUDA out of memory на large-v3-turbo — откатываюсь на 'small'…")
+                model_size = "small"
+                active_device = "cuda"
+                cache_key = (model_size, "cuda", compute_type, int(cpu_threads))
+            else:
+                active_device = "cpu"
+                cache_key = (model_size, "cpu", "int8", int(cpu_threads))
             model = _load_whisper_model(
-                WhisperModel, model_size, "cpu", "int8", cpu_threads, log,
+                WhisperModel, model_size, active_device, compute_type if active_device == "cuda" else "int8", cpu_threads, log,
                 progress=progress, cancel_event=cancel_event,
             )
             _MODELS[cache_key] = model
-            words, info = _run_with_model(model, "cpu", effective_input)
+            words, info = _run_with_model(model, active_device, effective_input)
     finally:
         if tmp_wav is not None:
             tmp_wav.unlink(missing_ok=True)

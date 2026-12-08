@@ -19,6 +19,7 @@ export interface AudioTrackInfo {
 export interface StudioConfig {
   source_mode: "video" | "stream_vod" | "movies";
   mode: "local" | "ai" | "duration" | "loudness" | "timecodes";
+  search_engine?: "smart" | "fast";
   clip_len: number;
   timecodes: string;
   ai_count: number;
@@ -340,6 +341,27 @@ export interface AssetsInfo {
   default_config: StudioConfig;
 }
 
+export interface LocalModelStatus {
+  key: string;
+  name: string;
+  description: string;
+  approx_mb: number;
+  status: "installed" | "not_installed" | "downloading";
+  size_bytes: number;
+  error?: string;
+}
+
+export interface ModelsListResponse {
+  models: LocalModelStatus[];
+  whisper: {
+    requested: string;
+    effective: string;
+    cuda_available: boolean;
+    gpu_name: string;
+    vram_mb: number;
+  };
+}
+
 export interface RepairStep {
   id: string;
   label: string;
@@ -384,6 +406,7 @@ export interface StudioSettings {
   YTDLP_MAX_QUALITY?: "720p" | "1080p" | "max";
   YTDLP_AUTO_VOD_MINUTES?: string;
   CUSTOM_PROXY?: string;
+  WHISPER_MODEL?: "auto" | "small" | "medium" | "large-v3-turbo";
   SOURCE_CACHE_MAX_GB?: string;
   SOURCE_CACHE_TTL_DAYS?: string;
   PERFORMANCE_MODE: "auto" | "balanced" | "quiet" | "max";

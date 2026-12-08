@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_VERSION = "1.1.13"
+APP_VERSION = "1.2.0"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -579,3 +579,27 @@ def kill_process_tree(proc_or_pid) -> None:
             proc_or_pid.wait(timeout=1.0)
         except Exception:
             pass
+
+
+def get_nvidia_vram_mb() -> int:
+    """Возвращает общий объём VRAM видеокарты NVIDIA в МБ через nvidia-smi (0, если нет NVIDIA)."""
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            **subprocess_hidden_kwargs(),
+        )
+        if proc.returncode != 0 or not (proc.stdout or "").strip():
+            return 0
+        vals: list[int] = []
+        for line in proc.stdout.splitlines():
+            s = line.strip()
+            if s.isdigit():
+                vals.append(int(s))
+        return max(vals) if vals else 0
+    except Exception:
+        return 0

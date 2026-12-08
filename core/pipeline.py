@@ -28,6 +28,7 @@ from core.transcriber import (Word, build_karaoke_cues, group_words, phrases_to_
 class JobConfig:
     src: str
     mode: str = "local"                 # duration | timecodes | loudness | local | ai
+    search_engine: str = "smart"        # smart (E5 смысл и хуки) | fast (классический)
     clip_len: float = 45.0
     timecodes: str = ""
     crop_mode: str = "center"           # center | blur | auto | split
@@ -338,6 +339,7 @@ def run_job(
         badges = [str(item.get("badge") or "") for item in saved_plan]
         log(f"Чекпоинт: найдены выбранные моменты ({len(segments)} шт.), пропускаю поиск")
     else:
+        used_smart = False
         if is_movie_parts:
             movie_name = (config.movie_title or Path(src).stem).strip()
             start_num = max(1, int(config.part_start_number or config.movie_start_part or 1))
@@ -381,10 +383,33 @@ def run_job(
         else:
             if not words:
                 raise ValueError("В видео не распознана речь — автопоиск невозможен, выберите нарезку по длине")
-            on_progress("Локальный автопоиск моментов…", 0.5)
-            candidates = local_analyze.find_local(
-                words, duration, count=config.ai_count, media=video_path,
-                log=log, cancel_event=cancel_event)
+            candidates = []
+            if str(getattr(config, "search_engine", "smart") or "smart").lower() == "smart":
+                on_progress("Умный поиск моментов (смысл и хуки E5)…", 0.5)
+                try:
+                    from core import smart_cutter
+
+                    candidates = smart_cutter.find_smart_clips(
+                        words,
+                        duration,
+                        count=config.ai_count,
+                        min_len=max(15.0, config.clip_len * 0.45),
+                        max_len=max(45.0, config.clip_len * 1.45),
+                        source_mode=config.source_mode,
+                        media=video_path,
+                        log=log,
+                        cancel_event=cancel_event,
+                    )
+                    if candidates:
+                        used_smart = True
+                except Exception as exc:
+                    log(f"Умный поиск E5 недоступен ({exc}) — переключаюсь на быстрый поиск…")
+                    candidates = []
+            if not candidates:
+                on_progress("Локальный автопоиск моментов…", 0.5)
+                candidates = local_analyze.find_local(
+                    words, duration, count=config.ai_count, media=video_path,
+                    log=log, cancel_event=cancel_event)
             if not candidates:
                 raise ValueError("Не нашлось связных фрагментов. Попробуйте режим по длительности.")
             for c in candidates:
@@ -392,7 +417,7 @@ def run_job(
                     f"{splitter.format_ts(c.end)} score={c.score:.2f} {c.title}")
             segments = [c.segment for c in candidates]
             titles = [(c.title, c.score) for c in candidates]
-        if not is_movie_parts and words and config.mode in ("local", "ai"):
+        if not is_movie_parts and not used_smart and words and config.mode in ("local", "ai"):
             # Свободные таймкоды ИИ и края окон приводим к целым предложениям:
             # старт с запасом, конец с хвостом после мысли.
             sents = local_analyze.build_sentences(words)

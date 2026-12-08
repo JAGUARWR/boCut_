@@ -26,6 +26,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   const [bannerPreviewUrl, setBannerPreviewUrl] = useState<string | null>(null);
   const [bannerUpdating, setBannerUpdating] = useState(false);
   const [bannerLoadError, setBannerLoadError] = useState(false);
+  const [keyCanvasFallback, setKeyCanvasFallback] = useState(false);
   const keyVideoRef = useRef<HTMLVideoElement | null>(null);
   const keyCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -100,7 +101,11 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   }, [bannerFileKey, needsKeyPreview, bannerIsVideo]);
 
   useEffect(() => {
-    if (!bannerFileKey || !needsKeyPreview || bannerIsVideo) {
+    setKeyCanvasFallback(false);
+  }, [bannerFileKey, bannerBgMode, bannerIsVideo]);
+
+  useEffect(() => {
+    if (!bannerFileKey || !needsKeyPreview || (bannerIsVideo && !keyCanvasFallback)) {
       setBannerPreviewUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return null;
@@ -145,14 +150,26 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [bannerFileKey, needsKeyPreview, bannerIsVideo, bannerBgMode, bannerSim, bannerBlend]);
+  }, [bannerFileKey, needsKeyPreview, bannerIsVideo, keyCanvasFallback, bannerBgMode, bannerSim, bannerBlend]);
 
   // Живая вырезка фона (зелёного/чёрного) для видео-баннеров на <canvas> без фриза анимации
   useEffect(() => {
-    if (!bannerIsVideo || !needsKeyPreview || !bannerMediaUrl) return;
+    if (!bannerIsVideo || !needsKeyPreview || !bannerMediaUrl || keyCanvasFallback) return;
     let rafId = 0;
     let stopped = false;
-    let detectedKey: [number, number, number] | null = null;
+    let hasDrawnFrame = false;
+    let detectedKeyUv: [number, number] | null = null;
+
+    const fallbackTimer = window.setTimeout(() => {
+      if (!stopped && !hasDrawnFrame) {
+        setKeyCanvasFallback(true);
+      }
+    }, 1500);
+
+    const rgbToUv = (r: number, g: number, b: number): [number, number] => [
+      (-0.168736 * r - 0.331264 * g + 0.5 * b) / 255,
+      (0.5 * r - 0.418688 * g - 0.081312 * b) / 255,
+    ];
 
     const renderFrame = () => {
       if (stopped) return;
@@ -167,64 +184,72 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
         }
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
         if (ctx) {
-          ctx.drawImage(video, 0, 0, targetW, targetH);
-          const frame = ctx.getImageData(0, 0, targetW, targetH);
-          const d = frame.data;
-          const sim = Math.max(0.05, bannerSim || 0.22);
-          const blend = Math.max(0.01, bannerBlend || 0.08);
+          try {
+            ctx.drawImage(video, 0, 0, targetW, targetH);
+            const frame = ctx.getImageData(0, 0, targetW, targetH);
+            const d = frame.data;
 
-          if (bannerBgMode === "green") {
-            if (!detectedKey) {
-              const corners = [
-                2 * targetW + 2,
-                2 * targetW + Math.max(0, targetW - 3),
-                Math.max(0, targetH - 3) * targetW + 2,
-                Math.max(0, targetH - 3) * targetW + Math.max(0, targetW - 3),
-              ];
-              let sr = 0;
-              let sg = 0;
-              let sb = 0;
-              let cnt = 0;
-              for (const idx of corners) {
-                const off = idx * 4;
-                if (off + 2 < d.length && d[off + 1] > d[off] + 18 && d[off + 1] > d[off + 2] + 18) {
-                  sr += d[off];
-                  sg += d[off + 1];
-                  sb += d[off + 2];
-                  cnt += 1;
+            if (bannerBgMode === "green") {
+              if (!detectedKeyUv) {
+                const corners = [
+                  2 * targetW + 2,
+                  2 * targetW + Math.max(0, targetW - 3),
+                  Math.max(0, targetH - 3) * targetW + 2,
+                  Math.max(0, targetH - 3) * targetW + Math.max(0, targetW - 3),
+                ];
+                let sr = 0;
+                let sg = 0;
+                let sb = 0;
+                let cnt = 0;
+                for (const idx of corners) {
+                  const off = idx * 4;
+                  if (off + 3 < d.length && d[off + 3] > 0 && d[off + 1] > d[off] + 20 && d[off + 1] > d[off + 2] + 20) {
+                    sr += d[off];
+                    sg += d[off + 1];
+                    sb += d[off + 2];
+                    cnt += 1;
+                  }
+                }
+                const [kr, kg, kb] = cnt > 0 ? [sr / cnt, sg / cnt, sb / cnt] : [0, 177, 64];
+                detectedKeyUv = rgbToUv(kr, kg, kb);
+              }
+              const [ku, kv] = detectedKeyUv;
+              const sim = Math.max(0.05, bannerSim || 0.22);
+              const blend = Math.max(0.01, bannerBlend || 0.08);
+              for (let i = 0; i < d.length; i += 4) {
+                const r = d[i];
+                const g = d[i + 1];
+                const b = d[i + 2];
+                const [u, v] = rgbToUv(r, g, b);
+                const dist = Math.hypot(u - ku, v - kv);
+                if (dist < sim) {
+                  d[i + 3] = 0;
+                } else if (dist < sim + blend) {
+                  d[i + 3] = Math.round(((dist - sim) / blend) * 255);
+                  if (g > Math.max(r, b)) {
+                    d[i + 1] = Math.min(g, Math.round((r + b) * 0.5 + 10));
+                  }
                 }
               }
-              detectedKey = cnt > 0 ? [sr / cnt, sg / cnt, sb / cnt] : [0, 210, 0];
-            }
-            const [kr, kg, kb] = detectedKey;
-            for (let i = 0; i < d.length; i += 4) {
-              const r = d[i];
-              const g = d[i + 1];
-              const b = d[i + 2];
-              const dr = (r - kr) / 255;
-              const dg = (g - kg) / 255;
-              const db = (b - kb) / 255;
-              const dist = Math.sqrt(dr * dr + dg * dg + db * db) / 1.73205;
-              if (dist < sim) {
-                d[i + 3] = 0;
-              } else if (dist < sim + blend) {
-                d[i + 3] = Math.round(((dist - sim) / blend) * 255);
-                if (g > Math.max(r, b)) {
-                  d[i + 1] = Math.min(g, Math.round((r + b) * 0.55 + g * 0.1));
+            } else {
+              const blackThresh = 0.12;
+              const blackBlend = 0.08;
+              for (let i = 0; i < d.length; i += 4) {
+                const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+                if (lum < blackThresh) {
+                  d[i + 3] = 0;
+                } else if (lum < blackThresh + blackBlend) {
+                  d[i + 3] = Math.round(((lum - blackThresh) / blackBlend) * 255);
                 }
               }
             }
-          } else {
-            for (let i = 0; i < d.length; i += 4) {
-              const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
-              if (lum < sim) {
-                d[i + 3] = 0;
-              } else if (lum < sim + blend) {
-                d[i + 3] = Math.round(((lum - sim) / blend) * 255);
-              }
-            }
+            ctx.putImageData(frame, 0, 0);
+            hasDrawnFrame = true;
+          } catch {
+            stopped = true;
+            setKeyCanvasFallback(true);
+            return;
           }
-          ctx.putImageData(frame, 0, 0);
         }
       }
       rafId = window.requestAnimationFrame(renderFrame);
@@ -233,9 +258,10 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
     rafId = window.requestAnimationFrame(renderFrame);
     return () => {
       stopped = true;
+      window.clearTimeout(fallbackTimer);
       window.cancelAnimationFrame(rafId);
     };
-  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, bannerBgMode, bannerSim, bannerBlend]);
+  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, keyCanvasFallback, bannerBgMode, bannerSim, bannerBlend]);
 
   const updateBannerFromPointer = (clientY: number) => {
     if (!onChange || !stageRef.current) return;
@@ -460,7 +486,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                 <div className="text-[10px] font-medium text-[#F4F4F5] truncate">{bannerFileKey}</div>
                 <div className="text-[9px] text-[#A1A1AA]">{bannerWidthPct}%</div>
               </div>
-            ) : needsKeyPreview && bannerIsVideo ? (
+            ) : needsKeyPreview && bannerIsVideo && !keyCanvasFallback ? (
               bannerMediaUrl ? (
                 <>
                   <video
@@ -470,7 +496,13 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                     loop
                     muted
                     playsInline
-                    className="hidden"
+                    onLoadedData={(e) => {
+                      e.currentTarget.play().catch(() => {});
+                    }}
+                    onCanPlay={(e) => {
+                      e.currentTarget.play().catch(() => {});
+                    }}
+                    style={{ position: "absolute", width: 1, height: 1, opacity: 0.001, pointerEvents: "none" }}
                   />
                   <canvas
                     ref={keyCanvasRef}

@@ -1,0 +1,93 @@
+"""Лёгкий CPU-эмбеддер Multilingual-E5 (ONNX + tokenizers + numpy, без torch/transformers)."""
+from __future__ import annotations
+
+import gc
+from pathlib import Path
+from typing import Callable, Sequence
+
+import numpy as np
+
+from core import models_manager
+
+
+class E5Embedder:
+    """Обёртка над model_quantized.onnx и tokenizer.json для семантического скоринга на CPU."""
+
+    def __init__(
+        self,
+        onnx_path: Path | str | None = None,
+        tokenizer_path: Path | str | None = None,
+        *,
+        max_length: int = 256,
+        log_fn: Callable[[str], None] | None = None,
+        cancel_event=None,
+    ) -> None:
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        if onnx_path is None or tokenizer_path is None:
+            onnx_p, tok_p = models_manager.ensure_e5_model(
+                log_fn=log_fn,
+                cancel_event=cancel_event,
+            )
+        else:
+            onnx_p, tok_p = Path(onnx_path), Path(tokenizer_path)
+
+        self._tokenizer = Tokenizer.from_file(str(tok_p))
+        self._tokenizer.enable_truncation(max_length=max_length)
+        self._tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.inter_op_num_threads = 1
+        sess_opts.intra_op_num_threads = max(1, min(4, (getattr(ort, "get_available_providers", lambda: [])() and 2) or 2))
+        self._session = ort.InferenceSession(
+            str(onnx_p),
+            sess_options=sess_opts,
+            providers=["CPUExecutionProvider"],
+        )
+        self._input_names = {inp.name for inp in self._session.get_inputs()}
+
+    def encode(
+        self,
+        texts: Sequence[str],
+        *,
+        prefix: str = "passage: ",
+        batch_size: int = 32,
+    ) -> np.ndarray:
+        """Кодирует тексты в L2-нормализованные векторы (N, D)."""
+        if not texts:
+            return np.zeros((0, 384), dtype=np.float32)
+
+        prefixed = [f"{prefix}{t.strip()}" for t in texts]
+        all_vecs: list[np.ndarray] = []
+
+        for start in range(0, len(prefixed), batch_size):
+            batch = prefixed[start : start + batch_size]
+            encoded = self._tokenizer.encode_batch(batch)
+            input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
+            attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
+
+            feeds: dict[str, np.ndarray] = {
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+            }
+            if "token_type_ids" in self._input_names:
+                feeds["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
+
+            outputs = self._session.run(None, feeds)
+            last_hidden = outputs[0].astype(np.float32)  # (B, L, D)
+            mask = attention_mask[:, :, None].astype(np.float32)
+            summed = (last_hidden * mask).sum(axis=1)
+            counts = np.clip(mask.sum(axis=1), 1e-9, None)
+            pooled = summed / counts
+
+            norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+            normed = pooled / np.clip(norms, 1e-9, None)
+            all_vecs.append(normed.astype(np.float32))
+
+        return np.vstack(all_vecs)
+
+    def close(self) -> None:
+        self._session = None
+        self._tokenizer = None
+        gc.collect()
