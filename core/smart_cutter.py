@@ -131,14 +131,82 @@ def detect_topic_boundaries(
         vals = np.array([s for _, s in sims], dtype=np.float32)
         thresh = min(0.76, float(vals.mean() - 0.5 * vals.std()))
         for idx, (pos, sim) in enumerate(sims):
+            gap = utterances[pos].start - utterances[pos - 1].end
             is_local_min = (
                 (idx == 0 or sim <= sims[idx - 1][1])
                 and (idx == len(sims) - 1 or sim <= sims[idx + 1][1])
             )
-            if is_local_min and sim <= thresh:
+            if (is_local_min and sim <= thresh) or (gap >= 0.45 and sim <= thresh + 0.04):
                 boundaries.add(pos)
 
     return boundaries
+
+
+def _expand_story_bounds(
+    utterances: list[Utterance],
+    i: int,
+    j: int,
+    topic_bounds: set[int],
+    eff_min: float,
+    eff_max: float,
+) -> tuple[int, int]:
+    """Расширяет окно назад до начала темы/паузы >=0.45с и вперёд до конца предложения."""
+    n = len(utterances)
+    bi, bj = i, j
+    while bi > 0 and bi not in topic_bounds:
+        gap = utterances[bi].start - utterances[bi - 1].end
+        if gap >= 0.45:
+            break
+        if utterances[bj].end - utterances[bi - 1].start > eff_max:
+            break
+        bi -= 1
+    while bj < n - 1 and not utterances[bj].ends_sentence:
+        if (bj + 1) in topic_bounds:
+            break
+        if utterances[bj + 1].end - utterances[bi].start > eff_max:
+            break
+        bj += 1
+    if utterances[bj].end - utterances[bi].start < eff_min:
+        return i, j
+    return bi, bj
+
+
+def extract_hook_text(
+    clip_text: str,
+    embedder: EmbedderProto | None = None,
+    *,
+    max_words: int = 7,
+    max_chars: int = 44,
+) -> str:
+    """Извлекает короткий цепляющий заголовок (3-7 слов, до ~44 симв.) из текста клипа."""
+    raw = re.sub(r"\s+", " ", str(clip_text or "")).strip()
+    if not raw:
+        return ""
+    sents = [s.strip() for s in re.split(r"(?<=[.!?…])\s+", raw) if s.strip()]
+    if not sents:
+        return local_analyze.extract_hook_text_heuristic(raw, max_words=max_words, max_chars=max_chars)
+    if embedder is not None and len(sents) > 1:
+        try:
+            s_vecs = embedder.encode(sents, prefix="passage: ")
+            h_anc = embedder.encode(HOOK_QUERIES, prefix="query: ")
+            best_idx = 0
+            best_sc = -1e9
+            for idx, s in enumerate(sents):
+                sim = _cos_max(s_vecs[idx], h_anc)
+                bonus = 0.15 if "?" in s else 0.0
+                bonus += 0.08 if "!" in s else 0.0
+                bonus += 0.10 if re.search(r"\d+", s) else 0.0
+                pen = _hook_penalty_and_bonus(s)
+                sc = sim + bonus + pen * 0.4
+                if sc > best_sc:
+                    best_sc = sc
+                    best_idx = idx
+            return local_analyze.extract_hook_text_heuristic(
+                sents[best_idx], max_words=max_words, max_chars=max_chars
+            )
+        except Exception:
+            pass
+    return local_analyze.extract_hook_text_heuristic(raw, max_words=max_words, max_chars=max_chars)
 
 
 def _clean_word_tokens(text: str) -> list[str]:
@@ -320,6 +388,9 @@ def find_smart_clips(
             end_score = _ending_score(utterances[j], next_gap)
 
             total_01 = 0.30 * hook_score + 0.35 * sem_score + 0.20 * audio_score + 0.15 * end_score
+            # Бонус за законченную арку: завязка/вопрос + кульминация/вывод
+            if ("?" in h_txt or hook_score >= 0.50) and sem_score >= 0.45 and (audio_score >= 0.50 or end_score >= 0.65):
+                total_01 = min(1.0, total_01 + 0.06)
             # Лёгкий бонус за старт ровно на границе смены темы
             if best_i in topic_bounds:
                 total_01 = min(1.0, total_01 + 0.05)
@@ -351,8 +422,9 @@ def find_smart_clips(
                     break
                 if score_100 < score_floor:
                     continue
-                start_sec = max(0.0, utterances[i].start - 0.15)
-                end_sec = min(duration, utterances[j].end + 0.25)
+                ei, ej = _expand_story_bounds(utterances, i, j, topic_bounds, eff_min, eff_max)
+                start_sec = max(0.0, utterances[ei].start - 0.15)
+                end_sec = min(duration, utterances[ej].end + 0.25)
                 if end_sec - start_sec < 8.0:
                     continue
 
@@ -371,8 +443,9 @@ def find_smart_clips(
                     continue
 
                 seg = splitter.Segment(round(start_sec, 3), round(end_sec, 3))
-                title = _make_clip_title(utterances, i, j)
-                full_text = " ".join(u.text for u in utterances[i : j + 1]).strip()
+                title = _make_clip_title(utterances, ei, ej)
+                full_text = " ".join(u.text for u in utterances[ei : ej + 1]).strip()
+                hook_txt = extract_hook_text(full_text, embedder=embedder)
                 selected.append(
                     local_analyze.Candidate(
                         start=seg.start,
@@ -381,6 +454,7 @@ def find_smart_clips(
                         parts={"engine": "e5_smart"},
                         title=title,
                         text=full_text,
+                        hook_text=hook_txt,
                     )
                 )
                 selected_vecs.append(c_centered)

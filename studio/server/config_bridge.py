@@ -21,7 +21,7 @@ def default_studio_config() -> dict:
         "timecodes": "00:01:10-00:01:55\n00:03:00-00:03:45",
         "ai_count": 5,
         "hybrid": True,
-        "crop_mode": "blur",                # center | blur | auto | split
+        "crop_mode": "blur",                # center | blur | auto | split | full_retention
         "cam_top": True,
         "cam_pct": 35,
         "webcam_region": [0.69, 0.66, 0.30, 0.33],
@@ -29,6 +29,9 @@ def default_studio_config() -> dict:
         "separator": False,
         "sep_color": "white",
         "retention_preset": "",             # '' | ring_escape | duplicator_traps | ...
+        "retention_video": "random",        # '' | 'random' | '<filename>'
+        "retention_videos": [],             # список выбранных имён файлов залипалок
+        "retention_height_pct": 50,         # 35..65 (%)
         "audio_stream_index": None,
         "movie_autocrop": True,
         "movie_split_mode": "parts",        # highlights | parts
@@ -70,6 +73,18 @@ def default_studio_config() -> dict:
         "hook_size": 64,
         "hook_color": "#FFFFFF",
         "hook_y": 220,
+        "hook_x_pct": 50.0,
+        "hook_y_pct": 20.0,
+        "hook_font_size": 58,
+        "hook_font_name": "Montserrat ExtraBold",
+        "hook_text_color": "#FFFFFF",
+        "hook_bg_style": "dark_box",
+        "hook_bg_color": "#000000",
+        "hook_bg_opacity": 0.75,
+        "hook_outline_width": 3,
+        "hook_duration_sec": 3.5,
+        "hook_max_width_pct": 84,
+        "hook_uppercase": False,
     }
 
 
@@ -134,14 +149,19 @@ def build_banner_settings(cfg: dict) -> BannerSettings | None:
         scale_pct=max(10, min(100, int(cfg.get("banner_scale", 60)))),
         key_mode=bg_mode,
         key_similarity=max(0.01, min(0.80, float(cfg.get("banner_key_similarity", 0.22)))),
-        key_blend=max(0.0, min(0.60, float(cfg.get("banner_key_blend", 0.08)))),
+        key_blend=max(0.0, min(0.50, float(cfg.get("banner_key_blend", 0.08)))),
         pause_video=pause_video,
         pause_at_sec=pause_at_sec,
     )
 
 
-def _normalize_crop_mode(raw: Any) -> str:
+def _normalize_crop_mode(raw: Any, layout_raw: Any = None) -> str:
+    lval = str(layout_raw or "").strip().lower()
+    if lval == "full_retention":
+        return "full_retention"
     val = str(raw or "blur").strip().lower()
+    if val in ("full_retention", "фулл + залипалка"):
+        return "full_retention"
     if val in ("split", "split_cam", "webcam", "webcam_split", "вебка", "вебка + экран"):
         return "split"
     if val in ("auto", "smart", "face"):
@@ -152,7 +172,7 @@ def _normalize_crop_mode(raw: Any) -> str:
 
 
 def build_split_settings(cfg: dict) -> SplitSettings | None:
-    if _normalize_crop_mode(cfg.get("crop_mode")) != "split":
+    if _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout")) != "split":
         return None
     reg = cfg.get("webcam_region") or [0.69, 0.66, 0.30, 0.33]
     if not isinstance(reg, (list, tuple)) or len(reg) != 4:
@@ -187,7 +207,7 @@ def build_job_config(
         pipeline_source_mode = "video"
 
     is_movies = pipeline_source_mode == "movies"
-    crop_mode_raw = _normalize_crop_mode(cfg.get("crop_mode"))
+    crop_mode_raw = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
     if is_movies and crop_mode_raw == "split":
         crop_mode_raw = "blur"
 
@@ -197,6 +217,17 @@ def build_job_config(
         if ret_raw in retention_bg.RETENTION_PRESET_IDS
         else None
     )
+    ret_video = str(cfg.get("retention_video") if cfg.get("retention_video") is not None else "random").strip()
+    raw_ret_videos = cfg.get("retention_videos")
+    ret_videos: list[str] = (
+        [str(x).strip() for x in raw_ret_videos if str(x or "").strip()]
+        if isinstance(raw_ret_videos, (list, tuple))
+        else []
+    )
+    try:
+        ret_height_pct = max(35, min(65, int(cfg.get("retention_height_pct", 50))))
+    except (TypeError, ValueError):
+        ret_height_pct = 50
     split_settings = None if is_movies else build_split_settings(cfg)
     raw_audio_idx = cfg.get("audio_stream_index")
     try:
@@ -265,7 +296,20 @@ def build_job_config(
         subs_enabled=subs_enabled,
         sub_model=str(os.environ.get("WHISPER_MODEL") or cfg.get("sub_model") or "auto"),
         sub_lang=cfg.get("sub_lang") or None,
-        ai_count=max(1, min(200, int(cfg.get("ai_count") or 5))),
+        ai_count=max(
+            1,
+            min(
+                200,
+                int(
+                    (overrides.get("ai_count") if overrides else None)
+                    or (overrides.get("clips_count") if overrides else None)
+                    or studio_cfg.get("clips_count")
+                    or studio_cfg.get("num_clips")
+                    or cfg.get("ai_count")
+                    or 5
+                ),
+            ),
+        ),
         hybrid=bool(cfg.get("hybrid", True)),
         ai_subs_mode=str(cfg.get("ai_subs_mode") or "Выкл"),
         glossary=str(cfg.get("glossary") or ""),
@@ -280,6 +324,18 @@ def build_job_config(
         hook_size=max(24, min(140, int(cfg.get("hook_size") or 64))),
         hook_color=str(cfg.get("hook_color") or "#FFFFFF"),
         hook_y=max(40, min(1860, int(cfg.get("hook_y") or 220))),
+        hook_x_pct=max(10.0, min(90.0, float(cfg.get("hook_x_pct", 50.0)))),
+        hook_y_pct=max(8.0, min(88.0, float(cfg.get("hook_y_pct", 20.0)))),
+        hook_font_size=max(28, min(110, int(cfg.get("hook_font_size") or cfg.get("hook_size") or 58))),
+        hook_font_name=str(cfg.get("hook_font_name") or "Montserrat ExtraBold"),
+        hook_text_color=str(cfg.get("hook_text_color") or cfg.get("hook_color") or "#FFFFFF"),
+        hook_bg_style=str(cfg.get("hook_bg_style") or "dark_box"),
+        hook_bg_color=str(cfg.get("hook_bg_color") or "#000000"),
+        hook_bg_opacity=max(0.0, min(1.0, float(cfg.get("hook_bg_opacity", 0.75)))),
+        hook_outline_width=max(0, min(8, int(cfg.get("hook_outline_width", 3)))),
+        hook_duration_sec=max(1.5, min(10.0, float(cfg.get("hook_duration_sec", 3.5)))),
+        hook_max_width_pct=max(50, min(96, int(cfg.get("hook_max_width_pct", 84)))),
+        hook_uppercase=bool(cfg.get("hook_uppercase", False)),
         source_mode=pipeline_source_mode,
         split=split_settings,
         auto_detect_webcam=(not is_movies and crop_mode_raw == "split" and not bool(cfg.get("webcam_locked"))),
@@ -299,6 +355,9 @@ def build_job_config(
         whisper_threads=w_threads,
         ram_warning=ram_warning,
         retention_preset=retention_preset,
+        retention_video=ret_video,
+        retention_videos=ret_videos,
+        retention_height_pct=ret_height_pct,
         audio_stream_index=audio_stream_index,
         movie_autocrop=is_movies and bool(cfg.get("movie_autocrop", True)),
         movie_split_mode=str(cfg.get("movie_split_mode") or "parts") if is_movies else "highlights",

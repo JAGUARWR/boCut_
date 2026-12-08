@@ -6,6 +6,7 @@ interface Props {
   config: StudioConfig;
   assets: AssetsInfo | null;
   compact?: boolean;
+  sampleHookText?: string;
   onChange?: (patch: Partial<StudioConfig>) => void;
 }
 
@@ -18,10 +19,11 @@ const ACCENT_HEX: Record<string, string> = {
   "Красный": "#F87171",
 };
 
-export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = false, onChange }) => {
+export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = false, sampleHookText, onChange }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [draggingBadge, setDraggingBadge] = useState(false);
   const [draggingBanner, setDraggingBanner] = useState(false);
+  const [draggingHook, setDraggingHook] = useState(false);
   const [bannerMediaUrl, setBannerMediaUrl] = useState<string | null>(null);
   const [bannerPreviewUrl, setBannerPreviewUrl] = useState<string | null>(null);
   const [bannerUpdating, setBannerUpdating] = useState(false);
@@ -39,6 +41,18 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
     (r) => r.id === config.retention_preset
   );
   const hasRetention = Boolean(config.retention_preset);
+  const isFullRetention = config.crop_mode === "full_retention";
+  const retHeightPct = Math.max(35, Math.min(65, Math.round(Number(config.retention_height_pct ?? 50))));
+  const retList = assets?.retentions || [];
+  const selectedRetList = Array.isArray(config.retention_videos)
+    ? config.retention_videos.filter((x) => Boolean(x))
+    : [];
+  const retKey = String(selectedRetList[0] || config.retention_video || "random").trim();
+  const retVideoUrl =
+    retKey === "random"
+      ? retList[0]?.url
+      : retList.find((r) => r.name === retKey)?.url ||
+        (retKey ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
   const isSplitCam = config.crop_mode === "split" && config.source_mode !== "movies";
 
   const marginV = Math.max(40, Math.min(900, Number(config.sub_margin_v ?? 400)));
@@ -59,9 +73,12 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   const bannerIsVideo = bannerAsset?.is_video ?? ["mp4", "webm", "mov", "mkv", "avi"].includes(bannerExt);
   const rawBgMode = config.banner_bg_mode || (config.banner_key_mode === "off" ? "none" : config.banner_key_mode) || "none";
   const bannerBgMode = (rawBgMode as string) === "off" ? "none" : rawBgMode;
-  const bannerSim = Number(config.banner_key_similarity ?? 0.22);
+  const bannerSim = Number(config.banner_key_similarity ?? (bannerBgMode === "black" ? 0.12 : 0.20));
   const bannerBlend = Number(config.banner_key_blend ?? 0.08);
   const needsKeyPreview = bannerBgMode === "green" || bannerBgMode === "black";
+  const keyParamsRef = useRef({ sim: bannerSim, blend: bannerBlend, bgMode: bannerBgMode });
+  keyParamsRef.current = { sim: bannerSim, blend: bannerBlend, bgMode: bannerBgMode };
+  const redrawPausedRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!bannerFileKey || (needsKeyPreview && !bannerIsVideo)) {
@@ -145,16 +162,19 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
             setBannerLoadError(true);
           }
         });
-    }, 250);
+    }, 150);
     return () => {
       window.clearTimeout(timer);
       ctrl.abort();
     };
   }, [bannerFileKey, needsKeyPreview, bannerIsVideo, keyCanvasFallback, bannerBgMode, bannerSim, bannerBlend]);
 
-  // Живая вырезка фона (зелёного/чёрного) для видео-баннеров на <canvas> без фриза анимации
+  // Живая вырезка фона (зелёного/чёрного) для видео-баннеров на <canvas> без перезапуска видео
   useEffect(() => {
-    if (!bannerIsVideo || !needsKeyPreview || !bannerMediaUrl || keyCanvasFallback) return;
+    if (!bannerIsVideo || !needsKeyPreview || !bannerMediaUrl || keyCanvasFallback) {
+      redrawPausedRef.current = null;
+      return;
+    }
     let rafId = 0;
     let stopped = false;
     let hasDrawnFrame = false;
@@ -171,97 +191,109 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
       (0.5 * r - 0.418688 * g - 0.081312 * b) / 255,
     ];
 
-    const renderFrame = () => {
-      if (stopped) return;
+    const drawKeyedFrame = () => {
       const video = keyVideoRef.current;
       const canvas = keyCanvasRef.current;
-      if (video && canvas && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-        const targetW = Math.min(360, video.videoWidth);
-        const targetH = Math.max(1, Math.round((video.videoHeight / video.videoWidth) * targetW));
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
-        }
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (ctx) {
-          try {
-            ctx.drawImage(video, 0, 0, targetW, targetH);
-            const frame = ctx.getImageData(0, 0, targetW, targetH);
-            const d = frame.data;
+      if (!video || !canvas || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+        return;
+      }
+      const targetW = Math.min(360, video.videoWidth);
+      const targetH = Math.max(1, Math.round((video.videoHeight / video.videoWidth) * targetW));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
+      try {
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+        const frame = ctx.getImageData(0, 0, targetW, targetH);
+        const d = frame.data;
+        const { sim: rawSim, blend: rawBlend, bgMode: curMode } = keyParamsRef.current;
+        const sim = Math.max(0.01, Math.min(0.8, rawSim));
+        const blend = Math.max(0.0, Math.min(0.5, rawBlend));
 
-            if (bannerBgMode === "green") {
-              if (!detectedKeyUv) {
-                const corners = [
-                  2 * targetW + 2,
-                  2 * targetW + Math.max(0, targetW - 3),
-                  Math.max(0, targetH - 3) * targetW + 2,
-                  Math.max(0, targetH - 3) * targetW + Math.max(0, targetW - 3),
-                ];
-                let sr = 0;
-                let sg = 0;
-                let sb = 0;
-                let cnt = 0;
-                for (const idx of corners) {
-                  const off = idx * 4;
-                  if (off + 3 < d.length && d[off + 3] > 0 && d[off + 1] > d[off] + 20 && d[off + 1] > d[off + 2] + 20) {
-                    sr += d[off];
-                    sg += d[off + 1];
-                    sb += d[off + 2];
-                    cnt += 1;
-                  }
-                }
-                const [kr, kg, kb] = cnt > 0 ? [sr / cnt, sg / cnt, sb / cnt] : [0, 177, 64];
-                detectedKeyUv = rgbToUv(kr, kg, kb);
-              }
-              const [ku, kv] = detectedKeyUv;
-              const sim = Math.max(0.05, bannerSim || 0.22);
-              const blend = Math.max(0.01, bannerBlend || 0.08);
-              for (let i = 0; i < d.length; i += 4) {
-                const r = d[i];
-                const g = d[i + 1];
-                const b = d[i + 2];
-                const [u, v] = rgbToUv(r, g, b);
-                const dist = Math.hypot(u - ku, v - kv);
-                if (dist < sim) {
-                  d[i + 3] = 0;
-                } else if (dist < sim + blend) {
-                  d[i + 3] = Math.round(((dist - sim) / blend) * 255);
-                  if (g > Math.max(r, b)) {
-                    d[i + 1] = Math.min(g, Math.round((r + b) * 0.5 + 10));
-                  }
-                }
-              }
-            } else {
-              const blackThresh = 0.12;
-              const blackBlend = 0.08;
-              for (let i = 0; i < d.length; i += 4) {
-                const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
-                if (lum < blackThresh) {
-                  d[i + 3] = 0;
-                } else if (lum < blackThresh + blackBlend) {
-                  d[i + 3] = Math.round(((lum - blackThresh) / blackBlend) * 255);
-                }
+        if (curMode === "green") {
+          if (!detectedKeyUv) {
+            const corners = [
+              2 * targetW + 2,
+              2 * targetW + Math.max(0, targetW - 3),
+              Math.max(0, targetH - 3) * targetW + 2,
+              Math.max(0, targetH - 3) * targetW + Math.max(0, targetW - 3),
+            ];
+            let sr = 0;
+            let sg = 0;
+            let sb = 0;
+            let cnt = 0;
+            for (const idx of corners) {
+              const off = idx * 4;
+              if (off + 3 < d.length && d[off + 3] > 0 && d[off + 1] > d[off] + 20 && d[off + 1] > d[off + 2] + 20) {
+                sr += d[off];
+                sg += d[off + 1];
+                sb += d[off + 2];
+                cnt += 1;
               }
             }
-            ctx.putImageData(frame, 0, 0);
-            hasDrawnFrame = true;
-          } catch {
-            stopped = true;
-            setKeyCanvasFallback(true);
-            return;
+            const [kr, kg, kb] = cnt > 0 ? [sr / cnt, sg / cnt, sb / cnt] : [0, 177, 64];
+            detectedKeyUv = rgbToUv(kr, kg, kb);
+          }
+          const [ku, kv] = detectedKeyUv;
+          for (let i = 0; i < d.length; i += 4) {
+            const r = d[i];
+            const g = d[i + 1];
+            const b = d[i + 2];
+            const [u, v] = rgbToUv(r, g, b);
+            const dist = Math.hypot(u - ku, v - kv);
+            if (dist < sim) {
+              d[i + 3] = 0;
+            } else if (blend > 0 && dist < sim + blend) {
+              d[i + 3] = Math.round(((dist - sim) / blend) * 255);
+              if (g > Math.max(r, b)) {
+                d[i + 1] = Math.min(g, Math.round((r + b) * 0.5 + 10));
+              }
+            }
+          }
+        } else {
+          for (let i = 0; i < d.length; i += 4) {
+            const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+            if (lum < sim) {
+              d[i + 3] = 0;
+            } else if (blend > 0 && lum < sim + blend) {
+              d[i + 3] = Math.round(((lum - sim) / blend) * 255);
+            }
           }
         }
+        ctx.putImageData(frame, 0, 0);
+        hasDrawnFrame = true;
+      } catch {
+        stopped = true;
+        setKeyCanvasFallback(true);
       }
+    };
+
+    redrawPausedRef.current = drawKeyedFrame;
+
+    const renderFrame = () => {
+      if (stopped) return;
+      drawKeyedFrame();
       rafId = window.requestAnimationFrame(renderFrame);
     };
 
     rafId = window.requestAnimationFrame(renderFrame);
     return () => {
       stopped = true;
+      redrawPausedRef.current = null;
       window.clearTimeout(fallbackTimer);
       window.cancelAnimationFrame(rafId);
     };
-  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, keyCanvasFallback, bannerBgMode, bannerSim, bannerBlend]);
+  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, keyCanvasFallback]);
+
+  useEffect(() => {
+    const video = keyVideoRef.current;
+    if (video && video.paused && redrawPausedRef.current) {
+      redrawPausedRef.current();
+    }
+  }, [bannerSim, bannerBlend, bannerBgMode]);
 
   const updateBannerFromPointer = (clientY: number) => {
     if (!onChange || !stageRef.current) return;
@@ -273,8 +305,33 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
     });
   };
 
-  const hookY = Math.max(0, Math.min(1600, Number(config.hook_y ?? 220)));
-  const hookTopPct = Math.max(4, Math.min(72, (hookY / 1920) * 100));
+  const hookXPct = Math.max(10, Math.min(90, Number(config.hook_x_pct ?? 50)));
+  const hookYPct = Math.max(
+    8,
+    Math.min(88, Number(config.hook_y_pct ?? ((Math.max(0, Math.min(1600, Number(config.hook_y ?? 384))) / 1920) * 100)))
+  );
+  const hookFontPx = Math.max(10, Math.round((Number(config.hook_font_size ?? config.hook_size ?? 58) / 1080) * (compact ? 210 : 260)));
+  const hookBgStyle = config.hook_bg_style || "dark_box";
+  const hookBgOpacity = Math.max(0, Math.min(1, Number(config.hook_bg_opacity ?? 0.75)));
+  const hookMaxWidthPct = Math.max(50, Math.min(96, Number(config.hook_max_width_pct ?? 84)));
+  const hookDisplayRaw =
+    (sampleHookText && sampleHookText.trim()) ||
+    config.hook_text?.trim() ||
+    "Почему этот момент все пересматривают?";
+  const hookDisplayText = config.hook_uppercase ? hookDisplayRaw.toUpperCase() : hookDisplayRaw;
+
+  const updateHookFromPointer = (clientX: number, clientY: number) => {
+    if (!onChange || !stageRef.current) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    let rx = ((clientX - rect.left) / rect.width) * 100;
+    const ry = ((clientY - rect.top) / rect.height) * 100;
+    if (Math.abs(rx - 50) <= 2.5) rx = 50;
+    onChange({
+      hook_x_pct: Math.max(10, Math.min(90, Math.round(rx))),
+      hook_y_pct: Math.max(8, Math.min(88, Math.round(ry))),
+    });
+  };
 
   const retentionVer = assets?.retention_preview_version || "1";
 
@@ -321,14 +378,17 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
         onPointerMove={(e) => {
           if (draggingBadge) updateBadgeFromPointer(e.clientX, e.clientY);
           if (draggingBanner) updateBannerFromPointer(e.clientY);
+          if (draggingHook) updateHookFromPointer(e.clientX, e.clientY);
         }}
         onPointerUp={() => {
           setDraggingBadge(false);
           setDraggingBanner(false);
+          setDraggingHook(false);
         }}
         onPointerCancel={() => {
           setDraggingBadge(false);
           setDraggingBanner(false);
+          setDraggingHook(false);
         }}
         className={`relative aspect-[9/16] ${
           compact ? "w-[210px]" : "w-[260px]"
@@ -336,7 +396,47 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
       >
         {/* Основной кадр */}
         <div className="absolute inset-0 flex flex-col">
-          {isSplitCam ? (
+          {isFullRetention ? (
+            <>
+              <div
+                style={{ height: `${100 - retHeightPct}%` }}
+                className="relative bg-[#12151C] flex items-center justify-center overflow-hidden border-b border-white/10"
+              >
+                <div className="absolute inset-0 bg-[#1B1F2A]/60" />
+                <div className="relative w-full h-full flex items-center justify-center p-2">
+                  <div className="w-full aspect-video max-h-full bg-[#1E2430] border border-white/10 rounded flex flex-col items-center justify-center px-2">
+                    <span className="text-[11px] font-medium text-[#E5E7EB]">
+                      {config.source_mode === "movies" ? "Фильм целиком" : "Видео целиком"}
+                    </span>
+                    <span className="text-[10px] text-[#9CA3AF] mt-0.5">Без обрезки ({100 - retHeightPct}%)</span>
+                  </div>
+                </div>
+              </div>
+              <div
+                style={{ height: `${retHeightPct}%` }}
+                className="relative bg-[#0E1015] flex items-center justify-center overflow-hidden"
+              >
+                {retVideoUrl ? (
+                  <video
+                    key={retVideoUrl}
+                    src={retVideoUrl}
+                    muted
+                    loop
+                    autoPlay
+                    playsInline
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-[10px] text-[#6B7280] px-3 text-center">
+                    Загрузите видео-залипалку
+                  </span>
+                )}
+                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[10px] text-[#D1D5DB] tabular-nums">
+                  {retHeightPct}%
+                </span>
+              </div>
+            </>
+          ) : isSplitCam ? (
             <>
               <div
                 style={{ height: `${Math.max(20, Math.min(60, config.cam_pct || 35))}%` }}
@@ -446,16 +546,42 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
           </div>
         )}
 
-        {/* Заголовок-хук */}
+        {/* Заголовок-хук (перетаскиваемый мышкой) */}
         {config.hook_enabled && (
           <div
-            style={{
-              top: `${hookTopPct}%`,
-              color: config.hook_color || "#FFFFFF",
+            onPointerDown={(e) => {
+              if (!onChange) return;
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setDraggingHook(true);
             }}
-            className="absolute inset-x-3 -translate-y-1/2 z-20 text-center font-bold text-xs leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+            title={onChange ? "Перетащите хук мышкой по превью" : undefined}
+            style={{
+              left: `${hookXPct}%`,
+              top: `${hookYPct}%`,
+              maxWidth: `${hookMaxWidthPct}%`,
+              transform: "translate(-50%, -50%)",
+              fontSize: `${hookFontPx}px`,
+              fontFamily: config.hook_font_name || "Montserrat ExtraBold, sans-serif",
+              color: config.hook_text_color || config.hook_color || "#FFFFFF",
+              backgroundColor:
+                hookBgStyle === "none"
+                  ? "transparent"
+                  : hookBgStyle === "light_box"
+                  ? `rgba(255, 255, 255, ${hookBgOpacity})`
+                  : hookBgStyle === "accent_box"
+                  ? `rgba(250, 204, 21, ${hookBgOpacity})`
+                  : `rgba(0, 0, 0, ${hookBgOpacity})`,
+              textShadow:
+                hookBgStyle === "none"
+                  ? `0 1px ${Math.max(1, Number(config.hook_outline_width ?? 3))}px rgba(0,0,0,0.95)`
+                  : undefined,
+            }}
+            className={`absolute z-30 px-2 py-1 rounded-md text-center font-extrabold leading-tight break-words ${
+              onChange ? (draggingHook ? "cursor-grabbing ring-1 ring-white/60" : "cursor-grab hover:ring-1 hover:ring-white/40") : ""
+            }`}
           >
-            {config.hook_text?.trim() || "Заголовок ролика"}
+            {hookDisplayText}
           </div>
         )}
 

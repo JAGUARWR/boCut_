@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.4"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -378,6 +378,12 @@ def banners_dir() -> Path:
     if _data_mode():
         return user_data_dir() / "banners"
     return _REPO_ROOT / "assets" / "banners"
+
+
+def retentions_dir() -> Path:
+    d = user_data_dir() / "retentions"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def presets_path() -> Path:

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.7"
+  #define AppVersion "1.2.4"
 #endif
 
 [Setup]
@@ -32,6 +32,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\dist\boCut Studio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build_deps\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "..\build_deps\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
 Name: "{group}\boCut Studio"; Filename: "{app}\boCut Studio.exe"; WorkingDir: "{app}"
@@ -39,9 +41,32 @@ Name: "{group}\Удалить boCut Studio"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\boCut Studio"; Filename: "{app}\boCut Studio.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Установка системных библиотек Visual C++..."; Flags: runhidden waituntilterminated; Check: NeedVCRedist
+Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: "/silent /install"; StatusMsg: "Установка компонента интерфейса (WebView2)..."; Flags: runhidden waituntilterminated; Check: NeedWebView2
 Filename: "{app}\boCut Studio.exe"; Description: "{cm:LaunchProgram,boCut Studio}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function NeedVCRedist: Boolean;
+var
+  Installed: Cardinal;
+begin
+  Result := not (
+    RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed)
+    and (Installed = 1)
+  );
+end;
+
+function NeedWebView2: Boolean;
+var
+  Pv: string;
+begin
+  Result := not (
+    (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Pv) and (Pv <> ''))
+    or (RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Pv) and (Pv <> ''))
+    or (RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Pv) and (Pv <> ''))
+  );
+end;
+
 function IsAsciiString(const S: string): Boolean;
 var
   I: Integer;

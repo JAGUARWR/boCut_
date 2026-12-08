@@ -31,6 +31,7 @@ class TestLocalFallbackWithoutLlm(unittest.TestCase):
             job_cfg = pipeline.JobConfig(
                 src=str(vid),
                 mode="ai",
+                search_engine="fast",
                 ai_count=2,
                 hybrid=True,
                 subs_enabled=False,

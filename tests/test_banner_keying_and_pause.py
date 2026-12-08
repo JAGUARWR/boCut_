@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -263,3 +264,121 @@ class TestBannerKeyingAndPause(unittest.TestCase):
             self.assertEqual(passed_ov["banner_bg_mode"], "green")
             self.assertTrue(passed_ov["banner_pause_video"])
             self.assertEqual(passed_ov["banner_scale"], 70)
+
+    def test_filter_graph_custom_chromakey_sliders(self) -> None:
+        g_green = processor.build_filter_complex(
+            "center",
+            processor.BannerSettings(
+                path="b.mp4",
+                key_mode="green",
+                key_color="0x14C832",
+                key_similarity=0.11,
+                key_blend=0.04,
+            ),
+            banner_key_color="0x14C832",
+        )
+        self.assertIn("chromakey=0x14C832:0.110:0.040", g_green)
+        self.assertIn("despill=type=green", g_green)
+
+    def test_filter_graph_custom_lumakey_sliders(self) -> None:
+        g_black = processor.build_filter_complex(
+            "center",
+            processor.BannerSettings(
+                path="b.mp4",
+                key_mode="black",
+                key_similarity=0.07,
+                key_blend=0.03,
+            ),
+        )
+        self.assertIn("lumakey=threshold=0.070:tolerance=0.030", g_black)
+
+    def test_rerender_single_clip_preserves_custom_key_sliders(self) -> None:
+        import unittest.mock
+        from studio.server.db import StudioDB
+        from studio.server.jobs import JobManager
+
+        db = StudioDB(self.tmp / "rerender_sliders.db")
+        mgr = JobManager(db)
+
+        src = self.tmp / "src.mp4"
+        src.write_bytes(b"src")
+        banner_file = self.tmp / "banner.mp4"
+        banner_file.write_bytes(b"banner")
+        out_dir = self.tmp / "clips"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_mp4 = out_dir / "clip_00.mp4"
+        out_mp4.write_bytes(b"out")
+
+        proj = db.create_project(
+            "SliderTest",
+            str(src),
+            "video",
+            {
+                "crop_mode": "center",
+                "banner_file": str(banner_file),
+                "banner_bg_mode": "green",
+                "banner_key_similarity": 0.20,
+                "banner_key_blend": 0.08,
+            },
+        )
+        db.update_project(proj["id"], source_media_path=str(src), status="ready")
+        clips = db.replace_project_clips(
+            proj["id"],
+            [
+                {
+                    "index_num": 0,
+                    "title": "Clip 1",
+                    "start_sec": 0.0,
+                    "end_sec": 5.0,
+                    "rel_start_sec": 0.0,
+                    "rel_end_sec": 5.0,
+                    "status": "ready",
+                    "mp4_path": str(out_mp4),
+                    "overrides": {
+                        "banner_bg_mode": "green",
+                        "banner_key_similarity": 0.11,
+                        "banner_key_blend": 0.04,
+                    },
+                }
+            ],
+        )
+
+        captured_banners = []
+
+        def fake_render_clips(*args, **kwargs):
+            work_dir = Path(args[3])
+            out_file = work_dir / "clip_001.mp4"
+            out_file.write_bytes(b"rendered")
+            captured_banners.append(kwargs.get("banner"))
+            return [out_file]
+
+        with (
+            unittest.mock.patch("studio.server.jobs.processor.has_video_stream", return_value=True),
+            unittest.mock.patch("studio.server.jobs.render_clips", side_effect=fake_render_clips),
+            unittest.mock.patch("studio.server.jobs._make_thumb", return_value=""),
+        ):
+            mgr._rerender_single_clip_atomic(
+                db.get_project(proj["id"]),
+                db.get_clip(clips[0]["id"]),
+                src,
+                self.sysinfo,
+            )
+
+        self.assertEqual(len(captured_banners), 1)
+        banner_cfg = captured_banners[0]
+        self.assertIsNotNone(banner_cfg)
+        self.assertEqual(banner_cfg.key_mode, "green")
+        self.assertAlmostEqual(banner_cfg.key_similarity, 0.11, places=3)
+        self.assertAlmostEqual(banner_cfg.key_blend, 0.04, places=3)
+
+        banner_cfg.key_color = "0x14C832"
+        cmd = processor.build_command(
+            self.sysinfo.ffmpeg,
+            src,
+            Segment(0.0, 5.0),
+            out_mp4,
+            "center",
+            "libx264",
+            banner=banner_cfg,
+        )
+        self.assertIn(":0.110:0.040", " ".join(cmd))

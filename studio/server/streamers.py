@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -14,7 +15,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from core import downloader, paths, runtime
+from core import downloader, network, paths, runtime
 from studio.server.config_bridge import default_studio_config
 from studio.server.db import StudioDB
 from studio.server.jobs import JobManager
@@ -169,13 +170,30 @@ def _extract_twitch_name(channel_url: str) -> str:
     return parts[0] if parts else "Twitch"
 
 
+_TWITCH_NET_MARKERS = (
+    "connectionreseterror",
+    "10054",
+    "unable to download json metadata",
+    "httpsconnectionpool",
+    "remotedisconnected",
+    "timed out",
+    "connection aborted",
+)
+
+
+def _is_twitch_network_error(err_text: str) -> bool:
+    low = (err_text or "").lower()
+    return any(m in low for m in _TWITCH_NET_MARKERS)
+
+
 def fetch_twitch_latest_vod(
     channel_url: str,
     subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
 ) -> dict[str, str] | None:
     videos_url = _normalize_twitch_videos_url(channel_url)
-    proxy = downloader._system_proxy()
+    proxy = network.resolve_active_proxy(probe_local=True)
     common_args = [
+        "--force-ipv4",
         "--flat-playlist",
         "--playlist-end", "5",
         "-J",
@@ -197,23 +215,35 @@ def fetch_twitch_latest_vod(
         else:
             cmd = [sys.executable, "-m", "yt_dlp", *common_args]
 
-    if subprocess_runner is not None:
-        proc = subprocess_runner(cmd)
-    else:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=45,
-            **runtime.subprocess_hidden_kwargs(),
-        )
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "")[-300:]
-        raise RuntimeError(f"yt-dlp Twitch error: {err}")
+    proc = None
+    err_decoded = ""
+    for attempt in range(2):
+        if subprocess_runner is not None:
+            proc = subprocess_runner(cmd)
+        else:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=False,
+                timeout=45,
+                **runtime.subprocess_hidden_kwargs(),
+            )
+        if proc.returncode == 0:
+            break
+        err_decoded = downloader.decode_subprocess_bytes(proc.stderr or proc.stdout or b"")
+        if attempt == 0 and _is_twitch_network_error(err_decoded):
+            time.sleep(2.0)
+            continue
+        break
 
-    data = json.loads(proc.stdout or "{}")
+    assert proc is not None
+    if proc.returncode != 0:
+        if _is_twitch_network_error(err_decoded):
+            raise RuntimeError("Нет связи с Twitch (обрыв сети / DPI) — включите VPN или нажмите «Починить»")
+        raise RuntimeError(f"yt-dlp Twitch error: {err_decoded[-300:]}")
+
+    stdout_text = downloader.decode_subprocess_bytes(proc.stdout or b"")
+    data = json.loads(stdout_text or "{}")
     entries = data.get("entries")
     if entries is None:
         entries = [data] if data.get("id") else []

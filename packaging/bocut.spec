@@ -73,6 +73,10 @@ for rel_file, rel_dst in (
     if p.is_file():
         datas.append((str(p), rel_dst))
 
+build_models_dir = ROOT_DIR / "build_models"
+if build_models_dir.is_dir():
+    datas.append((str(build_models_dir), "models"))
+
 bin_dir = SPEC_DIR / "bin"
 if bin_dir.is_dir():
     for exe_name in ("ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe", "deno.exe"):

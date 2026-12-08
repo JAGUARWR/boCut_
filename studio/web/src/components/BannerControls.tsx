@@ -37,6 +37,9 @@ export const BannerControls: React.FC<Props> = ({
       : fallback.banner_bg_mode) ??
     "none"
   ) as "none" | "green" | "black" | "black_screen";
+  const defaultSim = bgMode === "black" ? 0.12 : 0.20;
+  const similarity = Number(value.banner_key_similarity ?? fallback.banner_key_similarity ?? defaultSim);
+  const blend = Number(value.banner_key_blend ?? fallback.banner_key_blend ?? 0.08);
 
   const selectedAsset = banners.find((b) => b.name === bannerFile) || null;
   const hasAudio = Boolean(selectedAsset?.has_audio);
@@ -123,11 +126,19 @@ export const BannerControls: React.FC<Props> = ({
                 value={bgMode}
                 onChange={(e) => {
                   const nextBg = e.target.value as "none" | "green" | "black" | "black_screen";
-                  onChange({
+                  const nextPatch: Partial<StudioConfig> = {
                     banner_bg_mode: nextBg,
                     banner_key_mode:
                       nextBg === "green" ? "green" : nextBg === "black" || nextBg === "black_screen" ? "black" : "off",
-                  });
+                  };
+                  if (nextBg === "green") {
+                    nextPatch.banner_key_similarity = 0.20;
+                    nextPatch.banner_key_blend = Number(value.banner_key_blend ?? fallback.banner_key_blend ?? 0.08);
+                  } else if (nextBg === "black") {
+                    nextPatch.banner_key_similarity = 0.12;
+                    nextPatch.banner_key_blend = Number(value.banner_key_blend ?? fallback.banner_key_blend ?? 0.08);
+                  }
+                  onChange(nextPatch);
                 }}
                 className="w-full bg-[#111113] border border-white/[0.07] rounded-lg px-2.5 py-1.5 text-xs text-[#F4F4F5]"
               >
@@ -139,6 +150,46 @@ export const BannerControls: React.FC<Props> = ({
               </select>
             </div>
           </div>
+
+          {(bgMode === "green" || bgMode === "black") && (
+            <div className="p-2.5 rounded-lg bg-[#111113] border border-white/[0.07] space-y-2">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="flex justify-between text-[11px] mb-1 tabular-nums">
+                    <span className="text-[#A1A1AA]">Чувствительность</span>
+                    <span className="text-[#F4F4F5]">{similarity.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.45}
+                    step={0.01}
+                    value={Math.max(0.05, Math.min(0.45, similarity))}
+                    onChange={(e) => onChange({ banner_key_similarity: Number(e.target.value) })}
+                    className="w-full"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[11px] mb-1 tabular-nums">
+                    <span className="text-[#A1A1AA]">Мягкость краёв</span>
+                    <span className="text-[#F4F4F5]">{blend.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.0}
+                    max={0.25}
+                    step={0.01}
+                    value={Math.max(0.0, Math.min(0.25, blend))}
+                    onChange={(e) => onChange({ banner_key_blend: Number(e.target.value) })}
+                    className="w-full"
+                  />
+                </div>
+              </div>
+              <div className="text-[11px] text-[#71717A]">
+                Если съедает сам баннер — уменьшите чувствительность. Остался контур — добавьте мягкость краёв
+              </div>
+            </div>
+          )}
 
           {bannerMode !== "loop" && (
             <div className="p-2.5 rounded-lg bg-[#111113] border border-white/[0.07] space-y-2.5">

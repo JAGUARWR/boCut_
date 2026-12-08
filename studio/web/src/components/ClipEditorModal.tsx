@@ -17,6 +17,8 @@ import { api } from "../api";
 import type { AssetsInfo, Clip, ClipWord, StudioConfig } from "../types";
 import { isProfaneRu } from "../utils/profanity";
 import { BannerControls } from "./BannerControls";
+import { HookControls } from "./HookControls";
+import { RetentionVideoControls } from "./RetentionVideoControls";
 
 interface Props {
   clipId: string | null;
@@ -111,7 +113,11 @@ export const ClipEditorModal: React.FC<Props> = ({
         setMaxEnd(data.max_end);
         setFragOffset(data.frag_offset || 0);
         setWords(data.words || []);
-        setOverrides(data.overrides || {});
+        const loadedOv = { ...(data.overrides || {}) };
+        if (!loadedOv.hook_text && data.clip.hook_text) {
+          loadedOv.hook_text = data.clip.hook_text;
+        }
+        setOverrides(loadedOv);
         setVideoUrl(data.video_url);
         setSourceVideoUrl(data.source_video_url);
         setUseSourceVideo(Boolean(data.source_video_url));
@@ -588,6 +594,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                       <option value="blur">Размытый фон</option>
                       <option value="center">Центр</option>
                       <option value="split">Вебка + экран</option>
+                      <option value="full_retention">Фулл + Залипалка</option>
                     </select>
                   </div>
                   <div>
@@ -625,6 +632,17 @@ export const ClipEditorModal: React.FC<Props> = ({
                     </select>
                   </div>
                 </div>
+
+                {String(overrides.crop_mode ?? globalConfig.crop_mode) === "full_retention" && (
+                  <RetentionVideoControls
+                    compact
+                    retentionVideo={String(overrides.retention_video ?? globalConfig.retention_video ?? "random")}
+                    retentionVideos={overrides.retention_videos ?? globalConfig.retention_videos}
+                    retentionHeightPct={Number(overrides.retention_height_pct ?? globalConfig.retention_height_pct ?? 50)}
+                    retentions={assets?.retentions || []}
+                    onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                  />
+                )}
 
                 <BannerControls
                   compact
@@ -704,26 +722,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                   </div>
                 )}
 
-                <div className="pt-1 border-t border-white/[0.07]/70">
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Надпись сверху (индивид. хук)
-                    </label>
-                    <input
-                      type="text"
-                      value={String(overrides.hook_text ?? globalConfig.hook_text ?? "")}
-                      onChange={(e) =>
-                        setOverrides((prev) => ({
-                          ...prev,
-                          hook_enabled: Boolean(e.target.value.trim()),
-                          hook_text: e.target.value,
-                        }))
-                      }
-                      placeholder="Пусто = как в настройках"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-white/[0.07] text-xs text-slate-100"
-                    />
-                  </div>
-                </div>
+                <HookControls
+                  compact
+                  mode="editor"
+                  value={overrides}
+                  fallback={globalConfig}
+                  fonts={assets?.fonts}
+                  onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                />
 
                 <div className="text-[11px] text-slate-400 leading-relaxed">
                   Подсказка: кликните по слову ниже, чтобы перемотать и поправить текст; <kbd className="px-1 rounded bg-[#1D2232]">Ctrl+клик</kbd> — запикать пиком (`***`), <kbd className="px-1 rounded bg-[#1D2232]">ПКМ</kbd> — скрыть из субтитров.

@@ -34,12 +34,17 @@ nuitka-crash-report.xml
 # Артефакты сборок (Nuitka/PyInstaller) — в открытую публикацию не попадают
 build/vendor/
 build/dist/
+build/
+build_deps/
+build_models/
 /dist/
 packaging/bin/
 packaging/Output/
 staged_app/
 desktop.build/
 desktop.dist/
+AGENT_REPORT.txt
+runtime_rules.cache.json
 
 # Studio web: зависимости игнорируем, собранный dist РАЗРЕШЁН (установка без Node.js)
 studio/web/node_modules/

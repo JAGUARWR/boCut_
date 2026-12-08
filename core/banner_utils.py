@@ -113,23 +113,19 @@ def build_banner_key_filter(
         return ""
 
     sim = max(0.01, min(0.80, float(similarity)))
-    bld = max(0.0, min(0.60, float(blend)))
+    bld = max(0.0, min(0.50, float(blend)))
 
     if mode == "green":
         # YUV chromakey + despill убирает зелёный рефлекс + отсечение остаточного шума альфы
         return (
             f"format=yuva420p,"
-            f"chromakey={key_color}:{sim:.2f}:{bld:.2f},"
+            f"chromakey={key_color}:{sim:.3f}:{bld:.3f},"
             f"despill=type=green:mix=0.5:expand=0,"
             f"lut=a='if(lt(val\\,20)\\,0\\,val)'"
         )
 
     if mode == "black":
-        # Дефолт при sim=0.22, bld=0.08 -> threshold=0.06, tolerance=0.06, softness=0.14
-        thr = max(0.01, min(0.45, round(sim * 0.27, 3)))
-        tol = max(0.01, min(0.40, round(sim * 0.27, 3)))
-        soft = max(0.02, min(0.50, round(bld + 0.06, 3)))
-        return f"format=yuva420p,lumakey=threshold={thr:.3f}:tolerance={tol:.3f}:softness={soft:.3f}"
+        return f"format=yuva420p,lumakey=threshold={sim:.3f}:tolerance={bld:.3f}"
 
     if mode == "black_screen":
         # Мягкий fade чёрного фона с сохранением свечения (screen-эффект)

@@ -81,7 +81,7 @@ class TestProcessorCommands(unittest.TestCase):
         banner = BannerSettings(path="b.mp4", position="top", offset_y=60,
                                 scale_pct=50, key_mode="green")
         graph = build_filter_complex("center", banner)
-        self.assertIn("chromakey=0x00B140:0.22:0.08", graph)
+        self.assertIn("chromakey=0x00B140:0.220:0.080", graph)
         self.assertIn("despill=type=green", graph)
         self.assertIn("scale=540:-2", graph)
         self.assertIn("y=max(220\\,min(60\\,460-h/2))", graph)
