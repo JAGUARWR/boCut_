@@ -67,6 +67,7 @@ for rel_file, rel_dst in (
     ("assets/icon.ico", "assets"),
     ("assets/banners/demo_banner.png", "assets/banners"),
     ("assets/banners/README.md", "assets/banners"),
+    ("runtime_rules.json", "."),
 ):
     p = ROOT_DIR / rel_file
     if p.is_file():
