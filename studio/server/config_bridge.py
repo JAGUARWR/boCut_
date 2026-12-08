@@ -61,6 +61,7 @@ def default_studio_config() -> dict:
         "banner_key_similarity": 0.22,
         "banner_key_blend": 0.08,
         "banner_pause_video": None,         # None = auto (True для timed с озвучкой)
+        "banner_pause_at_sec": None,        # None = авто (середина), либо конкретная секунда паузы
         "banner_duck": 0.20,
         "hook_enabled": False,
         "hook_text": "",
@@ -115,6 +116,15 @@ def build_banner_settings(cfg: dict) -> BannerSettings | None:
             pause_video = False
     else:
         pause_video = bool(pause_cfg)
+    raw_pause_at = cfg.get("banner_pause_at_sec")
+    pause_at_sec: float | None = None
+    if raw_pause_at not in (None, ""):
+        try:
+            parsed_pa = float(raw_pause_at)
+            if parsed_pa >= 0:
+                pause_at_sec = parsed_pa
+        except (TypeError, ValueError):
+            pause_at_sec = None
     return BannerSettings(
         path=str(bpath),
         position="center",
@@ -124,6 +134,7 @@ def build_banner_settings(cfg: dict) -> BannerSettings | None:
         key_similarity=max(0.01, min(0.80, float(cfg.get("banner_key_similarity", 0.22)))),
         key_blend=max(0.0, min(0.60, float(cfg.get("banner_key_blend", 0.08)))),
         pause_video=pause_video,
+        pause_at_sec=pause_at_sec,
     )
 
 
@@ -287,7 +298,7 @@ def build_job_config(
         audio_stream_index=audio_stream_index,
         movie_autocrop=is_movies and bool(cfg.get("movie_autocrop", True)),
         movie_split_mode=str(cfg.get("movie_split_mode") or "parts") if is_movies else "highlights",
-        movie_part_len=max(45.0, min(180.0, float(cfg.get("movie_part_len") or 75.0))),
+        movie_part_len=max(20.0, min(300.0, float(cfg.get("movie_part_len") or cfg.get("part_duration_sec") or 75.0))),
         movie_start_min=max(0.0, float(cfg.get("movie_start_min") or 0.0)),
         movie_start_part=max(1, int(cfg.get("part_start_number") or cfg.get("movie_start_part") or 1)),
         movie_part_badge=bool(

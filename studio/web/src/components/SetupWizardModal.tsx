@@ -123,6 +123,8 @@ export const SetupWizardModal: React.FC<Props> = ({
       const next = { ...prev, ...p };
       if (p.source_mode === "movies") {
         if (next.crop_mode === "split") next.crop_mode = "blur";
+        if (!next.movie_split_mode) next.movie_split_mode = "parts";
+        if (!next.movie_part_len) next.movie_part_len = 75;
         if (prev.source_mode !== "movies") {
           next.part_badge_enabled = true;
           next.movie_part_badge = true;
@@ -152,7 +154,14 @@ export const SetupWizardModal: React.FC<Props> = ({
     setLaunchError("");
     setLaunching(true);
     try {
-      await onLaunch(draft);
+      const payload: StudioConfig = { ...draft };
+      if (payload.source_mode === "movies" && (payload.movie_split_mode || "parts") === "parts") {
+        const partLen = Math.max(20, Math.min(300, Number(payload.movie_part_len) || 75));
+        payload.movie_split_mode = "parts";
+        payload.movie_part_len = partLen;
+        payload.clip_len = partLen;
+      }
+      await onLaunch(payload);
     } catch (e) {
       setLaunchError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -676,7 +685,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                         {(
                           [
                             ["parts", "Последовательно на части"],
-                            ["highlights", "ИИ-выборка моментов"],
+                            ["highlights", "Автопоиск моментов"],
                           ] as const
                         ).map(([m, label]) => (
                           <button
@@ -698,9 +707,14 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <input
                           type="number"
                           min={20}
-                          max={180}
+                          max={300}
                           value={draft.movie_part_len ?? 75}
-                          onChange={(e) => patch({ movie_part_len: Number(e.target.value) || 75 })}
+                          onChange={(e) => {
+                            const raw = Number(e.target.value);
+                            if (Number.isFinite(raw) && raw > 0) {
+                              patch({ movie_part_len: raw, clip_len: raw });
+                            }
+                          }}
                           className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6] tabular-nums"
                         />
                       </div>

@@ -26,6 +26,8 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   const [bannerPreviewUrl, setBannerPreviewUrl] = useState<string | null>(null);
   const [bannerUpdating, setBannerUpdating] = useState(false);
   const [bannerLoadError, setBannerLoadError] = useState(false);
+  const keyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const keyCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const accentHex =
     assets?.accents?.find((a) => a.name === config.sub_accent)?.hex ||
@@ -61,7 +63,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   const needsKeyPreview = bannerBgMode === "green" || bannerBgMode === "black";
 
   useEffect(() => {
-    if (!bannerFileKey || needsKeyPreview) {
+    if (!bannerFileKey || (needsKeyPreview && !bannerIsVideo)) {
       setBannerMediaUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return null;
@@ -95,10 +97,10 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
     return () => {
       ctrl.abort();
     };
-  }, [bannerFileKey, needsKeyPreview]);
+  }, [bannerFileKey, needsKeyPreview, bannerIsVideo]);
 
   useEffect(() => {
-    if (!bannerFileKey || !needsKeyPreview) {
+    if (!bannerFileKey || !needsKeyPreview || bannerIsVideo) {
       setBannerPreviewUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return null;
@@ -143,7 +145,97 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [bannerFileKey, needsKeyPreview, bannerBgMode, bannerSim, bannerBlend]);
+  }, [bannerFileKey, needsKeyPreview, bannerIsVideo, bannerBgMode, bannerSim, bannerBlend]);
+
+  // Живая вырезка фона (зелёного/чёрного) для видео-баннеров на <canvas> без фриза анимации
+  useEffect(() => {
+    if (!bannerIsVideo || !needsKeyPreview || !bannerMediaUrl) return;
+    let rafId = 0;
+    let stopped = false;
+    let detectedKey: [number, number, number] | null = null;
+
+    const renderFrame = () => {
+      if (stopped) return;
+      const video = keyVideoRef.current;
+      const canvas = keyCanvasRef.current;
+      if (video && canvas && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        const targetW = Math.min(360, video.videoWidth);
+        const targetH = Math.max(1, Math.round((video.videoHeight / video.videoWidth) * targetW));
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, targetW, targetH);
+          const frame = ctx.getImageData(0, 0, targetW, targetH);
+          const d = frame.data;
+          const sim = Math.max(0.05, bannerSim || 0.22);
+          const blend = Math.max(0.01, bannerBlend || 0.08);
+
+          if (bannerBgMode === "green") {
+            if (!detectedKey) {
+              const corners = [
+                2 * targetW + 2,
+                2 * targetW + Math.max(0, targetW - 3),
+                Math.max(0, targetH - 3) * targetW + 2,
+                Math.max(0, targetH - 3) * targetW + Math.max(0, targetW - 3),
+              ];
+              let sr = 0;
+              let sg = 0;
+              let sb = 0;
+              let cnt = 0;
+              for (const idx of corners) {
+                const off = idx * 4;
+                if (off + 2 < d.length && d[off + 1] > d[off] + 18 && d[off + 1] > d[off + 2] + 18) {
+                  sr += d[off];
+                  sg += d[off + 1];
+                  sb += d[off + 2];
+                  cnt += 1;
+                }
+              }
+              detectedKey = cnt > 0 ? [sr / cnt, sg / cnt, sb / cnt] : [0, 210, 0];
+            }
+            const [kr, kg, kb] = detectedKey;
+            for (let i = 0; i < d.length; i += 4) {
+              const r = d[i];
+              const g = d[i + 1];
+              const b = d[i + 2];
+              const dr = (r - kr) / 255;
+              const dg = (g - kg) / 255;
+              const db = (b - kb) / 255;
+              const dist = Math.sqrt(dr * dr + dg * dg + db * db) / 1.73205;
+              if (dist < sim) {
+                d[i + 3] = 0;
+              } else if (dist < sim + blend) {
+                d[i + 3] = Math.round(((dist - sim) / blend) * 255);
+                if (g > Math.max(r, b)) {
+                  d[i + 1] = Math.min(g, Math.round((r + b) * 0.55 + g * 0.1));
+                }
+              }
+            }
+          } else {
+            for (let i = 0; i < d.length; i += 4) {
+              const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+              if (lum < sim) {
+                d[i + 3] = 0;
+              } else if (lum < sim + blend) {
+                d[i + 3] = Math.round(((lum - sim) / blend) * 255);
+              }
+            }
+          }
+          ctx.putImageData(frame, 0, 0);
+        }
+      }
+      rafId = window.requestAnimationFrame(renderFrame);
+    };
+
+    rafId = window.requestAnimationFrame(renderFrame);
+    return () => {
+      stopped = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, bannerBgMode, bannerSim, bannerBlend]);
 
   const updateBannerFromPointer = (clientY: number) => {
     if (!onChange || !stageRef.current) return;
@@ -368,6 +460,28 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                 <div className="text-[10px] font-medium text-[#F4F4F5] truncate">{bannerFileKey}</div>
                 <div className="text-[9px] text-[#A1A1AA]">{bannerWidthPct}%</div>
               </div>
+            ) : needsKeyPreview && bannerIsVideo ? (
+              bannerMediaUrl ? (
+                <>
+                  <video
+                    ref={keyVideoRef}
+                    src={bannerMediaUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="hidden"
+                  />
+                  <canvas
+                    ref={keyCanvasRef}
+                    className="w-full h-auto block pointer-events-none"
+                  />
+                </>
+              ) : (
+                <div className="px-2 py-2 rounded border border-dashed border-white/20 bg-black/40 text-center text-[10px] text-[#A1A1AA]">
+                  Загружаем видео…
+                </div>
+              )
             ) : needsKeyPreview ? (
               bannerPreviewUrl ? (
                 <img

@@ -1,5 +1,5 @@
 import React from "react";
-import { RotateCcw, Upload, Volume2 } from "lucide-react";
+import { Upload, Volume2 } from "lucide-react";
 import type { BannerAsset, StudioConfig } from "../types";
 
 interface Props {
@@ -37,8 +37,6 @@ export const BannerControls: React.FC<Props> = ({
       : fallback.banner_bg_mode) ??
     "none"
   ) as "none" | "green" | "black" | "black_screen";
-  const similarity = Number(value.banner_key_similarity ?? fallback.banner_key_similarity ?? 0.22);
-  const blend = Number(value.banner_key_blend ?? fallback.banner_key_blend ?? 0.08);
 
   const selectedAsset = banners.find((b) => b.name === bannerFile) || null;
   const hasAudio = Boolean(selectedAsset?.has_audio);
@@ -142,69 +140,49 @@ export const BannerControls: React.FC<Props> = ({
             </div>
           </div>
 
-          {bgMode !== "none" && (
-            <div className="p-2.5 rounded-lg bg-[#111113] border border-white/[0.07] space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#A1A1AA]">Тонкая настройка краёв</span>
-                <button
-                  type="button"
-                  onClick={() => onChange({ banner_key_similarity: 0.22, banner_key_blend: 0.08 })}
-                  className="inline-flex items-center gap-1 text-[#A1A1AA] hover:text-[#F4F4F5] transition-colors"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Сброс
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <div className="flex justify-between text-[10px] text-[#71717A] mb-0.5 tabular-nums">
-                    <span>Чувствительность</span>
-                    <span>{similarity.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={0.55}
-                    step={0.01}
-                    value={similarity}
-                    onChange={(e) => onChange({ banner_key_similarity: Number(e.target.value) })}
-                    className="w-full"
-                  />
-                </div>
-                <div>
-                  <div className="flex justify-between text-[10px] text-[#71717A] mb-0.5 tabular-nums">
-                    <span>Мягкость краёв</span>
-                    <span>{blend.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.01}
-                    max={0.35}
-                    step={0.01}
-                    value={blend}
-                    onChange={(e) => onChange({ banner_key_blend: Number(e.target.value) })}
-                    className="w-full"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
           {bannerMode !== "loop" && (
-            <label className="flex items-start gap-2 text-xs text-[#F4F4F5] cursor-pointer p-2.5 rounded-lg bg-[#111113] border border-white/[0.07]">
-              <input
-                type="checkbox"
-                checked={pauseEnabled}
-                onChange={(e) => onChange({ banner_pause_video: e.target.checked })}
-                className="mt-0.5 rounded"
-              />
-              <div>
-                <div>Ставить видео на паузу во время баннера</div>
-                <div className="text-[11px] text-[#71717A]">
-                  Рекомендуется для баннеров с озвучкой — видео встанет на стоп-кадр и продолжится без потери речи
+            <div className="p-2.5 rounded-lg bg-[#111113] border border-white/[0.07] space-y-2.5">
+              <label className="flex items-start gap-2 text-xs text-[#F4F4F5] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pauseEnabled}
+                  onChange={(e) => onChange({ banner_pause_video: e.target.checked })}
+                  className="mt-0.5 rounded"
+                />
+                <div>
+                  <div>Ставить видео на паузу во время баннера</div>
+                  <div className="text-[11px] text-[#71717A]">
+                    Рекомендуется для баннеров с озвучкой — видео встанет на стоп-кадр и продолжится без потери речи
+                  </div>
                 </div>
-              </div>
-            </label>
+              </label>
+              {pauseEnabled && (
+                <div className="pt-1 border-t border-white/[0.06] flex items-center justify-between gap-3">
+                  <label className="text-[11px] text-[#A1A1AA]">
+                    Секунда паузы (необязательно)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    step={0.5}
+                    value={value.banner_pause_at_sec ?? ""}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (!raw) {
+                        onChange({ banner_pause_at_sec: null });
+                        return;
+                      }
+                      const num = Number(raw);
+                      if (Number.isFinite(num) && num >= 0) {
+                        onChange({ banner_pause_at_sec: num });
+                      }
+                    }}
+                    placeholder="Авто (середина)"
+                    className="w-36 bg-[#09090B] border border-white/[0.08] rounded-md px-2.5 py-1 text-xs text-[#F4F4F5] placeholder:text-[#71717A] tabular-nums"
+                  />
+                </div>
+              )}
+            </div>
           )}
 
           <div className="grid grid-cols-2 gap-3">

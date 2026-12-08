@@ -64,6 +64,7 @@ export interface StudioConfig {
   banner_key_similarity?: number;
   banner_key_blend?: number;
   banner_pause_video?: boolean | null;
+  banner_pause_at_sec?: number | null;
   banner_duck: number;
   hook_enabled: boolean;
   hook_text: string;

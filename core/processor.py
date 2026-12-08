@@ -41,6 +41,7 @@ class BannerSettings:
     key_similarity: float = 0.22
     key_blend: float = 0.08
     pause_video: bool = False
+    pause_at_sec: float | None = None
     key_color: str | None = None
 
 
@@ -882,6 +883,24 @@ class Renderer:
             )
 
 
+def resolve_banner_window(
+    clip_duration: float,
+    banner_duration: float,
+    local_words: list[tuple[float, float]] | None,
+    banner: BannerSettings | None,
+    **kwargs,
+) -> tuple[tuple[float, float] | None, str]:
+    """Определяет окно показа баннера: явную секунду паузы или автовыбор по речи."""
+    if banner is not None and banner.pause_video and banner.pause_at_sec is not None:
+        max_pause = max(0.2, float(clip_duration) - 0.5)
+        t_pause = max(0.2, min(float(banner.pause_at_sec), max_pause))
+        b_dur = max(0.2, float(banner_duration or 3.0))
+        return (round(t_pause, 3), round(t_pause + b_dur, 3)), "manual"
+    return banner_timing.compute_timed_banner_window(
+        clip_duration, banner_duration, local_words, **kwargs
+    )
+
+
 def render_clips(
     ffmpeg: str,
     input_path,
@@ -948,8 +967,8 @@ def render_clips(
                 local_words = [(w[0] - segment.start, w[1] - segment.start)
                                for w in banner_words
                                if w[0] < segment.end and w[1] > segment.start]
-            window, reason = banner_timing.compute_timed_banner_window(
-                segment.duration, banner_duration, local_words)
+            window, reason = resolve_banner_window(
+                segment.duration, banner_duration, local_words, banner)
             if window is None:
                 log(f"Клип {len(plans) + 1}: вставка пропущена ({reason})")
             plans.append(window)

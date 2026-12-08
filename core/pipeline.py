@@ -451,8 +451,8 @@ def run_job(
             if words:
                 local_words = [(w.start - s.start, w.end - s.start) for w in words
                                if w.start < s.end and w.end > s.start]
-            window, reason = banner_timing.compute_timed_banner_window(
-                s.duration, banner_duration, local_words,
+            window, reason = processor.resolve_banner_window(
+                s.duration, banner_duration, local_words, config.banner,
                 min_clip=config.banner_min_clip_sec,
                 window_start=config.banner_window_start,
                 window_end=config.banner_window_end,

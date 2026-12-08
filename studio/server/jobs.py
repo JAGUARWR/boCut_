@@ -1794,7 +1794,7 @@ class JobManager:
                 "crop_mode", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
                 "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
-                "banner_pause_video", "banner_duck",
+                "banner_pause_video", "banner_pause_at_sec", "banner_duck",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
                 "retention_preset", "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
                 "movie_part_badge", "part_badge_enabled", "part_badge_y", "part_badge_x_align",
@@ -1884,7 +1884,7 @@ class JobManager:
                     and float(w["end"]) > clip_start_orig
                     and float(w["start"]) < clip_end_orig
                 ]
-                win, _ = banner_timing.compute_timed_banner_window(clip_dur, dur, local_words)
+                win, _ = processor.resolve_banner_window(clip_dur, dur, local_words, job_cfg.banner)
                 timed_plans = [win]
 
             top_badge_arg: dict[str, Any] | str | None = None
