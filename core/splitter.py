@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from utils.system_check import run_hidden
@@ -16,6 +16,7 @@ MIN_TAIL_SECONDS = 5.0
 class Segment:
     start: float
     end: float
+    hook_text: str = field(default="", compare=False, repr=False)
 
     @property
     def duration(self) -> float:

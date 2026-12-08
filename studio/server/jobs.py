@@ -104,17 +104,31 @@ def _build_clip_ass(
     time_offset: float = 0.0,
     top_badge: str | None = None,
     timed_plan: tuple[float, float] | None = None,
+    hook_text_override: str | None = None,
 ) -> tuple[Path | None, Path | None]:
     """Собирает ASS-файл для одного клипа из сохранённых words_json без повторного Whisper."""
+    eff_hook_text = (hook_text_override if hook_text_override is not None else "").strip() or job_cfg.hook_text.strip()
     hook_cfg = (
         {
             "enabled": True,
-            "text": job_cfg.hook_text,
-            "size": job_cfg.hook_size,
-            "color": job_cfg.hook_color,
+            "text": eff_hook_text,
+            "size": job_cfg.hook_font_size or job_cfg.hook_size,
+            "font_size": job_cfg.hook_font_size or job_cfg.hook_size,
+            "font_name": job_cfg.hook_font_name or job_cfg.sub_font or "Montserrat ExtraBold",
+            "color": job_cfg.hook_text_color or job_cfg.hook_color,
+            "text_color": job_cfg.hook_text_color or job_cfg.hook_color,
             "y": job_cfg.hook_y,
+            "x_pct": job_cfg.hook_x_pct,
+            "y_pct": job_cfg.hook_y_pct,
+            "bg_style": job_cfg.hook_bg_style,
+            "bg_color": job_cfg.hook_bg_color,
+            "bg_opacity": job_cfg.hook_bg_opacity,
+            "outline_width": job_cfg.hook_outline_width,
+            "duration_sec": job_cfg.hook_duration_sec,
+            "max_width_pct": job_cfg.hook_max_width_pct,
+            "uppercase": job_cfg.hook_uppercase,
         }
-        if job_cfg.hook_enabled and job_cfg.hook_text.strip()
+        if job_cfg.hook_enabled and eff_hook_text
         else None
     )
 
@@ -1116,6 +1130,7 @@ class JobManager:
                         "mp4_path": str(prev["mp4_path"]) if prev_ready and prev else "",
                         "thumb_path": str(prev.get("thumb_path") or "") if prev_ready and prev else "",
                         "banner_window": meta.get("banner_window"),
+                        "hook_text": str(meta.get("hook_text") or ""),
                     })
                 if existing_by_idx and len(existing_by_idx) == len(items):
                     for it in items:
@@ -1321,8 +1336,9 @@ class JobManager:
             if not proj:
                 raise RuntimeError("Проект клипа не найден")
             sysinfo = check_system()
-            src_media = self._resolve_or_restore_project_source(
+            src_media, _sec_offset = self._resolve_clip_source_video(
                 proj,
+                clip,
                 sysinfo,
                 cancel_event=cancel_event,
             )
@@ -1333,6 +1349,7 @@ class JobManager:
                 sysinfo,
                 cancel_event=cancel_event,
                 renderer=renderer,
+                section_offset_sec=_sec_offset,
             )
         except CancelledError:
             mp4 = str((clip or {}).get("mp4_path") or "").strip()
@@ -1460,6 +1477,9 @@ class JobManager:
                 retention_preset=job_cfg.retention_preset,
                 retention_cache_dir=preview_dir / "retention_bg",
                 audio_stream_index=job_cfg.audio_stream_index,
+                retention_video=job_cfg.retention_video,
+                retention_videos=list(job_cfg.retention_videos or []),
+                retention_height_pct=job_cfg.retention_height_pct,
             )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
             final = preview_dir / filename
@@ -1774,6 +1794,90 @@ class JobManager:
         )
         return restored
 
+    def _resolve_clip_source_video(
+        self,
+        proj: dict,
+        clip: dict,
+        sysinfo,
+        *,
+        cancel_event: threading.Event | None = None,
+        status_cb=None,
+    ) -> tuple[Path, float]:
+        """Возвращает (путь_к_видео_клипа, section_offset_sec), строго учитывая сегмент VOD."""
+        c_start = float(clip.get("start_sec") or 0.0)
+        c_end = float(clip.get("end_sec") or c_start)
+        raw_rel = clip.get("rel_start_sec")
+        inferred_offset = max(0.0, c_start - float(raw_rel)) if raw_rel is not None else 0.0
+        explicit_offset = clip.get("section_offset_sec")
+        sec_offset = float(explicit_offset) if explicit_offset is not None else inferred_offset
+
+        # 1. Явный файл сегмента/исходника конкретного клипа
+        for key in ("source_section_path", "source_media_path"):
+            raw_p = str(clip.get(key) or "").strip()
+            if not raw_p:
+                continue
+            p = Path(raw_p)
+            if p.is_file() and p.stat().st_size > 0 and processor.has_video_stream(sysinfo.ffprobe, p):
+                return p, sec_offset
+
+        # 2. Поиск среди section_*.mp4 в рабочей папке проекта по метаданным/индексу клипа (никогда не подставляем чужой section_000!)
+        work_dir = _project_work_dir(proj["id"], proj)
+        src_dir = work_dir / "source"
+        clip_idx = int(clip.get("index_num") or 0)
+        cp = proj.get("checkpoint") or {}
+        cp_sections = cp.get("sections") or []
+        if isinstance(cp_sections, list):
+            for sec_meta in cp_sections:
+                if not isinstance(sec_meta, dict):
+                    continue
+                s0 = float(sec_meta.get("start_sec") or sec_meta.get("offset_sec") or 0.0)
+                s1 = float(sec_meta.get("end_sec") or 0.0)
+                sp = Path(str(sec_meta.get("path") or ""))
+                if s0 <= c_start + 0.5 and (s1 <= 0 or c_end <= s1 + 0.5):
+                    if sp.is_file() and processor.has_video_stream(sysinfo.ffprobe, sp):
+                        return sp, s0
+
+        for cand_dir in (work_dir, src_dir):
+            if not cand_dir.is_dir():
+                continue
+            exact_sec = cand_dir / f"section_{clip_idx:03d}.mp4"
+            if exact_sec.is_file() and processor.has_video_stream(sysinfo.ffprobe, exact_sec):
+                return exact_sec, sec_offset
+
+        has_any_sections = any(
+            d.is_dir() and any(d.glob("section_*.mp4"))
+            for d in (work_dir, src_dir)
+        )
+        is_vod_mode = str(proj.get("source_mode") or "") in ("stream", "stream_vod") or has_any_sections or sec_offset > 0.5
+        src_url = str(proj.get("source_url_or_path") or "").strip()
+        if is_vod_mode and src_url.lower().startswith(("http://", "https://")):
+            if status_cb:
+                status_cb(f"Докачиваю видеосегмент клипа #{clip_idx + 1}…")
+            dl_dir = work_dir / f"section_restore_{clip_idx:03d}"
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            job_cfg = build_job_config(src_url, proj.get("config") or {}, sysinfo, _project_out_dir(proj))
+            segs = [splitter.Segment(c_start, max(c_start + 1.0, c_end))]
+            downloaded = downloader.download_sections(
+                src_url,
+                segs,
+                dl_dir,
+                Path(sysinfo.ffmpeg).parent,
+                cancel_event=cancel_event,
+                max_quality=job_cfg.max_quality,
+            )
+            if downloaded and downloaded[0].is_file() and processor.has_video_stream(sysinfo.ffprobe, downloaded[0]):
+                self.db.update_clip(clip["id"], source_media_path=str(downloaded[0]), rel_start_sec=0.0, rel_end_sec=max(0.2, c_end - c_start))
+                return downloaded[0], c_start
+
+        # 3. Обычный одиночный видеоролик (без сегментного смещения)
+        full_src = self._resolve_or_restore_project_source(
+            proj,
+            sysinfo,
+            cancel_event=cancel_event,
+            status_cb=status_cb,
+        )
+        return full_src, 0.0
+
     def _rerender_single_clip_atomic(
         self,
         proj: dict,
@@ -1784,6 +1888,7 @@ class JobManager:
         config_overrides: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
         renderer: Renderer | None = None,
+        section_offset_sec: float | None = None,
     ) -> Path:
         merged_cfg = dict(proj.get("config") or {})
         if config_overrides:
@@ -1791,12 +1896,16 @@ class JobManager:
         merged_ov = dict(clip.get("overrides") or {})
         if config_overrides:
             for k in (
-                "crop_mode", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
+                "crop_mode", "layout", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
                 "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
                 "banner_pause_video", "banner_pause_at_sec", "banner_duck",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
-                "retention_preset", "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
+                "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
+                "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
+                "hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
+                "hook_text_color", "hook_bg_style", "hook_bg_color", "hook_bg_opacity",
+                "hook_outline_width", "hook_duration_sec", "hook_max_width_pct", "hook_uppercase",
                 "movie_part_badge", "part_badge_enabled", "part_badge_y", "part_badge_x_align",
                 "part_badge_x", "part_badge_prefix", "part_start_number",
             ):
@@ -1817,10 +1926,14 @@ class JobManager:
         )
         _maybe_autodetect_split(job_cfg, src_media, sysinfo.ffmpeg)
 
-        rel_start = float(clip["rel_start_sec"])
-        rel_end = float(clip["rel_end_sec"])
         clip_start_orig = float(clip["start_sec"])
         clip_end_orig = float(clip["end_sec"])
+        if section_offset_sec is not None:
+            rel_start = max(0.0, clip_start_orig - float(section_offset_sec))
+            rel_end = max(rel_start + 0.2, clip_end_orig - float(section_offset_sec))
+        else:
+            rel_start = float(clip["rel_start_sec"])
+            rel_end = float(clip["rel_end_sec"])
         time_offset = rel_start - clip_start_orig
         clip_dur = max(0.2, rel_end - rel_start)
         censor_intervals = [
@@ -1914,6 +2027,7 @@ class JobManager:
                 time_offset=time_offset,
                 top_badge=top_badge_arg,
                 timed_plan=timed_plans[0] if timed_plans else None,
+                hook_text_override=str(merged_ov.get("hook_text") or clip.get("hook_text") or ""),
             )
             pre_crop = None
             if job_cfg.movie_autocrop:
@@ -1946,6 +2060,9 @@ class JobManager:
                 retention_preset=job_cfg.retention_preset,
                 retention_cache_dir=_project_work_dir(proj["id"], proj) / "retention_bg",
                 audio_stream_index=job_cfg.audio_stream_index,
+                retention_video=job_cfg.retention_video,
+                retention_videos=list(job_cfg.retention_videos or []),
+                retention_height_pct=job_cfg.retention_height_pct,
                 on_crop_path=_on_crop,
                 measured_loudness_list=[cached_loudness] if cached_loudness is not None else None,
                 on_measured_loudness=_on_loud,
@@ -2099,14 +2216,6 @@ class JobManager:
                         st["stage"] = msg
                         st["status"] = status
 
-            src_media = self._resolve_or_restore_project_source(
-                proj,
-                sysinfo,
-                cancel_event=ev,
-                status_cb=lambda m: _set_stage(m, status="restoring"),
-            )
-            proj = self.db.get_project(project_id) or proj
-
             for idx, cid in enumerate(clip_ids, start=1):
                 if ev.is_set():
                     break
@@ -2120,14 +2229,23 @@ class JobManager:
                         st["stage"] = f"Перерендер клипа {idx} из {total}…"
                         st["progress"] = round((idx - 1) / max(1, total), 4)
                 try:
+                    clip_src, clip_offset = self._resolve_clip_source_video(
+                        proj,
+                        clip,
+                        sysinfo,
+                        cancel_event=ev,
+                        status_cb=lambda m: _set_stage(m, status="restoring"),
+                    )
+                    proj = self.db.get_project(project_id) or proj
                     self._rerender_single_clip_atomic(
                         proj,
                         clip,
-                        src_media,
+                        clip_src,
                         sysinfo,
                         config_overrides=overrides,
                         cancel_event=ev,
                         renderer=renderer,
+                        section_offset_sec=clip_offset,
                     )
                     done += 1
                 except CancelledError:

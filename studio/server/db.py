@@ -167,6 +167,7 @@ class StudioDB:
                     thumb_path TEXT NOT NULL DEFAULT '',
                     banner_window_json TEXT NOT NULL DEFAULT 'null',
                     published_json TEXT NOT NULL DEFAULT '[]',
+                    hook_text TEXT NOT NULL DEFAULT '',
                     error_text TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -197,6 +198,8 @@ class StudioDB:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(clips)").fetchall()}
             if "published_json" not in cols:
                 conn.execute("ALTER TABLE clips ADD COLUMN published_json TEXT NOT NULL DEFAULT '[]'")
+            if "hook_text" not in cols:
+                conn.execute("ALTER TABLE clips ADD COLUMN hook_text TEXT NOT NULL DEFAULT ''")
             if "updated_at" not in cols:
                 conn.execute("ALTER TABLE clips ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
             conn.executescript(
@@ -294,6 +297,7 @@ class StudioDB:
             "thumb_path": row["thumb_path"],
             "banner_window": _loads(row["banner_window_json"], None),
             "published": _loads(row["published_json"], []) if "published_json" in row.keys() else [],
+            "hook_text": str(row["hook_text"] or "") if "hook_text" in row.keys() else "",
             "error_text": row["error_text"],
             "created_at": row["created_at"],
             "updated_at": (row["updated_at"] if "updated_at" in row.keys() and row["updated_at"] else row["created_at"]),
@@ -462,8 +466,8 @@ class StudioDB:
                         id, project_id, index_num, title, start_sec, end_sec, duration_sec,
                         virality_score, tags_json, words_json, overrides_json,
                         source_media_path, rel_start_sec, rel_end_sec,
-                        status, mp4_path, thumb_path, banner_window_json, error_text, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        status, mp4_path, thumb_path, banner_window_json, hook_text, error_text, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         cid,
@@ -484,6 +488,7 @@ class StudioDB:
                         str(it.get("mp4_path") or ""),
                         str(it.get("thumb_path") or ""),
                         _dumps(it.get("banner_window")),
+                        str(it.get("hook_text") or ""),
                         str(it.get("error_text") or ""),
                         now,
                     ),
@@ -526,7 +531,7 @@ class StudioDB:
         allowed = {
             "title", "start_sec", "end_sec", "duration_sec",
             "rel_start_sec", "rel_end_sec",
-            "status", "mp4_path", "thumb_path", "error_text", "source_media_path",
+            "status", "mp4_path", "thumb_path", "error_text", "source_media_path", "hook_text",
         }
         json_map = {
             "tags": "tags_json",

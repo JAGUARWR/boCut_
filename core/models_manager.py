@@ -24,6 +24,13 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         "approx_mb": 120,
         "description": "Находит цельные истории, сильное начало и смысловые границы",
     },
+    "whisper_small": {
+        "key": "whisper_small",
+        "name": "Whisper small (базовая)",
+        "repo_id": "Systran/faster-whisper-small",
+        "approx_mb": 480,
+        "description": "Базовая модель распознавания речи",
+    },
     "whisper_large_v3_turbo": {
         "key": "whisper_large_v3_turbo",
         "name": "Whisper large-v3-turbo",
@@ -44,6 +51,11 @@ def _get_lock(model_key: str) -> threading.Lock:
         if model_key not in _model_locks:
             _model_locks[model_key] = threading.Lock()
         return _model_locks[model_key]
+
+
+def bundled_models_dir() -> Path:
+    """Каталог моделей, вшитых внутрь сборки (_internal/models)."""
+    return runtime.bundle_dir() / "models"
 
 
 def models_base_dir() -> Path:
@@ -72,24 +84,68 @@ def _dir_size_bytes(path: Path) -> int:
     return total
 
 
-def is_e5_installed() -> bool:
-    mdir = models_base_dir() / "e5_small_onnx"
-    onnx_p = mdir / "model_quantized.onnx"
+def _find_e5_onnx_in_dir(mdir: Path) -> Path | None:
+    for cand in (mdir / "model_quantized.onnx", mdir / "onnx" / "model_quantized.onnx"):
+        try:
+            if cand.is_file() and cand.stat().st_size > 10_000_000:
+                return cand
+        except OSError:
+            pass
+    return None
+
+
+def _is_valid_e5_dir(mdir: Path) -> bool:
+    onnx_p = _find_e5_onnx_in_dir(mdir)
     tok_p = mdir / "tokenizer.json"
     try:
-        return (
-            onnx_p.is_file()
-            and onnx_p.stat().st_size > 10_000_000
-            and tok_p.is_file()
-            and tok_p.stat().st_size > 1_000
-        )
+        return onnx_p is not None and tok_p.is_file() and tok_p.stat().st_size > 1_000
     except OSError:
         return False
+
+
+def resolve_e5_paths() -> tuple[Path, Path] | None:
+    """Ищет E5 ONNX сначала во встроенной папке сборки, затем в ASCII-кэше."""
+    for mdir in (bundled_models_dir() / "e5_small_onnx", models_base_dir() / "e5_small_onnx"):
+        onnx_p = _find_e5_onnx_in_dir(mdir)
+        tok_p = mdir / "tokenizer.json"
+        try:
+            if onnx_p is not None and tok_p.is_file() and tok_p.stat().st_size > 1_000:
+                return onnx_p, tok_p
+        except OSError:
+            pass
+    return None
+
+
+def is_e5_installed() -> bool:
+    return resolve_e5_paths() is not None
+
+
+def resolve_bundled_whisper_dir(model_size: str) -> Path | None:
+    """Ищет встроенную модель Whisper в bundle_dir() / 'models' / whisper_<size>."""
+    from core import transcriber
+
+    norm = model_size.strip().lower().replace("-", "_")
+    cand = bundled_models_dir() / f"whisper_{norm}"
+    if transcriber._is_valid_model_dir(cand):
+        return cand
+    return None
+
+
+def _find_whisper_small_dir() -> Path | None:
+    from core import transcriber
+
+    bundled = resolve_bundled_whisper_dir("small")
+    if bundled is not None:
+        return bundled
+    return transcriber._find_valid_cached_snapshot("small", Path(paths.MODELS_CACHE_DIR))
 
 
 def _find_whisper_turbo_dir() -> Path | None:
     from core import transcriber
 
+    bundled = resolve_bundled_whisper_dir("large-v3-turbo")
+    if bundled is not None:
+        return bundled
     for root in (models_base_dir() / "whisper_large_v3_turbo", Path(paths.MODELS_CACHE_DIR)):
         if transcriber._is_valid_model_dir(root):
             return root
@@ -102,9 +158,21 @@ def _find_whisper_turbo_dir() -> Path | None:
     )
 
 
+def is_bundled_model(model_key: str) -> bool:
+    if model_key == "e5_small_onnx":
+        return _is_valid_e5_dir(bundled_models_dir() / "e5_small_onnx")
+    if model_key == "whisper_small":
+        return resolve_bundled_whisper_dir("small") is not None
+    if model_key == "whisper_large_v3_turbo":
+        return resolve_bundled_whisper_dir("large-v3-turbo") is not None
+    return False
+
+
 def is_model_installed(model_key: str) -> bool:
     if model_key == "e5_small_onnx":
         return is_e5_installed()
+    if model_key == "whisper_small":
+        return _find_whisper_small_dir() is not None
     if model_key == "whisper_large_v3_turbo":
         return _find_whisper_turbo_dir() is not None
     raise KeyError(f"Неизвестная модель: {model_key}")
@@ -112,7 +180,8 @@ def is_model_installed(model_key: str) -> bool:
 
 def get_model_status(model_key: str) -> dict[str, Any]:
     meta = MODEL_REGISTRY[model_key]
-    installed = is_model_installed(model_key)
+    bundled = is_bundled_model(model_key)
+    installed = bundled or is_model_installed(model_key)
     downloading = model_key in _downloading_keys
     if downloading:
         status = "downloading"
@@ -124,7 +193,13 @@ def get_model_status(model_key: str) -> dict[str, Any]:
     size_bytes = 0
     if installed:
         if model_key == "e5_small_onnx":
-            size_bytes = _dir_size_bytes(models_base_dir() / "e5_small_onnx")
+            paths_pair = resolve_e5_paths()
+            if paths_pair is not None:
+                size_bytes = _dir_size_bytes(paths_pair[0].parent)
+        elif model_key == "whisper_small":
+            sdir = _find_whisper_small_dir()
+            if sdir is not None:
+                size_bytes = _dir_size_bytes(sdir)
         else:
             tdir = _find_whisper_turbo_dir()
             if tdir is not None:
@@ -136,6 +211,7 @@ def get_model_status(model_key: str) -> dict[str, Any]:
         "description": meta["description"],
         "approx_mb": meta["approx_mb"],
         "status": status,
+        "bundled": bundled,
         "size_bytes": size_bytes,
         "error": _download_errors.get(model_key, ""),
     }
@@ -210,17 +286,19 @@ def ensure_e5_model(
     log_fn: Callable[[str], None] | None = None,
     cancel_event=None,
 ) -> tuple[Path, Path]:
-    """Гарантирует наличие E5 ONNX + tokenizer.json в ASCII-кэше; при отсутствии скачивает."""
+    """Гарантирует наличие E5 ONNX + tokenizer.json (встроенная сборка или ASCII-кэш)."""
+    existing = resolve_e5_paths()
+    if existing is not None:
+        return existing
     mdir = models_base_dir() / "e5_small_onnx"
     onnx_dst = mdir / "model_quantized.onnx"
     tok_dst = mdir / "tokenizer.json"
-    if is_e5_installed():
-        return onnx_dst, tok_dst
 
     lock = _get_lock("e5_small_onnx")
     with lock:
-        if is_e5_installed():
-            return onnx_dst, tok_dst
+        existing = resolve_e5_paths()
+        if existing is not None:
+            return existing
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Скачивание модели E5 отменено")
         _downloading_keys.add("e5_small_onnx")
@@ -254,7 +332,8 @@ def download_model(model_key: str, log_fn: Callable[[str], None] | None = None) 
         ensure_e5_model(log_fn=log_fn)
         return get_model_status(model_key)
 
-    # whisper_large_v3_turbo
+    target_size = "small" if model_key == "whisper_small" else "large-v3-turbo"
+    # whisper_small / whisper_large_v3_turbo
     lock = _get_lock(model_key)
     with lock:
         if is_model_installed(model_key):
@@ -267,24 +346,24 @@ def download_model(model_key: str, log_fn: Callable[[str], None] | None = None) 
             cache_dir = Path(paths.MODELS_CACHE_DIR)
             cache_dir.mkdir(parents=True, exist_ok=True)
             proxy = network.resolve_active_proxy(probe_local=True)
-            repo_id = transcriber._whisper_repo_id("large-v3-turbo")
+            repo_id = transcriber._whisper_repo_id(target_size)
             for label, endpoint, use_proxy in transcriber._whisper_download_strategies(proxy):
                 try:
                     if log_fn:
-                        log_fn(f"Скачивание Whisper large-v3-turbo ({label})…")
+                        log_fn(f"Скачивание Whisper {target_size} ({label})…")
                     transcriber._download_whisper_snapshot(
                         repo_id,
                         cache_dir,
                         endpoint,
                         proxy=use_proxy,
-                        model_size="large-v3-turbo",
+                        model_size=target_size,
                         log=log_fn or (lambda _m: None),
                     )
                     if is_model_installed(model_key):
                         return get_model_status(model_key)
                 except Exception:
                     continue
-            raise RuntimeError("Не удалось скачать Whisper large-v3-turbo")
+            raise RuntimeError(f"Не удалось скачать Whisper {target_size}")
         except Exception as exc:
             _download_errors[model_key] = str(exc)[:240]
             raise

@@ -15,9 +15,11 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { AssetsInfo, StudioConfig } from "../types";
+import type { AssetsInfo, RetentionVideoItem, StudioConfig } from "../types";
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
+import { HookControls } from "./HookControls";
+import { RetentionVideoControls } from "./RetentionVideoControls";
 
 interface Props {
   open: boolean;
@@ -171,6 +173,10 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   const retentionList = assets?.retention_presets || [];
   const retentionVer = assets?.retention_preview_version || "1";
+  const [sampleHookText, setSampleHookText] = useState("Почему этот момент все пересматривают?");
+  const [localRetentions, setLocalRetentions] = useState<RetentionVideoItem[] | null>(null);
+  const retentionsList = localRetentions ?? assets?.retentions ?? [];
+  const effectiveAssets = assets ? { ...assets, retentions: retentionsList } : null;
   const fonts = assets?.fonts || ["Montserrat ExtraBold", "Montserrat Bold", "Inter Bold", "Roboto Bold"];
   const accents = assets?.accents || [
     { name: "Жёлтый", hex: "#FACC15" },
@@ -281,6 +287,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                           ["auto", "Умный кроп (трекинг лица)", "Камера следует за спикером"],
                           ["blur", "16:9 на размытом фоне", "Сохраняет весь широкий кадр"],
                           ["center", "Центральный кроп", "Быстрая обрезка по центру"],
+                          ["full_retention", "Фулл + Залипалка", "Сверху ролик целиком, снизу залипалка"],
                           ...(draft.source_mode !== "movies"
                             ? ([["split", "Вебка + экран", "Отдельная зона веб-камеры"]] as const)
                             : []),
@@ -302,6 +309,17 @@ export const SetupWizardModal: React.FC<Props> = ({
                       ))}
                     </div>
                   </div>
+
+                  {draft.crop_mode === "full_retention" && (
+                    <RetentionVideoControls
+                      retentionVideo={draft.retention_video || "random"}
+                      retentionVideos={draft.retention_videos}
+                      retentionHeightPct={draft.retention_height_pct ?? 50}
+                      retentions={retentionsList}
+                      onChange={patch}
+                      onRetentionsUpdated={setLocalRetentions}
+                    />
+                  )}
 
                   {draft.crop_mode === "split" && draft.source_mode !== "movies" && (
                     <div className="p-4 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
@@ -488,6 +506,15 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
                     </div>
                   )}
+
+                  <HookControls
+                    mode="wizard"
+                    value={draft}
+                    fonts={fonts}
+                    sampleText={sampleHookText}
+                    onSampleTextChange={setSampleHookText}
+                    onChange={patch}
+                  />
                 </>
               )}
 
@@ -610,6 +637,15 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
                     </div>
                   )}
+
+                  <HookControls
+                    mode="wizard"
+                    value={draft}
+                    fonts={fonts}
+                    sampleText={sampleHookText}
+                    onSampleTextChange={setSampleHookText}
+                    onChange={patch}
+                  />
                 </>
               )}
 
@@ -852,7 +888,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       ) : (
                         <div className="grid grid-cols-2 gap-4">
                           <div>
-                            <div className="flex justify-between text-xs mb-1">
+                            <div className="flex items-center justify-between gap-2 text-xs mb-1">
                               <span className="text-[#9CA3AF]">
                                 {(draft.mode === "local" || draft.mode === "ai") &&
                                 (draft.search_engine || "smart") === "smart"
@@ -861,13 +897,23 @@ export const SetupWizardModal: React.FC<Props> = ({
                                     : "Сколько клипов нарезать"
                                   : "Количество клипов"}
                               </span>
-                              <span className="text-[#F3F4F6] tabular-nums">{draft.ai_count}</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={50}
+                                value={draft.ai_count}
+                                onChange={(e) => {
+                                  const n = Math.max(1, Math.min(50, Number(e.target.value) || 1));
+                                  patch({ ai_count: n });
+                                }}
+                                className="w-14 px-1.5 py-0.5 rounded bg-[#09090B] border border-white/[0.1] text-right text-xs text-[#F3F4F6] tabular-nums"
+                              />
                             </div>
                             <input
                               type="range"
                               min={1}
-                              max={15}
-                              value={draft.ai_count}
+                              max={50}
+                              value={Math.min(50, Math.max(1, draft.ai_count))}
                               onChange={(e) => patch({ ai_count: Number(e.target.value) })}
                               className="w-full"
                             />
@@ -975,7 +1021,7 @@ export const SetupWizardModal: React.FC<Props> = ({
           {/* Right: Live 9:16 Preview */}
           <div className="p-6 bg-[#09090B] flex flex-col items-center justify-center">
             <div className="text-xs font-medium text-[#9CA3AF] mb-3">Предпросмотр макета 9:16</div>
-            <ClipLivePreview config={draft} assets={assets} onChange={patch} />
+            <ClipLivePreview config={draft} assets={effectiveAssets} sampleHookText={sampleHookText} onChange={patch} />
           </div>
         </div>
 

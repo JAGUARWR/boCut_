@@ -260,12 +260,40 @@ def parse_highlights(data: dict, duration: float, count: int) -> list[Segment]:
             continue
         start = max(0.0, start)
         end = min(end, duration)
+        hook_txt = str(item.get("hook_text") or item.get("title") or "").strip()
         if end - start >= MIN_HIGHLIGHT_SECONDS:
-            segments.append(Segment(start, end))
+            segments.append(Segment(start, end, hook_text=hook_txt))
     segments.sort(key=lambda s: s.start)
     if not segments:
         raise ValueError("ИИ не вернул корректные таймкоды хайлайтов")
     return segments[:count]
+
+
+def build_transcript_chunks(
+    events: list[tuple[float, float, str]],
+    max_chars: int = 25000,
+    overlap_sec: float = 75.0,
+) -> list[list[tuple[float, float, str]]]:
+    """Режет длинный транскрипт на чанки с перекрытием overlap_sec (75с) на стыках."""
+    chunks: list[list[tuple[float, float, str]]] = []
+    cur: list[tuple[float, float, str]] = []
+    cur_len = 0
+    for ev in events:
+        ev_len = len(ev[2]) + 24
+        if cur and cur_len + ev_len > max_chars:
+            chunks.append(cur)
+            cutoff = cur[-1][1] - max(0.0, float(overlap_sec))
+            overlap_tail = [e for e in cur if e[1] >= cutoff]
+            # Защита от бесконечного роста чанка, если overlap >= max_chars
+            if sum(len(e[2]) + 24 for e in overlap_tail) >= max_chars * 0.6:
+                overlap_tail = cur[-max(1, len(cur) // 5):]
+            cur = list(overlap_tail)
+            cur_len = sum(len(e[2]) + 24 for e in cur)
+        cur.append(ev)
+        cur_len += ev_len
+    if cur:
+        chunks.append(cur)
+    return chunks
 
 
 def find_highlights(
@@ -279,12 +307,14 @@ def find_highlights(
     log = log or (lambda _msg: None)
     system = (
         "Ты опытный монтажёр вирусных вертикальных шортсов (Shorts/Reels). "
-        "Ты выбираешь моменты, которые удерживают внимание: сильные заявления, "
-        "эмоции, конфликты, полезные советы, кульминации историй. "
+        "Выбирай ТОЛЬКО самодостаточные истории: зритель, не смотревший остальное видео, "
+        "должен сразу понять суть — завязка + кульминация + завершённая мысль, без обрыва на полуслове. "
         "Жёсткие правила: каждый клип посвящён ОДНОЙ законченной теме, "
         "не склеивай конец одной темы и начало следующей. Начало и конец клипа "
         "строго на границах целых предложений: не обрывай мысль посередине ради "
         "лимита длительности, лучше клип длиннее, но с законченной мыслью. "
+        "Для каждого момента обязательно верни короткий цепляющий заголовок hook_text "
+        "(3-7 слов на языке ролика, без хэштегов и лишней воды). "
         "Полностью исключай любые рекламные интеграции и спонсорские сегменты, "
         "даже если в отрезке нет слов 'промокод' или 'ссылка': нативные вставки "
         "(переходы 'а ещё', упоминания чужих игр, сервисов, обновлений, "
@@ -297,13 +327,13 @@ def find_highlights(
         )
         user = (
             f"Ниже расшифровка видео длительностью {format_ts(duration)} с таймкодами.\n"
-            f"Выбери до {target_n} самых интересных моментов для шортсов. "
+            f"Выбери до {target_n} самых интересных самодостаточных историй для шортсов. "
             "Каждый момент 20-60 секунд (мягкий ориентир: законченная мысль важнее "
             "лимита), начало и конец на границах целых предложений "
             "(не обрывай мысль посередине). Моменты не должны пересекаться.\n\n"
             f"{transcript}\n\n"
             'Верни строго JSON: {"highlights": [{"start": секунды, "end": секунды, '
-            '"title": "короткое название"}]}'
+            '"title": "короткое название", "hook_text": "цепляющий заголовок 3-7 слов"}]}'
         )
         raw = _chat(cfg, system, user)
         if cancel_event is not None and cancel_event.is_set():
@@ -327,30 +357,24 @@ def find_highlights(
         log("ИИ ищет хайлайты в расшифровке…")
         return _run_chunk(events, count)
 
-    # Для длинных стримов (1-3+ ч) и 25-100+ клипов режем расшифровку на части
-    chunks: list[list[tuple[float, float, str]]] = []
-    cur: list[tuple[float, float, str]] = []
-    cur_len = 0
-    for ev in events:
-        ev_len = len(ev[2]) + 24
-        if cur and cur_len + ev_len > 25000:
-            chunks.append(cur)
-            cur = []
-            cur_len = 0
-        cur.append(ev)
-        cur_len += ev_len
-    if cur:
-        chunks.append(cur)
+    # Для длинных стримов (1-3+ ч) и 25-50+ клипов режем с перекрытием 75с
+    chunks = build_transcript_chunks(events, max_chars=25000, overlap_sec=75.0)
 
     log(f"ИИ ищет до {count} хайлайтов по {len(chunks)} частям расшифровки…")
     collected: list[Segment] = []
-    seen_bounds: set[tuple[int, int]] = set()
     for ch in chunks:
         quota = max(2, math.ceil(count * len(ch) / max(1, len(events))))
         for seg in _run_chunk(ch, quota):
-            key = (int(round(seg.start)), int(round(seg.end)))
-            if key not in seen_bounds:
-                seen_bounds.add(key)
+            # Дедупликация клипов с перекрытия чанков (IoU > 0.5 или близкие границы)
+            dup = False
+            for ex in collected:
+                inter = min(ex.end, seg.end) - max(ex.start, seg.start)
+                if inter > 0:
+                    union = max(ex.end, seg.end) - min(ex.start, seg.start)
+                    if union > 0 and inter / union > 0.5:
+                        dup = True
+                        break
+            if not dup:
                 collected.append(seg)
     return collected[:count]
 

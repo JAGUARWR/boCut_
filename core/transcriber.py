@@ -128,6 +128,49 @@ def _hex_to_ass_bgr(hex_color: str, fallback: str = "FFFFFF") -> str:
     return "&H00" + clean[4:6] + clean[2:4] + clean[0:2]
 
 
+def _hex_to_ass_abgr(hex_color: str, opacity: float = 1.0, fallback: str = "000000") -> str:
+    clean = str(hex_color or "").strip().lstrip("#")
+    if len(clean) != 6 or any(c not in "0123456789abcdefABCDEF" for c in clean):
+        clean = fallback
+    clean = clean.upper()
+    op = max(0.0, min(1.0, float(opacity)))
+    alpha = max(0, min(255, int(round((1.0 - op) * 255))))
+    return f"&H{alpha:02X}" + clean[4:6] + clean[2:4] + clean[0:2]
+
+
+def wrap_hook_text(
+    text: str,
+    max_width_pct: int = 84,
+    font_size: int = 58,
+    uppercase: bool = False,
+) -> str:
+    """Переносит текст хука на 2-3 строки с учётом ширины и размера шрифта."""
+    raw = str(text or "").strip().replace("{", "(").replace("}", ")")
+    if uppercase:
+        raw = raw.upper()
+    if not raw:
+        return ""
+    if "\n" in raw:
+        return "\\N".join(part.strip() for part in raw.splitlines() if part.strip())
+    max_px = 1080.0 * (max(50, min(96, int(max_width_pct))) / 100.0)
+    approx_chars = max(10, int(max_px / max(12.0, float(font_size) * 0.56)))
+    words = raw.split()
+    if len(raw) <= approx_chars or len(words) <= 1:
+        return raw
+    lines: list[str] = []
+    cur: list[str] = []
+    for w in words:
+        cand = " ".join(cur + [w])
+        if cur and len(cand) > approx_chars and len(lines) < 2:
+            lines.append(" ".join(cur))
+            cur = [w]
+        else:
+            cur.append(w)
+    if cur:
+        lines.append(" ".join(cur))
+    return "\\N".join(lines[:3])
+
+
 def _hook_style_and_event(
     hook: dict | None,
     duration: float,
@@ -175,15 +218,53 @@ def _hook_style_and_event(
             )
 
     if hook and hook.get("enabled") and str(hook.get("text") or "").strip():
-        text = str(hook["text"]).strip().replace("{", "(").replace("}", ")").replace("\n", "\\N")
-        size = max(24, min(140, int(hook.get("size", 64))))
-        y = max(40, min(1860, int(hook.get("y", 220))))
-        primary = _hex_to_ass_bgr(str(hook.get("color") or "#FFFFFF"))
-        styles.append(
-            f"Style: Hook,{font},{size},{primary},&H00FFFFFF,&H00000000,&H80000000,"
-            "-1,0,0,0,100,100,0,0,1,5,2,8,60,60,60,1"
+        size = max(24, min(140, int(hook.get("font_size") or hook.get("size") or 58)))
+        max_w_pct = max(50, min(96, int(hook.get("max_width_pct") or 84)))
+        uppercase = bool(hook.get("uppercase", False))
+        text = wrap_hook_text(str(hook["text"]), max_width_pct=max_w_pct, font_size=size, uppercase=uppercase)
+        hook_font = (str(hook.get("font_name") or "") or font).replace(",", " ").strip() or font
+        if hook_font.lower() == "montserrat":
+            hook_font = "Montserrat ExtraBold"
+
+        if hook.get("x_pct") is not None:
+            x_pct = max(10.0, min(90.0, float(hook["x_pct"])))
+            pos_x = int(round(1080.0 * x_pct / 100.0))
+        else:
+            pos_x = 540
+
+        if hook.get("y_pct") is not None:
+            y_pct = max(8.0, min(88.0, float(hook["y_pct"])))
+            pos_y = int(round(1920.0 * y_pct / 100.0))
+        else:
+            pos_y = max(40, min(1860, int(hook.get("y", 220))))
+
+        primary = _hex_to_ass_bgr(str(hook.get("text_color") or hook.get("color") or "#FFFFFF"))
+        bg_style = str(hook.get("bg_style") or ("none" if "bg_style" not in hook else "dark_box")).strip().lower()
+        bg_opacity = max(0.0, min(1.0, float(hook.get("bg_opacity", 0.75))))
+        outline_w = max(0, min(8, int(hook.get("outline_width", 3))))
+
+        if hook.get("duration_sec") is not None:
+            h_dur = max(0.2, min(float(duration), max(1.5, min(10.0, float(hook["duration_sec"])))))
+            hook_end_ts = _ass_time(h_dur)
+        else:
+            hook_end_ts = end_ts
+
+        if bg_style == "none":
+            styles.append(
+                f"Style: Hook,{hook_font},{size},{primary},&H00FFFFFF,&H00000000,&H80000000,"
+                f"-1,0,0,0,100,100,0,0,1,{outline_w},2,5,60,60,60,1"
+            )
+        else:
+            default_bg = "#FFFFFF" if bg_style == "light_box" else ("#FACC15" if bg_style == "accent_box" else "#000000")
+            bg_hex = str(hook.get("bg_color") or default_bg)
+            box_abgr = _hex_to_ass_abgr(bg_hex, opacity=bg_opacity, fallback="000000")
+            styles.append(
+                f"Style: Hook,{hook_font},{size},{primary},&H00FFFFFF,{box_abgr},{box_abgr},"
+                "-1,0,0,0,100,100,0,0,3,12,0,5,60,60,60,1"
+            )
+        events.append(
+            f"Dialogue: 2,0:00:00.00,{hook_end_ts},Hook,,0,0,0,,{{\\an5\\pos({pos_x},{pos_y})\\fad(150,250)}}{text}"
         )
-        events.append(f"Dialogue: 1,0:00:00.00,{end_ts},Hook,,0,0,0,,{{\\an5\\pos(540,{y})}}{text}")
 
     return "\n".join(styles), "\n".join(events)
 
@@ -470,6 +551,20 @@ def _load_whisper_model(
         if progress:
             progress(f"Загрузка модели в память ({device}/{compute_type})…", 0.01)
         return WhisperModel(str(direct), local_files_only=True, **base_kwargs)
+
+    from core import models_manager
+
+    bundled = models_manager.resolve_bundled_whisper_dir(model_size)
+    if bundled is not None:
+        try:
+            log(f"Использую встроенную офлайн-модель Whisper ({model_size})…")
+            if progress:
+                progress(f"Загрузка модели в память ({device}/{compute_type})…", 0.01)
+            return WhisperModel(str(bundled), local_files_only=True, **base_kwargs)
+        except Exception as b_exc:
+            if device == "cuda" and not _is_network_or_incomplete_error(b_exc):
+                raise
+            log(f"Встроенная модель Whisper не открылась ({b_exc}), проверяю кэш…")
 
     # Если полноценный снапшот с model.bin уже скачан — сразу открываем офлайн без лишних запросов
     cached = _find_valid_cached_snapshot(model_size, cache_dir)

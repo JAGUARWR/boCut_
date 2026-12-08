@@ -1,5 +1,6 @@
 ﻿import React from "react";
-import { Film, FolderKanban, Radio, Scissors, Settings } from "lucide-react";
+import { ExternalLink, Film, FolderKanban, Heart, Radio, Scissors, Settings } from "lucide-react";
+import { api } from "../api";
 import type { HealthInfo } from "../types";
 
 export type NavTab = "studio" | "projects" | "streamers" | "settings";
@@ -33,7 +34,7 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health }) => 
             boCut Studio
           </div>
           <div className="text-[11px] text-[#71717A] mt-1 tabular-nums leading-none">
-            v{health?.app_version || "1.2.1"}
+            v{health?.app_version || "1.2.4"}
           </div>
         </div>
       </div>
@@ -61,6 +62,28 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health }) => 
           );
         })}
       </nav>
+
+      {/* Support project */}
+      <div className="mt-auto p-2.5 border-t border-white/[0.06]">
+        <button
+          type="button"
+          onClick={async () => {
+            const url = "https://www.donationalerts.com/r/bobipubg77";
+            try {
+              await api.openUrl(url);
+            } catch {
+              window.open(url, "_blank", "noopener,noreferrer");
+            }
+          }}
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] text-[#E5E7EB] transition-colors"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <Heart className="w-3.5 h-3.5 stroke-[1.75] shrink-0 text-[#9CA3AF]" />
+            <span className="truncate">Поддержать проект</span>
+          </span>
+          <ExternalLink className="w-3 h-3 stroke-[1.75] shrink-0 text-[#71717A]" />
+        </button>
+      </div>
 
       {/* Bottom compact status line */}
       <div className="px-4 py-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-[11px] text-[#71717A] tabular-nums">

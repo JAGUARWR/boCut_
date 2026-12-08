@@ -21,6 +21,10 @@ BANNER_EXTENSIONS = frozenset({
     ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov",
 })
 
+RETENTION_EXTENSIONS = frozenset({
+    ".mp4", ".mov", ".mkv", ".webm",
+})
+
 _WINDOWS_RESERVED_NAMES = frozenset({
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -199,6 +203,87 @@ def save_uploaded_banner(original_name: str, data: bytes) -> Path:
         n += 1
     candidate.write_bytes(data)
     return candidate
+
+
+# ----------------------------------------------------------- залипалки (full_retention)
+def retentions_dir() -> Path:
+    return runtime.retentions_dir()
+
+
+def scan_retentions() -> list[dict]:
+    """Возвращает список загруженных видео-залипалок."""
+    folder = retentions_dir()
+    items: list[dict] = []
+    if not folder.is_dir():
+        return items
+    for p in sorted(folder.iterdir(), key=lambda x: x.name.lower()):
+        if not p.is_file() or p.suffix.lower() not in RETENTION_EXTENSIONS:
+            continue
+        items.append({
+            "name": p.name,
+            "ext": p.suffix.lower().lstrip("."),
+            "size": p.stat().st_size,
+            "path": str(p),
+            "url": f"/api/retentions/{p.name}",
+        })
+    return items
+
+
+def resolve_retention_path(name_or_path: str) -> Path | None:
+    """Безопасно находит файл залипалки по имени или пути."""
+    raw = str(name_or_path or "").strip()
+    if not raw or raw.lower() == "random":
+        return None
+    direct = Path(raw)
+    if direct.is_file() and direct.suffix.lower() in RETENTION_EXTENSIONS:
+        return direct
+    safe_name = Path(raw.replace("\\", "/")).name
+    if not safe_name:
+        return None
+    base = retentions_dir().resolve()
+    cand = (base / safe_name).resolve()
+    try:
+        if cand.is_relative_to(base) and cand.is_file() and cand.suffix.lower() in RETENTION_EXTENSIONS:
+            return cand
+    except OSError:
+        return None
+    return None
+
+
+def save_uploaded_retention(original_name: str, data: bytes) -> Path:
+    """Проверяет расширение, санитизирует имя и сохраняет видео-залипалку."""
+    if not data:
+        raise ValueError("Файл залипалки пуст")
+    raw_name = Path((original_name or "").replace("\\", "/")).name
+    suffix = Path(raw_name).suffix.lower()
+    if suffix not in RETENTION_EXTENSIONS:
+        allowed = ", ".join(sorted(RETENTION_EXTENSIONS))
+        raise ValueError(f"Неподдерживаемый формат файла '{suffix or '?'}'. Разрешены: {allowed}")
+    stem = sanitize_windows_name(Path(raw_name).stem, max_len=55, fallback="retention")
+    dest_dir = retentions_dir()
+    candidate = dest_dir / f"{stem}{suffix}"
+    n = 2
+    while candidate.exists():
+        candidate = dest_dir / f"{stem} ({n}){suffix}"
+        n += 1
+    candidate.write_bytes(data)
+    return candidate
+
+
+def delete_retention(filename: str) -> bool:
+    """Удаляет загруженную залипалку из retentions_dir."""
+    safe_name = Path(str(filename or "").replace("\\", "/")).name
+    if not safe_name:
+        return False
+    base = retentions_dir().resolve()
+    cand = (base / safe_name).resolve()
+    try:
+        if cand.is_relative_to(base) and cand.is_file() and cand.suffix.lower() in RETENTION_EXTENSIONS:
+            cand.unlink()
+            return True
+    except OSError:
+        return False
+    return False
 
 
 # ----------------------------------------------------------- имена проектов

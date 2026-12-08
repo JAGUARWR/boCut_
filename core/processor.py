@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import re
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from core import banner_timing, banner_utils, reframe, retention_bg, runtime
+from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime
 from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
 
@@ -300,6 +301,84 @@ def detect_letterbox_crop(
     return crop_expr
 
 
+def full_retention_heights(retention_height_pct: int = 50) -> tuple[int, int]:
+    """Чётные высоты (top_h, bot_h) для режима «Фулл + Залипалка» (1080x1920)."""
+    pct = max(35, min(65, int(retention_height_pct)))
+    bot_h = int(HEIGHT * pct / 100) // 2 * 2
+    top_h = HEIGHT - bot_h
+    return top_h, bot_h
+
+
+def _prepare_ascii_retention(ret_path: Path | str | None) -> Path | str | None:
+    """Возвращает ASCII-совместимый путь к видео-залипалке для FFmpeg."""
+    if not ret_path:
+        return ret_path
+    p = Path(ret_path)
+    raw = str(p)
+    if runtime.is_ascii_path(raw) and not any(ch in raw for ch in "'[],; ()"):
+        return ret_path
+    short = runtime.win_short_path(raw)
+    if runtime.is_ascii_path(short) and not any(ch in short for ch in "'[],; ()"):
+        return Path(short)
+    cache_dir = runtime.ascii_cache_dir() / "retentions"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    st = p.stat() if p.is_file() else None
+    key = f"{p.name}_{st.st_size if st else 0}_{int(st.st_mtime) if st else 0}".encode("utf-8", errors="ignore")
+    import hashlib
+    digest = hashlib.md5(key).hexdigest()[:10]
+    dst = cache_dir / f"ret_{digest}{p.suffix or '.mp4'}"
+    if not dst.is_file() and p.is_file():
+        shutil.copy2(p, dst)
+    return dst if dst.is_file() else ret_path
+
+
+def resolve_retention_videos_pool(
+    retention_videos: list[str] | tuple[str, ...] | None = None,
+    *,
+    shuffle: bool = True,
+) -> list[Path]:
+    """Возвращает список реально существующих файлов залипалок из выбранного списка."""
+    if not retention_videos:
+        return []
+    seen: set[Path] = set()
+    pool: list[Path] = []
+    for item in retention_videos:
+        p = paths.resolve_retention_path(str(item or ""))
+        if p is not None and p not in seen:
+            seen.add(p)
+            pool.append(p)
+    if shuffle and len(pool) > 1:
+        random.shuffle(pool)
+    return pool
+
+
+def resolve_retention_video_for_clip(
+    retention_video: str | Path | None = None,
+    retention_videos: list[str] | tuple[str, ...] | None = None,
+    *,
+    clip_index: int = 0,
+    shuffled_pool: list[Path] | None = None,
+) -> Path | None:
+    """Выбирает файл залипалки для клипа: сначала из retention_videos (round-robin), иначе retention_video."""
+    if shuffled_pool:
+        return shuffled_pool[clip_index % len(shuffled_pool)]
+    if retention_videos:
+        pool = resolve_retention_videos_pool(retention_videos, shuffle=False)
+        if pool:
+            return pool[clip_index % len(pool)]
+        return None
+    raw = str(retention_video or "").strip()
+    if not raw:
+        return None
+    if raw.lower() == "random":
+        items = paths.scan_retentions()
+        if not items:
+            return None
+        chosen = random.choice(items)
+        return Path(chosen["path"])
+    return paths.resolve_retention_path(raw)
+
+
 def build_filter_complex(
     crop_mode: str,
     banner: BannerSettings | None,
@@ -313,15 +392,47 @@ def build_filter_complex(
     retention_input_idx: int = 1,
     banner_input_idx: int = 1,
     banner_key_color: str | None = None,
+    retention_height_pct: int = 50,
+    layout: str | None = None,
 ) -> str:
     """Собирает graph фильтров для кадра 1080x1920."""
+    eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
     parts: list[str] = []
     vsrc = "[0:v]"
     if pre_crop:
         parts.append(f"[0:v]{pre_crop}[v_precrop]")
         vsrc = "[v_precrop]"
 
-    if retention_video is not None:
+    if eff_mode == "full_retention" and retention_video is not None:
+        top_h, bot_h = full_retention_heights(retention_height_pct)
+        parts.append(f"{vsrc}split=2[fr_bgsrc][fr_fgsrc]")
+        parts.append(
+            f"[fr_bgsrc]scale=1080:{top_h}:force_original_aspect_ratio=increase,"
+            f"crop=1080:{top_h},boxblur=20:5,setsar=1[fr_bg]"
+        )
+        parts.append(
+            f"[fr_fgsrc]scale=1080:{top_h}:force_original_aspect_ratio=decrease:"
+            f"force_divisible_by=2,setsar=1[fr_fg]"
+        )
+        parts.append("[fr_bg][fr_fg]overlay=(W-w)/2:(H-h)/2[fr_top]")
+        parts.append(
+            f"[{int(retention_input_idx)}:v]scale=1080:{bot_h}:force_original_aspect_ratio=increase,"
+            f"crop=1080:{bot_h},setsar=1[fr_bot]"
+        )
+        parts.append("[fr_top][fr_bot]vstack=inputs=2[base]")
+    elif eff_mode == "full_retention":
+        # Безопасный фолбэк, если залипалка не выбрана или файл отсутствует
+        parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
+        parts.append(
+            "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,gblur=sigma=20,setsar=1[bg]"
+        )
+        parts.append(
+            "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2,setsar=1[fg]"
+        )
+        parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
+    elif retention_video is not None:
         h_top, h_bot = split_heights(split.cam_pct if split is not None else 50)
         if crop_mode == "split" and split is not None:
             cx, cy, cw, ch = split.region
@@ -415,7 +526,7 @@ def build_filter_complex(
             "center": f"(H-h)/2{offset:+d}",
         }[banner.position]
         parts.append(f"{chain}[bn]")
-        out_label = "[ov]" if subtitles else "[vout]"
+        out_label = "[ov]"
         if pause_mode and timed_plan is not None:
             t_insert = max(0.05, float(timed_plan[0]))
             banner_dur = max(0.2, float(timed_plan[1]) - float(timed_plan[0]))
@@ -447,19 +558,19 @@ def build_filter_complex(
         ass = f"{last}ass={_escape_filter_path(subtitles)}"
         if fonts_dir:
             ass += f":fontsdir={_escape_filter_path(fonts_dir)}"
-        parts.append(f"{ass}[vout]")
-    elif last == "[base]":
-        parts.append("[base]null[vout]")
+        parts.append(f"{ass},scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]")
+    else:
+        parts.append(f"{last}scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]")
     return ";".join(parts)
 
 
 def _prepare_ascii_subtitle(sub_path: Path | str | None) -> tuple[Path | str | None, Path | None]:
-    """Копирует файл субтитров в ASCII tmp-путь при наличии кириллицы/спецсимволов для libass."""
+    """Копирует файл субтитров в ASCII tmp-путь при наличии кириллицы/пробелов/спецсимволов для libass."""
     if not sub_path:
         return sub_path, None
     p = Path(sub_path)
     raw = str(p)
-    if runtime.is_ascii_path(raw) and not any(ch in raw for ch in "'[],;"):
+    if runtime.is_ascii_path(raw) and not any(ch in raw for ch in "'[],; ()"):
         return sub_path, None
     tmp_dir = runtime.ascii_cache_dir() / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -616,6 +727,9 @@ def build_command(
     pre_crop: str | None = None,
     retention_video: Path | str | None = None,
     audio_stream_index: int | None = None,
+    retention_height_pct: int = 50,
+    retention_start_sec: float | None = None,
+    layout: str | None = None,
 ) -> list[str]:
     args = [
         ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
@@ -628,12 +742,25 @@ def build_command(
     if not Path(ffprobe).is_file():
         ffprobe = shutil.which("ffprobe") or "ffprobe"
 
+    eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
     next_idx = 1
     ret_idx = 1
     banner_idx = 1
+    safe_ret: Path | str | None = None
     if retention_video is not None:
         ret_idx = next_idx
-        args += ["-stream_loop", "-1", "-i", str(retention_video)]
+        safe_ret = _prepare_ascii_retention(retention_video)
+        ret_ss = retention_start_sec
+        if ret_ss is None and eff_mode == "full_retention":
+            dur, _ = probe_banner_media(ffprobe, str(safe_ret))
+            if dur > 2.5:
+                ret_ss = round(random.uniform(0.0, max(0.0, dur - 2.0)), 3)
+            else:
+                ret_ss = 0.0
+        if ret_ss is not None and ret_ss > 0:
+            args += ["-stream_loop", "-1", "-ss", f"{float(ret_ss):.3f}", "-i", str(safe_ret)]
+        else:
+            args += ["-stream_loop", "-1", "-i", str(safe_ret)]
         next_idx += 1
     if banner is not None:
         banner_idx = next_idx
@@ -651,10 +778,12 @@ def build_command(
         crop_mode, banner, subtitles, fonts_dir,
         crop_path, split, timed_plan,
         pre_crop=pre_crop,
-        retention_video=retention_video,
+        retention_video=safe_ret,
         retention_input_idx=ret_idx,
         banner_input_idx=banner_idx,
         banner_key_color=resolved_key_color,
+        retention_height_pct=retention_height_pct,
+        layout=layout,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
     cens_list = normalize_censor_intervals(censor_intervals, segment.duration)
@@ -901,6 +1030,57 @@ def resolve_banner_window(
     )
 
 
+def _is_hw_crash_or_access_violation(exc: BaseException) -> bool:
+    """Распознаёт Access Violation (3221225477 / 0xC0000005) и ошибки GPU-энкодера."""
+    low = str(exc or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "3221225477",
+            "-1073741819",
+            "0xc0000005",
+            "nvenc",
+            "amf",
+            "qsv",
+            "cuda",
+            "hwaccel",
+        )
+    )
+
+
+def _attempt_render_with_fallback(
+    *,
+    attempt_fn: Callable[[str, str | None], None],
+    active_encoder: str,
+    active_preset: str | None,
+    state: dict,
+    lock: threading.Lock,
+    clip_index: int,
+    log: Callable[[str], None],
+) -> None:
+    """Рендерит клип с мгновенным автооткатом на CPU libx264 при сбое драйвера/GPU."""
+    with lock:
+        use_cpu_fallback = state["hw_failed"] or active_encoder == "libx264"
+    if use_cpu_fallback:
+        attempt_fn("libx264", active_preset if active_encoder == "libx264" else "veryfast")
+        return
+    try:
+        attempt_fn(active_encoder, active_preset)
+    except CancelledError:
+        raise
+    except Exception as hw_exc:
+        with lock:
+            state["hw_failed"] = True
+        if _is_hw_crash_or_access_violation(hw_exc):
+            log("Аппаратный кодер вызвал сбой драйвера (0xC0000005) — переключено на стабильный CPU-рендер (libx264)")
+        else:
+            log(
+                f"Клип {clip_index + 1}: аппаратный энкодер {active_encoder} упал "
+                f"({str(hw_exc).splitlines()[-1][:120]}), переключаю задачу на libx264…"
+            )
+        attempt_fn("libx264", "veryfast")
+
+
 def render_clips(
     ffmpeg: str,
     input_path,
@@ -937,6 +1117,9 @@ def render_clips(
     on_crop_path: Callable[[int, dict | None], None] | None = None,
     measured_loudness_list: list[dict | None] | None = None,
     on_measured_loudness: Callable[[int, dict | None], None] | None = None,
+    retention_video: str | None = None,
+    retention_height_pct: int = 50,
+    retention_videos: list[str] | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -975,7 +1158,7 @@ def render_clips(
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Рендер отменён пользователем")
     retention_video_path: Path | None = None
-    if retention_preset:
+    if crop_mode != "full_retention" and retention_preset:
         _, h_bot = split_heights(split.cam_pct if split is not None else 50)
         max_seg_dur = max((s.duration for s in segments), default=30.0)
         retention_video_path = retention_bg.ensure_retention_clip(
@@ -1005,6 +1188,11 @@ def render_clips(
         eff_workers = max(1, min(int(workers or 1), 2))
 
     total = len(segments)
+    shuffled_ret_pool = (
+        resolve_retention_videos_pool(retention_videos, shuffle=True)
+        if crop_mode == "full_retention" and retention_videos
+        else None
+    )
     results: dict[int, Path] = {}
     errors: list[str] = []
     state = {"done": 0, "cancelled": False, "hw_failed": False}
@@ -1084,6 +1272,16 @@ def render_clips(
             raw_sub = subtitle_paths[index] if subtitle_paths else None
             safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(raw_sub)
             safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
+            clip_ret_video: Path | None = retention_video_path
+            if mode_i == "full_retention":
+                clip_ret_video = resolve_retention_video_for_clip(
+                    retention_video,
+                    retention_videos,
+                    clip_index=index,
+                    shuffled_pool=shuffled_ret_pool,
+                )
+                if clip_ret_video is None:
+                    log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
             cmd = build_command(
                 ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
                 subtitles=safe_sub,
@@ -1093,8 +1291,9 @@ def render_clips(
                 ffmpeg_threads=ffmpeg_threads, ffmpeg_preset=preset_name,
                 censor_intervals=cens_i,
                 pre_crop=pre_crop,
-                retention_video=retention_video_path,
+                retention_video=clip_ret_video,
                 audio_stream_index=audio_stream_index,
+                retention_height_pct=retention_height_pct,
             )
             try:
                 renderer.render_clip(
@@ -1111,23 +1310,15 @@ def render_clips(
                     tmp_sub_cleanup.unlink(missing_ok=True)
 
         try:
-            with lock:
-                use_cpu_fallback = state["hw_failed"] or active_encoder == "libx264"
-            if use_cpu_fallback:
-                _attempt_render("libx264", active_preset if active_encoder == "libx264" else "veryfast")
-            else:
-                try:
-                    _attempt_render(active_encoder, active_preset)
-                except CancelledError:
-                    raise
-                except Exception as hw_exc:
-                    with lock:
-                        state["hw_failed"] = True
-                    log(
-                        f"Клип {index + 1}: аппаратный энкодер {active_encoder} упал "
-                        f"({str(hw_exc).splitlines()[-1][:120]}), переключаю задачу на libx264…"
-                    )
-                    _attempt_render("libx264", "veryfast")
+            _attempt_render_with_fallback(
+                attempt_fn=_attempt_render,
+                active_encoder=active_encoder,
+                active_preset=active_preset,
+                state=state,
+                lock=lock,
+                clip_index=index,
+                log=log,
+            )
             finalize_clip(staged, out_path)
         except BaseException:
             staged.unlink(missing_ok=True)

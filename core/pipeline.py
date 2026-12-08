@@ -9,7 +9,7 @@ UI и бот передают сюда только JobConfig и колбэки;
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from typing import Callable
@@ -53,6 +53,18 @@ class JobConfig:
     hook_size: int = 64
     hook_color: str = "#FFFFFF"
     hook_y: int = 220
+    hook_x_pct: float = 50.0
+    hook_y_pct: float = 20.0
+    hook_font_size: int = 58
+    hook_font_name: str = "Montserrat ExtraBold"
+    hook_text_color: str = "#FFFFFF"
+    hook_bg_style: str = "dark_box"
+    hook_bg_color: str = "#000000"
+    hook_bg_opacity: float = 0.75
+    hook_outline_width: int = 3
+    hook_duration_sec: float = 3.5
+    hook_max_width_pct: int = 84
+    hook_uppercase: bool = False
     source_mode: str = "video"          # video | stream (экономный VOD)
     split: SplitSettings | None = None
     auto_detect_webcam: bool = False    # автопоиск вебки до рендера в режиме split
@@ -77,6 +89,9 @@ class JobConfig:
     whisper_threads: int = 0
     ram_warning: str = ""
     retention_preset: str | None = None
+    retention_video: str = ""
+    retention_videos: list[str] = field(default_factory=list)
+    retention_height_pct: int = 50
     audio_stream_index: int | None = None
     movie_autocrop: bool = False
     movie_split_mode: str = "highlights"  # highlights | parts
@@ -230,6 +245,7 @@ def run_job(
     cfg = ai.load_config()
     events = None
     words = None
+    candidates = []
     is_movies = config.source_mode == "movies"
     is_movie_parts = is_movies and config.movie_split_mode == "parts"
     needs_transcribe = config.subs_enabled or ((not is_movie_parts) and config.mode in ("ai", "local"))
@@ -462,6 +478,11 @@ def run_job(
          "title": titles[i][0] if i < len(titles) else "",
          "score": titles[i][1] if i < len(titles) else None,
          "top_badge": badges[i] if i < len(badges) else "",
+         "hook_text": (
+             (candidates[i].hook_text if (candidates and i < len(candidates) and getattr(candidates[i], "hook_text", "")) else "")
+             or getattr(s, "hook_text", "")
+             or (local_analyze.extract_hook_text_heuristic(excerpt(s)) if config.hook_enabled else "")
+         ),
          "text": excerpt(s)}
         for i, s in enumerate(segments)
     ]
@@ -504,11 +525,35 @@ def run_job(
         if config.split is not None and not config.split.cam_top:
             _, h_scr = split_heights(config.split.cam_pct)
             margin_v = 1920 - h_scr + 30
-    hook_cfg = (
-        {"enabled": True, "text": config.hook_text, "size": config.hook_size,
-         "color": config.hook_color, "y": config.hook_y}
-        if config.hook_enabled and config.hook_text.strip() else None
-    )
+    def _hook_for_clip(idx: int) -> dict | None:
+        if not config.hook_enabled:
+            return None
+        txt = (metas[idx].get("hook_text") or "").strip() or config.hook_text.strip()
+        if not txt:
+            return None
+        return {
+            "enabled": True,
+            "text": txt,
+            "size": config.hook_font_size or config.hook_size,
+            "font_size": config.hook_font_size or config.hook_size,
+            "font_name": config.hook_font_name or config.sub_font or "Montserrat ExtraBold",
+            "color": config.hook_text_color or config.hook_color,
+            "text_color": config.hook_text_color or config.hook_color,
+            "y": config.hook_y,
+            "x_pct": config.hook_x_pct,
+            "y_pct": config.hook_y_pct,
+            "bg_style": config.hook_bg_style,
+            "bg_color": config.hook_bg_color,
+            "bg_opacity": config.hook_bg_opacity,
+            "outline_width": config.hook_outline_width,
+            "duration_sec": config.hook_duration_sec,
+            "max_width_pct": config.hook_max_width_pct,
+            "uppercase": config.hook_uppercase,
+        }
+
+    hook_cfg = _hook_for_clip(0) if segments else None
+    if config.hook_enabled and str(config.hook_font_name or "").lower().startswith("montserrat"):
+        fonts_dir = runtime.fonts_dir()
     if config.subs_enabled and words:
         subs_dir = job_temp / "subs"
 
@@ -574,7 +619,7 @@ def run_job(
                     accent=config.sub_accent, uppercase=config.sub_caps,
                     size=int(config.sub_size or 96),
                     margin_v=margin_v, font_name=karaoke_font,
-                    hook=hook_cfg, clip_duration=(eff_end - s.start),
+                    hook=_hook_for_clip(i), clip_duration=(eff_end - s.start),
                     top_badge=badge_i))
         else:
             phrases_font = config.sub_font or "Arial"
@@ -596,19 +641,19 @@ def run_job(
                         seg_events, s.start, eff_end,
                         subs_dir / f"sub_{i + 1:03d}.ass",
                         margin_v=margin_v, font_name=phrases_font,
-                        font_size=int(config.sub_size or 72), hook=hook_cfg,
+                        font_size=int(config.sub_size or 72), hook=_hook_for_clip(i),
                         top_badge=(badges[i] if i < len(badges) else "") or None,
                     )
                 )
         log(f"Субтитры ({config.sub_style}) подготовлены для {len(subtitle_paths)} клип(ов)")
-    elif hook_cfg is not None or any(b for b in badges):
+    elif config.hook_enabled or any(b for b in badges):
         subs_dir = job_temp / "subs"
-        hook_font = config.sub_font or "Montserrat ExtraBold"
-        if hook_font == "Montserrat ExtraBold":
+        hook_font = config.hook_font_name or config.sub_font or "Montserrat ExtraBold"
+        if hook_font.lower().startswith("montserrat"):
             fonts_dir = runtime.fonts_dir()
         subtitle_paths = [
             write_ass_hook(s.duration, subs_dir / f"sub_{i + 1:03d}.ass",
-                           hook=hook_cfg, font_name=hook_font,
+                           hook=_hook_for_clip(i), font_name=hook_font,
                            top_badge=(badges[i] if i < len(badges) else "") or None)
             for i, s in enumerate(segments)
         ]
@@ -729,5 +774,8 @@ def run_job(
         retention_preset=config.retention_preset,
         retention_cache_dir=job_temp / "retention_bg",
         audio_stream_index=config.audio_stream_index,
+        retention_video=config.retention_video,
+        retention_videos=list(config.retention_videos or []),
+        retention_height_pct=config.retention_height_pct,
     )
     return JobResult(paths=results, metas=metas, temp_files=temp_files, duration=duration)

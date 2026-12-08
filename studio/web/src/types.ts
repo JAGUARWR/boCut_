@@ -5,6 +5,14 @@ export interface RetentionPreset {
   accent: string;
 }
 
+export interface RetentionVideoItem {
+  name: string;
+  ext: string;
+  size: number;
+  path: string;
+  url: string;
+}
+
 export interface AudioTrackInfo {
   audio_index: number;
   stream_index: number;
@@ -25,7 +33,7 @@ export interface StudioConfig {
   timecodes: string;
   ai_count: number;
   hybrid: boolean;
-  crop_mode: "center" | "blur" | "auto" | "split";
+  crop_mode: "center" | "blur" | "auto" | "split" | "full_retention";
   cam_top: boolean;
   cam_pct: number;
   webcam_region: [number, number, number, number];
@@ -33,6 +41,9 @@ export interface StudioConfig {
   separator: boolean;
   sep_color: string;
   retention_preset?: string;
+  retention_video?: string;
+  retention_videos?: string[];
+  retention_height_pct?: number;
   audio_stream_index?: number | null;
   movie_autocrop?: boolean;
   movie_split_mode?: "highlights" | "parts";
@@ -73,6 +84,18 @@ export interface StudioConfig {
   hook_size: number;
   hook_color: string;
   hook_y: number;
+  hook_x_pct?: number;
+  hook_y_pct?: number;
+  hook_font_size?: number;
+  hook_font_name?: string;
+  hook_text_color?: string;
+  hook_bg_style?: "none" | "dark_box" | "light_box" | "accent_box";
+  hook_bg_color?: string;
+  hook_bg_opacity?: number;
+  hook_outline_width?: number;
+  hook_duration_sec?: number;
+  hook_max_width_pct?: number;
+  hook_uppercase?: boolean;
   max_quality?: "720p" | "1080p" | "max";
   auto_vod_minutes?: number;
   render_workers?: number;
@@ -210,6 +233,7 @@ export interface Clip {
   mp4_path: string;
   thumb_path: string;
   banner_window: [number, number] | null;
+  hook_text?: string;
   published?: PublishRecord[];
   error_text: string;
   updated_at?: string;
@@ -335,6 +359,7 @@ export interface BannerAsset {
 
 export interface AssetsInfo {
   banners: BannerAsset[];
+  retentions?: RetentionVideoItem[];
   fonts: string[];
   accents: { name: string; hex: string }[];
   retention_presets?: RetentionPreset[];
@@ -348,6 +373,7 @@ export interface LocalModelStatus {
   description: string;
   approx_mb: number;
   status: "installed" | "not_installed" | "downloading";
+  bundled?: boolean;
   size_bytes: number;
   error?: string;
 }

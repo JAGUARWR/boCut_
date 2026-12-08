@@ -1017,12 +1017,13 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
 
           {modelsInfo?.models.map((m) => {
             const busy = modelBusyKey === m.key || m.status === "downloading";
-            const statusText =
-              m.status === "installed"
-                ? `Готова (${(m.size_bytes / (1024 * 1024)).toFixed(0)} МБ)`
-                : m.status === "downloading"
-                ? "Скачивается…"
-                : "Скачается при первом запуске";
+            const statusText = m.bundled
+              ? `Встроена (готова · ${(m.size_bytes / (1024 * 1024)).toFixed(0)} МБ)`
+              : m.status === "installed"
+              ? `Готова (${(m.size_bytes / (1024 * 1024)).toFixed(0)} МБ)`
+              : m.status === "downloading"
+              ? "Скачивается…"
+              : "Скачается при первом запуске";
             return (
               <div
                 key={m.key}
@@ -1035,7 +1036,11 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   <div className="text-[11px] text-[#71717A]">{statusText}</div>
                   {m.error && <div className="text-[11px] text-[#E57373] truncate">{m.error}</div>}
                 </div>
-                {m.status === "installed" ? (
+                {m.bundled ? (
+                  <span className="shrink-0 px-2.5 py-1 rounded-md bg-[#18181B] border border-white/[0.07] text-[11px] text-[#D4D4D8]">
+                    Встроена (готова)
+                  </span>
+                ) : m.status === "installed" ? (
                   <button
                     type="button"
                     disabled={busy}

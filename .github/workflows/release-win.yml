@@ -9,7 +9,7 @@ on:
       version:
         description: 'App version (e.g. 1.1.7)'
         required: false
-        default: '1.2.1'
+        default: '1.2.4'
 
 permissions:
   contents: write
@@ -93,8 +93,75 @@ jobs:
           & $ytOut --version
           if ($LASTEXITCODE -ne 0) { throw "yt-dlp.exe --version failed" }
 
+      - name: Download offline base models (E5 ONNX + Whisper small)
+        run: |
+          python -c "
+          import pathlib, shutil
+          from huggingface_hub import hf_hub_download
+
+          root = pathlib.Path('build_models')
+          e5_dir = root / 'e5_small_onnx'
+          e5_dir.mkdir(parents=True, exist_ok=True)
+          for repo_fn, dst_name in (('onnx/model_quantized.onnx', 'model_quantized.onnx'), ('tokenizer.json', 'tokenizer.json')):
+              cached = hf_hub_download(repo_id='Xenova/multilingual-e5-small', filename=repo_fn)
+              shutil.copy2(cached, e5_dir / dst_name)
+
+          ws_dir = root / 'whisper_small'
+          ws_dir.mkdir(parents=True, exist_ok=True)
+          for fn in ('config.json', 'model.bin', 'tokenizer.json', 'vocabulary.txt'):
+              cached = hf_hub_download(repo_id='Systran/faster-whisper-small', filename=fn)
+              shutil.copy2(cached, ws_dir / fn)
+          print('Offline base models prepared:', list(root.rglob('*')))
+          "
+
       - name: Build PyInstaller bundle
         run: pyinstaller --clean --noconfirm packaging/bocut.spec
+
+      - name: Copy Visual C++ runtime DLLs next to exe
+        shell: pwsh
+        run: |
+          foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+            $src = Join-Path "$env:WINDIR\System32" $dll
+            if (Test-Path $src) {
+              Copy-Item $src 'dist\boCut Studio\' -Force
+            }
+          }
+
+      - name: Verify bundled binaries and offline models
+        shell: pwsh
+        run: |
+          $internal = 'dist/boCut Studio/_internal'
+          foreach ($req in @(
+            "$internal/bin/ffmpeg.exe",
+            "$internal/bin/ffprobe.exe",
+            "$internal/bin/yt-dlp.exe",
+            "$internal/models/e5_small_onnx/tokenizer.json",
+            "$internal/models/whisper_small/model.bin"
+          )) {
+            if (-not (Test-Path $req)) { throw "Missing required bundled file: $req" }
+          }
+          $e5Onnx1 = "$internal/models/e5_small_onnx/model_quantized.onnx"
+          $e5Onnx2 = "$internal/models/e5_small_onnx/onnx/model_quantized.onnx"
+          if (-not ((Test-Path $e5Onnx1) -or (Test-Path $e5Onnx2))) {
+            throw "Missing required bundled E5 ONNX model in $e5Onnx1 or $e5Onnx2"
+          }
+          Write-Host 'All required binaries and offline models verified in _internal.'
+
+      - name: Download WebView2 & VC++ Redistributable
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force -Path 'build_deps' | Out-Null
+
+          $wv2Out = 'build_deps/MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          curl.exe -L -f --retry 3 --retry-delay 5 -o $wv2Out 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $wv2Out)) { throw 'Failed to download WebView2 Standalone Installer' }
+          if ((Get-Item $wv2Out).Length -lt 100000000) { throw 'WebView2 installer size < 100 MB' }
+
+          $vcOut = 'build_deps/vc_redist.x64.exe'
+          curl.exe -L -f --retry 3 --retry-delay 5 -o $vcOut 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $vcOut)) { throw 'Failed to download vc_redist.x64.exe' }
+          if ((Get-Item $vcOut).Length -lt 10000000) { throw 'vc_redist.x64.exe size < 10 MB' }
 
       - name: Build Inno Setup installer
         shell: pwsh

@@ -75,10 +75,15 @@ class ClipRerenderReq(BaseModel):
 
 class ClipPatchReq(BaseModel):
     title: str | None = None
+    hook_text: str | None = None
     start_sec: float | None = None
     end_sec: float | None = None
     words: list[dict[str, Any]] | None = None
     overrides: dict[str, Any] | None = None
+
+
+class OpenUrlReq(BaseModel):
+    url: str
 
 
 class ClipPublishReq(BaseModel):
@@ -945,6 +950,7 @@ def create_app(
         clip: dict,
         *,
         title: str | None = None,
+        hook_text: str | None = None,
         start_sec: float | None = None,
         end_sec: float | None = None,
         words: list[dict[str, Any]] | None = None,
@@ -973,6 +979,10 @@ def create_app(
         }
         if title is not None:
             fields["title"] = title.strip()[:140]
+        if hook_text is not None:
+            fields["hook_text"] = hook_text.strip()[:140]
+        elif overrides is not None and "hook_text" in overrides:
+            fields["hook_text"] = str(overrides.get("hook_text") or "").strip()[:140]
         if words is not None:
             fields["words"] = _sanitize_words(words)
         if overrides is not None:
@@ -1079,6 +1089,7 @@ def create_app(
         updated = _apply_clip_patch(
             clip,
             title=req.title,
+            hook_text=req.hook_text,
             start_sec=req.start_sec,
             end_sec=req.end_sec,
             words=req.words,
@@ -1447,7 +1458,7 @@ def create_app(
         p = _safe_resolve_banner(filename)
         mode = banner_utils.normalize_bg_mode(bg_mode)
         sim = max(0.01, min(0.80, round(float(similarity), 3)))
-        bld = max(0.0, min(0.60, round(float(blend), 3)))
+        bld = max(0.0, min(0.50, round(float(blend), 3)))
         try:
             mtime_ns = int(p.stat().st_mtime_ns)
         except OSError:
@@ -1593,6 +1604,56 @@ def create_app(
         norm_path = runtime.open_folder_native(bdir)
         return {"ok": True, "folder": norm_path, "opened_path": norm_path}
 
+    @app.post("/api/open-url")
+    def open_external_url(req: OpenUrlReq) -> dict:
+        import webbrowser
+
+        target = str(req.url or "").strip()
+        if not (target.startswith("https://") or target.startswith("http://")):
+            raise HTTPException(status_code=400, detail="Разрешены только http/https ссылки")
+        webbrowser.open(target)
+        return {"ok": True}
+
+    @app.get("/api/retentions")
+    def list_retentions() -> dict:
+        return {
+            "retentions": paths.scan_retentions(),
+            "folder": str(paths.retentions_dir()),
+        }
+
+    @app.post("/api/retentions")
+    async def upload_retention(file: UploadFile = File(...)) -> dict:
+        data = await file.read()
+        try:
+            saved = paths.save_uploaded_retention(file.filename or "retention.mp4", data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        items = paths.scan_retentions()
+        uploaded = next((r for r in items if r["name"] == saved.name), {
+            "name": saved.name,
+            "ext": saved.suffix.lower().lstrip("."),
+            "size": len(data),
+            "path": str(saved),
+            "url": f"/api/retentions/{saved.name}",
+        })
+        return {"ok": True, "uploaded": uploaded, "retentions": items}
+
+    @app.delete("/api/retentions/{filename}")
+    def remove_retention(filename: str) -> dict:
+        if not paths.delete_retention(filename):
+            raise HTTPException(status_code=404, detail="Залипалка не найдена")
+        return {"ok": True, "retentions": paths.scan_retentions()}
+
+    @app.get("/api/retentions/{filename}")
+    def media_retention(filename: str):
+        import mimetypes
+
+        p = paths.resolve_retention_path(filename)
+        if p is None:
+            raise HTTPException(status_code=404, detail="Залипалка не найдена")
+        media_type, _ = mimetypes.guess_type(str(p))
+        return FileResponse(p, media_type=media_type or "video/mp4")
+
     @app.get("/api/cache/stats")
     def cache_stats() -> dict:
         return source_cache.get_cache_stats()
@@ -1607,6 +1668,7 @@ def create_app(
     def list_assets() -> dict:
         return {
             "banners": paths.scan_banners(),
+            "retentions": paths.scan_retentions(),
             "fonts": list(SUBTITLE_FONTS),
             "accents": [{"name": k, "hex": f"#{v}"} for k, v in KARAOKE_ACCENTS.items()],
             "retention_presets": retention_bg.list_retention_presets(),

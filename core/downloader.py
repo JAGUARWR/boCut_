@@ -154,16 +154,58 @@ def _should_use_twitch_ffmpeg() -> bool:
         return True
 
 
+def _is_format_unavailable_error(message: str) -> bool:
+    return "requested format is not available" in (message or "").lower()
+
+
+def decode_subprocess_bytes(raw: bytes | str | None) -> str:
+    """Безопасно декодирует вывод yt-dlp на Windows (UTF-8 -> cp1251 -> cp866 -> replace)."""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    for enc in ("utf-8", "cp1251", "cp866"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def _maybe_retry_recoverable(
     exc: Exception,
     cur_opts: dict,
     log: Callable[[str], None],
+    *,
+    clients: dict | None = None,
 ) -> dict | None:
-    """Возвращает обновлённые opts для немедленного повтора при HLS-разрыве или DNS-сбое."""
+    """Возвращает обновлённые opts для немедленного повтора при HLS-разрыве, DNS-сбое или недоступном формате."""
     if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
         log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
         nxt = _apply_hls_ffmpeg_downloader(cur_opts, cur_opts.get("ffmpeg_location"))
         nxt["_hls_ffmpeg_retried"] = True
+        return nxt
+    if _is_format_unavailable_error(str(exc)) and not cur_opts.get("_format_retried"):
+        nxt = dict(cur_opts)
+        nxt["_format_retried"] = True
+        fmt_cur = str(nxt.get("format") or "")
+        is_audio = ("audio" in str(nxt.get("outtmpl") or "").lower()) or (
+            ("ba" in fmt_cur or "bestaudio" in fmt_cur) and "bestvideo" not in fmt_cur and "bv" not in fmt_cur
+        )
+        nxt["format"] = "bestaudio/best" if is_audio else "bestvideo+bestaudio/best"
+        cur_yt = (nxt.get("extractor_args") or {}).get("youtube") or clients or {}
+        cur_pc = [str(x).lower() for x in (cur_yt.get("player_client") or [])]
+        if any(c in ("android", "ios") for c in cur_pc) or cur_pc:
+            fallback_pc = ["tv", "web"]
+        else:
+            fallback_pc = ["web", "tv", "android_vr"]
+        ex_args = dict(nxt.get("extractor_args") or {})
+        ex_args["youtube"] = {"player_client": fallback_pc}
+        nxt["extractor_args"] = ex_args
+        log(
+            f"Формат недоступен — повторяю с универсальным '{nxt['format']}' "
+            f"и клиентом {','.join(fallback_pc)}…"
+        )
         return nxt
     try:
         rules = runtime_rules.load_runtime_rules(force_refresh=False)
@@ -291,9 +333,9 @@ SLOW_SPEED_WARN_BPS = 300 * 1024
 SLOW_SPEED_WARN_SECONDS = 20.0
 
 _QUALITY_FORMAT_MAP = {
-    "720p": "bestvideo[height<=720]+bestaudio/best[height<=720]/bv*[height<=720]+ba/b[height<=720]/best",
-    "1080p": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bv*[height<=1080]+ba/b[height<=1080]/best",
-    "max": "bestvideo+bestaudio/best/bv*+ba/b",
+    "720p": "bestvideo[height<=720]+bestaudio/best[height<=720]/bv*[height<=720]+ba/b[height<=720]/bestvideo+bestaudio/best",
+    "1080p": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bv*[height<=1080]+ba/b[height<=1080]/bestvideo+bestaudio/best",
+    "max": "bestvideo+bestaudio/best/bv*+ba/best",
 }
 
 
@@ -572,7 +614,7 @@ def _build_cli_args(opts: dict, *, clients: dict | None = None, is_probe: bool =
         args += ["-o", str(opts["outtmpl"])]
     if opts.get("concurrent_fragment_downloads"):
         args += ["--concurrent-fragments", str(opts["concurrent_fragment_downloads"])]
-    effective_clients = clients or (opts.get("extractor_args") or {}).get("youtube")
+    effective_clients = (opts.get("extractor_args") or {}).get("youtube") or clients
     if effective_clients and effective_clients.get("player_client"):
         args += ["--extractor-args", f"youtube:player_client={','.join(effective_clients['player_client'])}"]
     if not is_probe:
@@ -600,9 +642,7 @@ def _run_ytdlp_cli(
         [ytdlp_exe, *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        text=False,
         env=_cli_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
@@ -634,7 +674,7 @@ def _run_ytdlp_cli(
             if cancel_event is not None and cancel_event.is_set():
                 runtime.kill_process_tree(proc)
                 raise DownloadCancelled("Скачивание отменено пользователем")
-            line = raw_line.strip()
+            line = decode_subprocess_bytes(raw_line).strip()
             if not line:
                 continue
             lines.append(line)
@@ -913,10 +953,9 @@ def download_video(
                             except DownloadCancelled:
                                 raise
                             except Exception as exc:
-                                if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
-                                    log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
-                                    cur_opts = _apply_hls_ffmpeg_downloader(cur_opts, ffmpeg_location)
-                                    cur_opts["_hls_ffmpeg_retried"] = True
+                                retry_opts = _maybe_retry_recoverable(exc, cur_opts, log, clients=clients)
+                                if retry_opts is not None:
+                                    cur_opts = retry_opts
                                     continue
                                 last_error = exc
                                 message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
@@ -988,10 +1027,9 @@ def download_video(
                         except DownloadCancelled:
                             raise
                         except Exception as exc:
-                            if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
-                                log("HLS: повторный #EXT-X-MAP после медиа-фрагментов — переключаюсь на m3u8:ffmpeg…")
-                                cur_opts = _apply_hls_ffmpeg_downloader(cur_opts, ffmpeg_location)
-                                cur_opts["_hls_ffmpeg_retried"] = True
+                            retry_opts = _maybe_retry_recoverable(exc, cur_opts, log, clients=clients)
+                            if retry_opts is not None:
+                                cur_opts = retry_opts
                                 continue
                             last_error = exc
                             message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
@@ -1207,7 +1245,7 @@ def download_audio(
     temp_dir.mkdir(parents=True, exist_ok=True)
     log = log or (lambda _msg: None)
     options = _base_options(ffmpeg_location, str(temp_dir / "audio.%(ext)s"), log)
-    options["format"] = "ba[abr<=64]/ba[abr<=96]/ba/b[height<=360]/b"
+    options["format"] = "ba[abr<=64]/ba[abr<=96]/ba/b[height<=360]/bestaudio/best"
     if _is_twitch_vod_url(url) and _should_use_twitch_ffmpeg():
         options = _apply_hls_ffmpeg_downloader(options, ffmpeg_location)
     log(f"Скачивание только аудио (экономный режим): {url}")

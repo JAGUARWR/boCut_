@@ -114,6 +114,7 @@ class Candidate:
     parts: dict
     title: str
     text: str
+    hook_text: str = ""
 
     @property
     def segment(self) -> Segment:
@@ -466,6 +467,63 @@ def _title_score(text: str) -> float:
     return score
 
 
+_HOOK_FILLER_PREFIX_RE = re.compile(
+    r"^(?:ну|короче|типа|эээ+|ээ+|эм+|вот|значит|так|в\s+общем|ладно|окей|да|ага|"
+    r"и\s+вот\s+поэтому|и\s+вот|а\s+он\s+тогда|а\s+она\s+тогда|короче\s+да|"
+    r"а\s+потом|и\s+потом|ну\s+и|так\s+вот|so|well|um+|uh+|like|okay|yeah)\b[\s,.:;-]*",
+    re.I,
+)
+
+
+def extract_hook_text_heuristic(text: str, max_words: int = 7, max_chars: int = 44) -> str:
+    """Извлекает короткий цепляющий заголовок (3-7 слов) из текста клипа."""
+    raw = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not raw:
+        return ""
+    sents = [s.strip() for s in re.split(r"(?<=[.!?…])\s+", raw) if s.strip()]
+    if not sents:
+        sents = [raw]
+
+    def _score_sent(s: str) -> float:
+        sc = 0.0
+        if "?" in s:
+            sc += 2.0
+        if "!" in s:
+            sc += 1.0
+        if _NUM_RE.search(s):
+            sc += 1.2
+        sc += _count_patterns(s, HOOK_PATTERNS_RU + HOOK_PATTERNS_EN) * 0.9
+        w_cnt = len(s.split())
+        if 3 <= w_cnt <= 12:
+            sc += 0.6
+        if _has_filler_start(s):
+            sc -= 0.8
+        return sc
+
+    best = max(sents, key=_score_sent)
+    cleaned = best
+    for _ in range(4):
+        nxt = _HOOK_FILLER_PREFIX_RE.sub("", cleaned).strip(" ,.:;—-")
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+    if not cleaned:
+        cleaned = best
+    words = cleaned.split()
+    picked: list[str] = []
+    for w in words[:max_words]:
+        cand = " ".join(picked + [w])
+        if len(cand) > max_chars and len(picked) >= 3:
+            break
+        picked.append(w)
+    out = " ".join(picked).strip(" ,;:-")
+    if len(out) > max_chars:
+        out = out[:max_chars].rsplit(" ", 1)[0].strip(" ,;:-") or out[:max_chars]
+    if out:
+        out = out[0].upper() + out[1:]
+    return out
+
+
 def _make_title(sents: list[dict]) -> str:
     candidates = [s["text"].strip() for s in sents[:4] if s["text"].strip()]
     best = max(candidates, key=_title_score) if candidates else sents[0]["text"]
@@ -561,7 +619,7 @@ def find_local(
 
     # Разнообразие по таймлайну: лучший в каждом бакете seeding-ится,
     # иначе топ-N собирается из одного сильного куска начала видео.
-    buckets = max(1, min(limit, 32))
+    buckets = max(1, min(limit, 50))
     span = max(1.0, duration / buckets)
     grouped: dict = {}
     for cand in candidates:
@@ -608,6 +666,7 @@ def find_local(
         # свободных таймкодов добавляет snap_to_sentences на выходе в клипы.
         out.append(Candidate(start=round(c["start"], 3), end=round(c["end"], 3),
                              score=c["score"], parts=c["parts"],
-                             title=c["title"], text=c["text"]))
+                             title=c["title"], text=c["text"],
+                             hook_text=extract_hook_text_heuristic(c["text"])))
     log(f"Локальный скоринг: {len(out)} кандидат(ов) из {len(candidates)} окон")
     return out
