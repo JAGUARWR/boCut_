@@ -2,6 +2,7 @@
 import { api, nativePickVideo } from "./api";
 import { BatchReelsModal } from "./components/BatchReelsModal";
 import { ClipEditorModal } from "./components/ClipEditorModal";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ClipPlayerModal } from "./components/ClipPlayerModal";
 import { ClipsGrid } from "./components/ClipsGrid";
 import { OnboardingModal } from "./components/OnboardingModal";
@@ -815,41 +816,47 @@ export default function App() {
         />
       </Drawer>
 
-      <SetupWizardModal
-        open={wizardOpen}
-        mode={wizardMode}
-        targetClipCount={selectedBatchIds.length > 0 ? selectedBatchIds.length : clips.length}
-        source={wizardMode === "rerender" ? (activeProject?.title || source) : source}
-        initialConfig={wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config}
-        assets={assets}
-        onClose={() => setWizardOpen(false)}
-        onOpenWebcamPicker={() => {
-          void handleOpenWebcamPicker();
-        }}
-        onUploadBanner={handleUploadBanner}
-        onSavePreset={async (name, cfgToSave) => {
-          const res = await api.savePreset(name, cfgToSave);
-          setPresets(res.presets);
-        }}
-        onLaunch={async (cfgToLaunch) => {
-          const cleanCfg: StudioConfig =
-            cfgToLaunch.source_mode === "movies"
-              ? cfgToLaunch
-              : { ...cfgToLaunch, part_badge_enabled: false, movie_part_badge: false };
-          setConfig(cleanCfg);
-          if (wizardMode === "rerender" && activeProject) {
-            const res = await api.rerenderAllClips(
-              activeProject.id,
-              selectedBatchIds.length > 0 ? selectedBatchIds : null,
-              cleanCfg
-            );
-            setBatchRerender(res.batch);
-          } else {
-            await handleStartProjectWithConfig(cleanCfg);
-          }
-          setWizardOpen(false);
-        }}
-      />
+      <ErrorBoundary
+        title="Ошибка окна настройки"
+        onReset={() => setWizardOpen(false)}
+        resetLabel="Закрыть окно"
+      >
+        <SetupWizardModal
+          open={wizardOpen}
+          mode={wizardMode}
+          targetClipCount={selectedBatchIds.length > 0 ? selectedBatchIds.length : clips.length}
+          source={wizardMode === "rerender" ? (activeProject?.title || source) : source}
+          initialConfig={wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config}
+          assets={assets}
+          onClose={() => setWizardOpen(false)}
+          onOpenWebcamPicker={() => {
+            void handleOpenWebcamPicker();
+          }}
+          onUploadBanner={handleUploadBanner}
+          onSavePreset={async (name, cfgToSave) => {
+            const res = await api.savePreset(name, cfgToSave);
+            setPresets(res.presets);
+          }}
+          onLaunch={async (cfgToLaunch) => {
+            const cleanCfg: StudioConfig =
+              cfgToLaunch.source_mode === "movies"
+                ? cfgToLaunch
+                : { ...cfgToLaunch, part_badge_enabled: false, movie_part_badge: false };
+            setConfig(cleanCfg);
+            if (wizardMode === "rerender" && activeProject) {
+              const res = await api.rerenderAllClips(
+                activeProject.id,
+                selectedBatchIds.length > 0 ? selectedBatchIds : null,
+                cleanCfg
+              );
+              setBatchRerender(res.batch);
+            } else {
+              await handleStartProjectWithConfig(cleanCfg);
+            }
+            setWizardOpen(false);
+          }}
+        />
+      </ErrorBoundary>
 
       <ClipPlayerModal
         clips={clips}
@@ -934,24 +941,30 @@ export default function App() {
         }}
       />
 
-      <ClipEditorModal
-        clipId={editorClipId}
-        globalConfig={config}
-        assets={assets}
-        onClose={() => setEditorClipId(null)}
-        onSaved={(updatedClip, rerendering) => {
-          setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
-          setSelectedClipId(updatedClip.id);
-          if (rerendering) {
-            setPreviewUrl(null);
-          }
-        }}
-        onApplyToAll={async (overrides) => {
-          if (!activeProject) return;
-          const res = await api.rerenderAllClips(activeProject.id, null, overrides);
-          setBatchRerender(res.batch);
-        }}
-      />
+      <ErrorBoundary
+        title="Ошибка редактора клипа"
+        onReset={() => setEditorClipId(null)}
+        resetLabel="Закрыть редактор"
+      >
+        <ClipEditorModal
+          clipId={editorClipId}
+          globalConfig={config}
+          assets={assets}
+          onClose={() => setEditorClipId(null)}
+          onSaved={(updatedClip, rerendering) => {
+            setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
+            setSelectedClipId(updatedClip.id);
+            if (rerendering) {
+              setPreviewUrl(null);
+            }
+          }}
+          onApplyToAll={async (overrides) => {
+            if (!activeProject) return;
+            const res = await api.rerenderAllClips(activeProject.id, null, overrides);
+            setBatchRerender(res.batch);
+          }}
+        />
+      </ErrorBoundary>
 
       <RepairModal
         open={repairModalOpen}

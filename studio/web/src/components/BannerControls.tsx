@@ -1,6 +1,7 @@
 import React from "react";
 import { Upload, Volume2 } from "lucide-react";
 import type { BannerAsset, StudioConfig } from "../types";
+import { safeNum } from "../utils/configNorm";
 
 interface Props {
   value: Partial<StudioConfig>;
@@ -28,8 +29,8 @@ export const BannerControls: React.FC<Props> = ({
 }) => {
   const bannerFile = String(value.banner_file ?? fallback.banner_file ?? "");
   const bannerMode = (value.banner_mode ?? fallback.banner_mode ?? "loop") as "loop" | "timed";
-  const bannerY = Number(value.banner_y ?? fallback.banner_y ?? 320);
-  const bannerScale = Number(value.banner_scale ?? fallback.banner_scale ?? 60);
+  const bannerY = safeNum(value.banner_y ?? fallback.banner_y, 320);
+  const bannerScale = safeNum(value.banner_scale ?? fallback.banner_scale, 60);
   const bgMode = (
     value.banner_bg_mode ??
     (value.banner_key_mode && value.banner_key_mode !== "off"
@@ -38,12 +39,12 @@ export const BannerControls: React.FC<Props> = ({
     "none"
   ) as "none" | "green" | "black" | "black_screen";
   const defaultSim = bgMode === "black" ? 0.12 : 0.20;
-  const similarity = Number(value.banner_key_similarity ?? fallback.banner_key_similarity ?? defaultSim);
-  const blend = Number(value.banner_key_blend ?? fallback.banner_key_blend ?? 0.08);
-
-  const selectedAsset = banners.find((b) => b.name === bannerFile) || null;
+  const similarity = safeNum(value.banner_key_similarity ?? fallback.banner_key_similarity, defaultSim);
+  const blend = safeNum(value.banner_key_blend ?? fallback.banner_key_blend, 0.08);
+  const safeBanners = Array.isArray(banners) ? banners : [];
+  const selectedAsset = safeBanners.find((b) => b.name === bannerFile) || null;
   const hasAudio = Boolean(selectedAsset?.has_audio);
-  const dur = selectedAsset?.duration || 0;
+  const dur = safeNum(selectedAsset?.duration, 0);
   const pauseRaw = value.banner_pause_video ?? fallback.banner_pause_video;
   const pauseEnabled = bannerMode === "loop" ? false : pauseRaw === null || pauseRaw === undefined ? hasAudio : Boolean(pauseRaw);
 

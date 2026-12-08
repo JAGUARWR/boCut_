@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { authHeaders } from "../api";
 import type { AssetsInfo, StudioConfig } from "../types";
+import { safeNum } from "../utils/configNorm";
 
 interface Props {
   config: StudioConfig;
@@ -42,10 +43,10 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   );
   const hasRetention = Boolean(config.retention_preset);
   const isFullRetention = config.crop_mode === "full_retention";
-  const retHeightPct = Math.max(35, Math.min(65, Math.round(Number(config.retention_height_pct ?? 50))));
-  const retList = assets?.retentions || [];
+  const retHeightPct = Math.max(35, Math.min(65, Math.round(safeNum(config.retention_height_pct, 50))));
+  const retList = Array.isArray(assets?.retentions) ? assets.retentions : [];
   const selectedRetList = Array.isArray(config.retention_videos)
-    ? config.retention_videos.filter((x) => Boolean(x))
+    ? config.retention_videos.filter((x) => typeof x === "string" && Boolean(x))
     : [];
   const retKey = String(selectedRetList[0] || config.retention_video || "random").trim();
   const retVideoUrl =
@@ -305,15 +306,15 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
     });
   };
 
-  const hookXPct = Math.max(10, Math.min(90, Number(config.hook_x_pct ?? 50)));
+  const hookXPct = Math.max(10, Math.min(90, safeNum(config.hook_x_pct, 50)));
   const hookYPct = Math.max(
     8,
-    Math.min(88, Number(config.hook_y_pct ?? ((Math.max(0, Math.min(1600, Number(config.hook_y ?? 384))) / 1920) * 100)))
+    Math.min(88, safeNum(config.hook_y_pct, (Math.max(0, Math.min(1600, safeNum(config.hook_y, 384))) / 1920) * 100))
   );
-  const hookFontPx = Math.max(10, Math.round((Number(config.hook_font_size ?? config.hook_size ?? 58) / 1080) * (compact ? 210 : 260)));
+  const hookFontPx = Math.max(10, Math.round((safeNum(config.hook_font_size ?? config.hook_size, 58) / 1080) * (compact ? 210 : 260)));
   const hookBgStyle = config.hook_bg_style || "dark_box";
-  const hookBgOpacity = Math.max(0, Math.min(1, Number(config.hook_bg_opacity ?? 0.75)));
-  const hookMaxWidthPct = Math.max(50, Math.min(96, Number(config.hook_max_width_pct ?? 84)));
+  const hookBgOpacity = Math.max(0, Math.min(1, safeNum(config.hook_bg_opacity, 0.75)));
+  const hookMaxWidthPct = Math.max(50, Math.min(96, safeNum(config.hook_max_width_pct, 84)));
   const hookDisplayRaw =
     (sampleHookText && sampleHookText.trim()) ||
     config.hook_text?.trim() ||

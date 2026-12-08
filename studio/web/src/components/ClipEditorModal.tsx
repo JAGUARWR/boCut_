@@ -16,6 +16,7 @@ import {
 import { api } from "../api";
 import type { AssetsInfo, Clip, ClipWord, StudioConfig } from "../types";
 import { isProfaneRu } from "../utils/profanity";
+import { normalizeStudioConfig } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
@@ -59,6 +60,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   onSaved,
   onApplyToAll,
 }) => {
+  const safeGlobal = useMemo(() => normalizeStudioConfig(globalConfig), [globalConfig]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -647,8 +649,8 @@ export const ClipEditorModal: React.FC<Props> = ({
                 <BannerControls
                   compact
                   value={overrides}
-                  fallback={globalConfig}
-                  banners={assets?.banners || []}
+                  fallback={safeGlobal}
+                  banners={Array.isArray(assets?.banners) ? assets.banners : []}
                   onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
                 />
 
@@ -726,8 +728,8 @@ export const ClipEditorModal: React.FC<Props> = ({
                   compact
                   mode="editor"
                   value={overrides}
-                  fallback={globalConfig}
-                  fonts={assets?.fonts}
+                  fallback={safeGlobal}
+                  fonts={Array.isArray(assets?.fonts) ? assets.fonts : undefined}
                   onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
                 />
 
