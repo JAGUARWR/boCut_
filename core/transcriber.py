@@ -1180,14 +1180,21 @@ def write_ass_events(
     font_size: int = 72,
     hook: dict | None = None,
     top_badge: str | None = None,
+    subtitle_y_pct: float | None = None,
 ) -> Path:
     """ASS-файл для одного клипа из готовых событий; тайминги сдвигаются к началу клипа.
 
     margin_v - отступ текста снизу (safe zone соцсетей); в сплите с вебкой
-    снизу вызывающий поднимает текст над стыком зон.
+    снизу вызывающий поднимает текст над стыком зон. Если задан subtitle_y_pct
+    (10..92), субтитры центрируются на этой высоте и margin_v игнорируется.
     """
     font = (font_name or "Arial").replace(",", " ").strip() or "Arial"
     size = max(24, min(160, int(font_size)))
+    # Ручная позиция субтитров (10..92% от 1920): центр блока на заданной высоте.
+    sub_tag = ""
+    if subtitle_y_pct is not None:
+        sub_y = int(round(1920 * max(10.0, min(92.0, float(subtitle_y_pct))) / 100.0))
+        sub_tag = f"{{\\an5\\pos(540,{sub_y})}}"
     hook_style, hook_event = _hook_style_and_event(
         hook, max(0.2, clip_end - clip_start), font_name=font, top_badge=top_badge
     )
@@ -1218,7 +1225,7 @@ def write_ass_events(
             text = text.replace("{", "(").replace("}", ")")
             lines.append(
                 f"Dialogue: 0,{_ass_time(shifted_start)},{_ass_time(shifted_end)},"
-                f"Shorts,,0,0,0,,{text}"
+                f"Shorts,,0,0,0,,{sub_tag}{text}"
             )
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1228,11 +1235,11 @@ def write_ass_events(
 
 def write_ass(words: list[Word], clip_start: float, clip_end: float, out_path,
               margin_v: int = 400, font_name: str = "Arial", font_size: int = 72,
-              hook: dict | None = None) -> Path:
+              hook: dict | None = None, subtitle_y_pct: float | None = None) -> Path:
     """ASS-файл для одного клипа: тайминги слов сдвигаются относительно начала клипа."""
     return write_ass_events(phrases_to_events(group_words(words)), clip_start, clip_end,
                             out_path, margin_v=margin_v, font_name=font_name,
-                            font_size=font_size, hook=hook)
+                            font_size=font_size, hook=hook, subtitle_y_pct=subtitle_y_pct)
 
 
 def write_ass_hook(
@@ -1362,8 +1369,13 @@ def write_ass_karaoke(
     hook: dict | None = None,
     clip_duration: float = 0.0,
     top_badge: str | None = None,
+    subtitle_y_pct: float | None = None,
 ) -> Path:
-    """ASS с караоке-подсветкой \\k по словам; по умолчанию Montserrat ExtraBold (assets/fonts)."""
+    """ASS с караоке-подсветкой \\k по словам; по умолчанию Montserrat ExtraBold (assets/fonts).
+
+    subtitle_y_pct (10..92) ставит центр блока на заданную высоту и перебивает
+    MarginV; хук остаётся на Layer=2 и не конфликтует.
+    """
     hexcol = KARAOKE_ACCENTS.get(accent, KARAOKE_ACCENTS["Жёлтый"])
     primary = "&H00" + hexcol[4:6] + hexcol[2:4] + hexcol[0:2]
     font = (font_name or "Montserrat ExtraBold").replace(",", " ").strip() or "Montserrat ExtraBold"
@@ -1404,7 +1416,13 @@ def write_ass_karaoke(
         widest = max(len(" ".join(tokens[i] for i in g)) for g in groups)
         size_tag = f"\\fs{max(40, round(size * 24 / widest))}" if widest > 24 else ""
         # \pos перебивает MarginV: 1920-margin_v = safe zone над интерфейсом соцсетей.
-        tags = (f"\\an2\\pos(540,{1920 - margin_v})\\fad(90,130){size_tag}"
+        # При ручной позиции центрируем блок на заданной высоте (subtitle_y_pct).
+        if subtitle_y_pct is not None:
+            sub_y = int(round(1920 * max(10.0, min(92.0, float(subtitle_y_pct))) / 100.0))
+            anchor = f"\\an5\\pos(540,{sub_y})"
+        else:
+            anchor = f"\\an2\\pos(540,{1920 - margin_v})"
+        tags = (f"{anchor}\\fad(90,130){size_tag}"
                 f"\\fscx104\\fscy104\\t(0,170,\\fscx100\\fscy100)")
         lines.append(
             f"Dialogue: 0,{_ass_time(cue['start'])},{_ass_time(cue['end'])},"

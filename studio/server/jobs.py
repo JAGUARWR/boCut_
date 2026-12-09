@@ -214,6 +214,7 @@ def _build_clip_ass(
                 hook=hook_cfg,
                 clip_duration=duration,
                 top_badge=top_badge,
+                subtitle_y_pct=getattr(job_cfg, "subtitle_y_pct", None),
             )
         else:
             events = transcriber.phrases_to_events(transcriber.group_words(words))
@@ -227,6 +228,7 @@ def _build_clip_ass(
                 font_size=int(job_cfg.sub_size or 72),
                 hook=hook_cfg,
                 top_badge=top_badge,
+                subtitle_y_pct=getattr(job_cfg, "subtitle_y_pct", None),
             )
         return ass_path, fonts_dir
 

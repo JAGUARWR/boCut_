@@ -13,8 +13,7 @@ from utils import env_file
 
 def default_studio_config() -> dict:
     return {
-        "source_mode": "video",             # video | stream_vod | movies
-        "mode": "local",                    # local | ai | duration | loudness | timecodes
+        "source_mode": "video",             # video | stream_vod | movies        "mode": "local",                    # local | ai | duration | loudness | timecodes
         "search_engine": "smart",           # smart (E5 смысл и хуки) | fast (классический)
         "smart_fill_mode": "strict",        # strict | fill
         "clip_len": 45.0,
@@ -58,6 +57,7 @@ def default_studio_config() -> dict:
         "sub_accent": "Жёлтый",
         "sub_caps": True,
         "sub_margin_v": 400,                # отступ снизу в 1080x1920 (posY = 1920 - margin_v)
+        "subtitle_y_pct": None,             # None = авто по раскладке | 10..92 (центр субтитров, % от 1920)
         "ai_subs_mode": "Выкл",
         "glossary": "",
         "banner_file": "",
@@ -130,6 +130,29 @@ def _as_float(value: Any, default: float | None) -> float | None:
         return default
 
 
+DEFAULT_RETENTION_PRESET = "ring_escape"
+
+
+def _normalize_retention(cfg: dict) -> dict:
+    """Гарантирует непустой низ кадра в режиме «Фулл + Залипалка».
+
+    Если пользователь включил full_retention и ничего не выбрал, подставляем
+    встроенную заливку по умолчанию — иначе получаем «Выбрано: 0» и пустую зону.
+    """
+    raw = cfg.get("retention_videos")
+    videos = [str(v).strip() for v in raw if str(v or "").strip()] if isinstance(raw, (list, tuple)) else []
+    cfg["retention_videos"] = videos
+    preset = str(cfg.get("retention_preset") or "").strip()
+    if preset not in retention_bg.RETENTION_PRESET_IDS:
+        preset = ""
+    if cfg.get("crop_mode") == "full_retention" and not videos:
+        preset = preset or DEFAULT_RETENTION_PRESET
+        videos = [preset]
+    cfg["retention_preset"] = preset
+    cfg["retention_videos"] = videos
+    return cfg
+
+
 def _normalize_config_types(cfg: dict) -> dict:
     """Мягкая нормализация типов старых пресетов (аудит M-10).
 
@@ -157,7 +180,16 @@ def _normalize_config_types(cfg: dict) -> dict:
     )
     if "banner_pause_video" in cfg and cfg["banner_pause_video"] is not None:
         cfg["banner_pause_video"] = _as_bool(cfg["banner_pause_video"], None)
-    return cfg
+
+    # subtitle_y_pct: None = авто; иначе жёсткий диапазон 10..92 (% от 1920).
+    raw_sub_y = cfg.get("subtitle_y_pct")
+    if raw_sub_y is None or str(raw_sub_y).strip() == "":
+        cfg["subtitle_y_pct"] = None
+    else:
+        parsed = _as_float(raw_sub_y, None)
+        cfg["subtitle_y_pct"] = None if parsed is None else max(10.0, min(92.0, parsed))
+
+    return _normalize_retention(cfg)
 
 
 def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dict:
@@ -391,6 +423,7 @@ def build_job_config(
         sub_font=str(cfg.get("sub_font") or "Montserrat ExtraBold"),
         sub_size=sub_size,
         sub_margin_v=margin_v_int,
+        subtitle_y_pct=cfg.get("subtitle_y_pct"),
         hook_enabled=bool(cfg.get("hook_enabled", False)),
         hook_text=str(cfg.get("hook_text") or ""),
         hook_size=max(24, min(140, int(cfg.get("hook_size") or 64))),

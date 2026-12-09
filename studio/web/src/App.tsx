@@ -958,11 +958,13 @@ export default function App() {
               setPreviewUrl(null);
             }
           }}
-          onApplyToAll={async (overrides) => {
-            if (!activeProject) return;
+          onApplyToAll={async (overrides) => {            if (!activeProject) return;
             const res = await api.rerenderAllClips(activeProject.id, null, overrides);
             setBatchRerender(res.batch);
           }}
+          onRetentionsUpdated={(items) =>
+            setAssets((prev) => (prev ? { ...prev, retentions: items } : prev))
+          }
         />
       </ErrorBoundary>
 

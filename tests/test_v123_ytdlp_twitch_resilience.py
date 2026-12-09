@@ -44,14 +44,17 @@ class TestV123YtdlpTwitchResilience(unittest.TestCase):
 
             self.assertEqual(res, out_video)
             self.assertEqual(len(seen_cmds), 2)
-            # Первая попытка была со строгим селектором 1080p, вторая — с универсальным bestvideo+bestaudio/best и резервным клиентом
+            # Первый шаг цепочки — безопасные клиенты tv_embedded,android_vr с
+            # качественным селектором; второй — android,mweb (без web/ios).
             f_idx1 = seen_cmds[0].index("-f") + 1
             f_idx2 = seen_cmds[1].index("-f") + 1
             self.assertIn("1080", seen_cmds[0][f_idx1])
             self.assertEqual(seen_cmds[1][f_idx2], "bestvideo+bestaudio/best")
             self.assertIn("--extractor-args", seen_cmds[1])
             ea_idx = seen_cmds[1].index("--extractor-args") + 1
-            self.assertIn("player_client=", seen_cmds[1][ea_idx])
+            self.assertIn("tv_embedded", seen_cmds[1][ea_idx])
+            self.assertNotIn("web", seen_cmds[1][ea_idx])
+            self.assertNotIn("ios", seen_cmds[1][ea_idx])
 
     def test_twitch_monitor_uses_force_ipv4_proxy_cp1251_decode_and_friendly_error(self) -> None:
         cp1251_err = (

@@ -121,6 +121,75 @@ _CLIENT_ATTEMPTS = (
     {"player_client": ["mweb"]},
 )
 
+# Ошибки, после которых имеет смысл сменить клиента/формат, а не падать сразу.
+# new_player_ytcfg и "cannot access local variable" — баг экстрактора yt-dlp на
+# клиенте web; ios ломается на "Requested format is not available"; 403 и
+# "Sign in to confirm" лечатся сменой клиента.
+_YOUTUBE_CLIENT_FAILURE_MARKERS = (
+    "new_player_ytcfg",
+    "cannot access local variable",
+    "requested format is not available",
+    "http error 403",
+    "failed to extract any player response",
+)
+# "Sign in to confirm" намеренно НЕ здесь: его обрабатывает отдельный контур
+# _run_with_youtube_levels (куки/браузер/антибот), иначе теряется русская подсказка.
+
+# Цепочка фолбэков для ВИДЕО на YouTube (аудит пользовательских жалоб):
+# 1) tv_embedded+android_vr, 2) android+mweb, 3) нативный дефолт без -f.
+# web и ios намеренно исключены: на них ловим new_player_ytcfg и
+# "Requested format is not available".
+_YOUTUBE_VIDEO_CHAIN = (
+    {"player_client": ["tv_embedded", "android_vr"], "format": "bv*+ba/b"},
+    {"player_client": ["android", "mweb"], "format": "bv*+ba/b"},
+    {"player_client": None, "format": "best"},
+)
+
+
+def _is_youtube_client_failure(message: str) -> bool:
+    low = (message or "").lower()
+    return any(marker in low for marker in _YOUTUBE_CLIENT_FAILURE_MARKERS)
+
+
+def _youtube_video_attempts(quality_format: str | None = None) -> tuple[dict, ...]:
+    """Цепочка фолбэков для видео: клиент + формат (см. _YOUTUBE_VIDEO_CHAIN).
+
+    Если пользователь задал max_quality, строгий селектор качества сохраняется
+    на первых двух шагах; последний шаг всё равно уходит на «best».
+    """
+    out: list[dict] = []
+    for attempt in _YOUTUBE_VIDEO_CHAIN:
+        item = dict(attempt)
+        if quality_format and item.get("format") == "bv*+ba/b":
+            item["format"] = quality_format
+        out.append(item)
+    return tuple(out)
+
+
+def _attempt_clients(attempt: dict) -> dict | None:
+    pc = attempt.get("player_client")
+    return {"player_client": list(pc)} if pc else None
+
+
+def _apply_attempt(cur_opts: dict, attempt: dict) -> dict:
+    """Копия opts с клиентом/форматом конкретной попытки (этап 3 — без -f)."""
+    clients = _attempt_clients(attempt)
+    if clients:
+        cur_opts["extractor_args"] = {"youtube": clients}
+    fmt = attempt.get("format")
+    if fmt:
+        cur_opts["format"] = fmt
+    return cur_opts
+
+
+def _python_ytdlp_available() -> bool:
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec("yt_dlp") is not None
+    except Exception:
+        return False
+
 
 def _is_network_error(message: str) -> bool:
     return any(marker in message for marker in _NETWORK_MARKERS)
@@ -196,9 +265,9 @@ def _maybe_retry_recoverable(
         cur_yt = (nxt.get("extractor_args") or {}).get("youtube") or clients or {}
         cur_pc = [str(x).lower() for x in (cur_yt.get("player_client") or [])]
         if any(c in ("android", "ios") for c in cur_pc) or cur_pc:
-            fallback_pc = ["tv", "web"]
+            fallback_pc = ["tv_embedded", "android_vr"]
         else:
-            fallback_pc = ["web", "tv", "android_vr"]
+            fallback_pc = ["tv_embedded", "android_vr"]
         ex_args = dict(nxt.get("extractor_args") or {})
         ex_args["youtube"] = {"player_client": fallback_pc}
         nxt["extractor_args"] = ex_args
@@ -812,10 +881,10 @@ def _run_with_youtube_bypass(
     """Запускает runner(opts); обрабатывает DPAPI/ошибки куки браузера и уровни обхода YouTube."""
 
     def _run_youtube_levels(opts_seed: dict, err_cause: Exception):
-        # Уровень 1: клиент tv,android_vr без куки
+        # Уровень 1: клиент tv_embedded,android_vr без куки (без web/ios)
         lvl1 = {k: v for k, v in opts_seed.items() if k not in ("cookiefile", "cookiesfrombrowser")}
-        lvl1["extractor_args"] = {"youtube": {"player_client": ["tv", "android_vr"]}}
-        log("YouTube запросил проверку — пробую клиент tv,android_vr (уровень 1)…")
+        lvl1["extractor_args"] = {"youtube": {"player_client": ["tv_embedded", "android_vr"]}}
+        log("YouTube запросил проверку — пробую клиент tv_embedded,android_vr (уровень 1)…")
         try:
             return runner(lvl1)
         except DownloadCancelled:
@@ -926,12 +995,13 @@ def download_video(
 
             def _frozen_attempt(opts_run: dict) -> Path:
                 last_error: Exception | None = None
-                attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
+                attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _youtube_video_attempts(str(opts_run.get("format") or ""))
                 for round_no in range(2):
-                    for clients in attempts:
+                    for attempt in attempts:
                         if cancel_event is not None and cancel_event.is_set():
                             raise DownloadCancelled("Скачивание отменено пользователем")
-                        cur_opts = dict(opts_run)
+                        clients = _attempt_clients(attempt) if attempt else None
+                        cur_opts = _apply_attempt(dict(opts_run), attempt) if attempt else dict(opts_run)
                         while True:
                             cli_args = _build_cli_args(cur_opts, clients=clients) + [
                                 "--newline", "--progress", "--print", "after_move:filepath", url,
@@ -959,6 +1029,14 @@ def download_video(
                                     cur_opts = retry_opts
                                     continue
                                 last_error = exc
+                                message = _clean_ytdlp_error(str(exc)) or str(exc)
+                                if _is_youtube_client_failure(message):
+                                    label = ",".join(clients["player_client"]) if clients else "default"
+                                    log(
+                                        f"YouTube отклонил клиента {label} "
+                                        f"({message[:140]}) — пробую следующий вариант…"
+                                    )
+                                    break
                                 message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
                                 label = ",".join(clients["player_client"]) if clients else "default"
                                 log(f"Сетевой сбой (клиент {label}): {message[:140]}")
@@ -975,7 +1053,17 @@ def download_video(
                     + str(last_error)[:300]
                 )
 
-            return _run_with_youtube_bypass(url, options, _frozen_attempt, log, cancel_event=cancel_event)
+            try:
+                return _run_with_youtube_bypass(url, options, _frozen_attempt, log, cancel_event=cancel_event)
+            except Exception as exc:
+                # Билд yt-dlp.exe может быть старее бага new_player_ytcfg, который в
+                # свежем Python-пакете уже исправлен: пробуем альтернативный раннер.
+                if not _is_youtube_client_failure(str(exc)) or not _python_ytdlp_available():
+                    raise
+                log(
+                    "yt-dlp.exe не справился "
+                    f"({_clean_ytdlp_error(str(exc), 140)}) — пробую встроенный Python yt_dlp…"
+                )
 
         import yt_dlp
 
@@ -1009,14 +1097,13 @@ def download_video(
 
         def _py_attempt(opts_run: dict) -> Path:
             last_error: Exception | None = None
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
+            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _youtube_video_attempts(str(opts_run.get("format") or ""))
             for round_no in range(2):
-                for clients in attempts:
+                for attempt in attempts:
                     if cancel_event is not None and cancel_event.is_set():
                         raise DownloadCancelled("Скачивание отменено пользователем")
-                    cur_opts = dict(opts_run)
-                    if clients:
-                        cur_opts["extractor_args"] = {"youtube": clients}
+                    clients = _attempt_clients(attempt) if attempt else None
+                    cur_opts = _apply_attempt(dict(opts_run), attempt) if attempt else dict(opts_run)
                     while True:
                         try:
                             with yt_dlp.YoutubeDL(cur_opts) as ydl:
@@ -1033,6 +1120,14 @@ def download_video(
                                 cur_opts = retry_opts
                                 continue
                             last_error = exc
+                            message = _clean_ytdlp_error(str(exc)) or str(exc)
+                            if _is_youtube_client_failure(message):
+                                label = ",".join(clients["player_client"]) if clients else "default"
+                                log(
+                                    f"YouTube отклонил клиента {label} "
+                                    f"({message[:140]}) — пробую следующий вариант…"
+                                )
+                                break
                             message = _reraise_if_fatal_ytdlp_error(exc, cur_opts)
                             label = ",".join(clients["player_client"]) if clients else "default"
                             log(f"Сетевой сбой (клиент {label}): {message[:140]}")

@@ -28,6 +28,7 @@ interface Props {
   onClose: () => void;
   onSaved: (clip: Clip, rerendering: boolean) => void;
   onApplyToAll?: (overrides: Partial<StudioConfig>) => Promise<void>;
+  onRetentionsUpdated?: (items: AssetsInfo["retentions"]) => void;
 }
 
 function fmtMmSsDec(seconds: number): string {
@@ -59,6 +60,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   onClose,
   onSaved,
   onApplyToAll,
+  onRetentionsUpdated,
 }) => {
   const safeGlobal = useMemo(() => normalizeStudioConfig(globalConfig), [globalConfig]);
   const [loading, setLoading] = useState(false);
@@ -642,7 +644,10 @@ export const ClipEditorModal: React.FC<Props> = ({
                     retentionVideos={overrides.retention_videos ?? globalConfig.retention_videos}
                     retentionHeightPct={Number(overrides.retention_height_pct ?? globalConfig.retention_height_pct ?? 50)}
                     retentions={assets?.retentions || []}
+                    presets={assets?.retention_presets || []}
+                    cropMode={String(overrides.crop_mode ?? globalConfig.crop_mode ?? "blur")}
                     onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                    onRetentionsUpdated={onRetentionsUpdated}
                   />
                 )}
 

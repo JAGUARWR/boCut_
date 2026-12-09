@@ -96,6 +96,7 @@ export interface StudioConfig {
   hook_duration_sec?: number;
   hook_max_width_pct?: number;
   hook_uppercase?: boolean;
+  subtitle_y_pct?: number | null;
   max_quality?: "720p" | "1080p" | "max";
   auto_vod_minutes?: number;
   render_workers?: number;

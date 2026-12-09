@@ -246,7 +246,7 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
 
             def extract_info(self, url, download=False):
                 clients = ((attempts[-1].get("extractor_args") or {}).get("youtube") or {}).get("player_client")
-                if clients == ["tv", "android_vr"]:
+                if clients == ["tv_embedded", "android_vr"]:
                     return {
                         "duration": 90,
                         "formats": [{"format_id": "22", "vcodec": "avc1", "height": 720, "protocol": "https", "url": "https://ok/720.mp4"}],
@@ -258,7 +258,7 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
             probe = downloader._probe_video_source("https://www.youtube.com/watch?v=abc", lambda _m: None)
         self.assertEqual(probe["url"], "https://ok/720.mp4")
         self.assertTrue(any(
-            ((o.get("extractor_args") or {}).get("youtube") or {}).get("player_client") == ["tv", "android_vr"]
+            ((o.get("extractor_args") or {}).get("youtube") or {}).get("player_client") == ["tv_embedded", "android_vr"]
             for o in attempts
         ))
 
