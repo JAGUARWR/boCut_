@@ -53,9 +53,23 @@ jobs:
         run: python build/prepare_vendor.py --bin-dir tools --models-dir assets/models
 
       - name: Offline unit tests
+        shell: pwsh
         env:
           BOCUT_REAL_YTDLP: "0"
-        run: python -m unittest discover -s tests
+        run: |
+          python -m unittest discover -s tests 2>&1 | Tee-Object -FilePath tests.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            # Публичные аннотации: имена упавших тестов видны без gh-авторизации
+            # через /check-runs/<id>/annotations.
+            $names = Select-String -Path tests.log -Pattern '^(FAIL|ERROR): (\S+)' |
+              ForEach-Object { $_.Matches[0].Groups[2].Value } | Select-Object -Unique
+            foreach ($n in $names) { Write-Host "::error title=Unittest::$n" }
+            $sum = (Select-String -Path tests.log -Pattern '^(Ran \d+ tests|FAILED .*)' |
+              ForEach-Object { $_.Line }) -join ' | '
+            Write-Host "::error title=Unittest summary::$sum"
+            exit $code
+          }
 
   build-windows:
     needs: checks
