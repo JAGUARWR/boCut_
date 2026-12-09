@@ -4,10 +4,16 @@
 и запрещает:
   - личные файлы (.env, youtube_cookies.txt, config.local.json, bot_last_settings.json,
     presets_webcams.json, hardware_probe.json, midroll2.mp4 и личные видеобаннеры);
-  - паттерны реальных ключей/токенов (sk-, AIza, Telegram bot token, ghp_, пароли прокси).
+  - паттерны реальных ключей/токенов (sk-, AIza, Telegram bot token, ghp_, пароли прокси);
+  - личные абсолютные пути разработчика (C:\\Users\\..., E:\\narezka... и любые
+    абсолютные пути Windows вне списка системных/документационных примеров);
+  - бинарные файлы и артефакты сборки больше 2 МБ (кроме assets/fonts,
+    assets/models, studio/web/dist);
+  - артефакты сборки под build/ (в экспорте допустимы только исходники build/*.py).
 
-Тесты (tests/) проверяются только на запрещённые имена: они содержат синтетические
-учётные данные, необходимые для юнит-тестов, и не являются реальными секретами.
+Тесты (tests/) проверяются на запрещённые имена и на личные пути: они содержат
+синтетические учётные данные, необходимые для юнит-тестов, и не являются
+реальными секретами.
 
 Запуск:  python scripts/audit_public_export.py [--list]
 Код возврата 1 = публикация заблокирована.
@@ -48,6 +54,48 @@ SECRET_PATTERNS = [
     ("Proxy password", re.compile(r"https?://[^\s/:@]+:[^\s/@]+@")),
 ]
 
+# --- Личные абсолютные пути (аудит C-3) ---------------------------------------
+# Машинно-специфичные каталоги разработчика: попадают в экспорт через артефакты
+# PyInstaller (xref/warn) и легаси-скрипты.
+# Только заглавная буква диска и отсутствие буквы перед ней: иначе ловим
+# regex-литералы (t:\s*, e:\s*) и реестровые пути PowerShell (HKU:\Software).
+PRIVATE_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]:\\(?:Users\\(?!Public\\)|narezka)", re.IGNORECASE)
+# В тестах C:\Users\Ivan и т.п. - синтетические фикстуры, а не утечка: там ищем
+# только проектный каталог разработчика и его реальную домашнюю директорию.
+TEST_PRIVATE_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]:\\narezka", re.IGNORECASE)
+# Любой абсолютный путь Windows в исходниках: допустимы системные каталоги и
+# задокументированные примеры/дефолтные пути установки.
+ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]:\\[^\r\n\"'<>|]*")
+ALLOWED_ABS_PATH_PREFIXES = (
+    "c:\\program files",
+    "c:\\programdata",
+    "c:\\windows",
+    "c:\\users\\public",
+    "c:\\tmp",          # документированный пример временного каталога
+    "c:\\bocut",        # дефолтный каталог установки install.ps1
+    "d:\\bocut",        # дефолтный каталог данных/сборки (install.ps1, OnboardingModal)
+    "d:\\clips_data",   # документированный пример STORAGE_ROOT
+)
+# Сам аудит-скрипт содержит эти паттерны как строковые литералы - не проверяем его.
+PATH_CHECK_SKIP_FILES = {"README.md", "CHANGELOG.md", "scripts/audit_public_export.py"}
+
+
+def _private_markers() -> list[str]:
+    """Реальные пути этой машины: домашняя директория и корень рабочего репозитория."""
+    markers = []
+    for p in (Path.home(), REPO_ROOT):
+        raw = str(p).strip().lower()
+        if len(raw) > 6:
+            markers.append(raw)
+    return markers
+
+
+PRIVATE_MARKERS = _private_markers()
+
+# --- Бинарники и артефакты сборки (аудит C-3) ---------------------------------
+BINARY_SIZE_LIMIT = 2 * 1024 * 1024
+BINARY_ALLOW_PREFIXES = ("assets/fonts/", "assets/models/", "studio/web/dist/")
+
 
 def export_files() -> list[Path]:
     out = subprocess.run(
@@ -60,6 +108,38 @@ def export_files() -> list[Path]:
         if line:
             files.append(REPO_ROOT / line)
     return files
+
+
+def check_personal_paths(rel: str, text: str, violations: list[str]) -> None:
+    """Ищет личные/абсолютные пути Windows построчно.
+
+    tests/ проверяются мягче: C:\\Users\\Ivan и подобные - синтетические фикстуры,
+    но проектный каталог разработчика и его реальная домашняя директория
+    запрещены и там.
+    """
+    if rel in PATH_CHECK_SKIP_FILES:
+        return
+    is_test = rel.startswith("tests/")
+    private_re = TEST_PRIVATE_PATH_RE if is_test else PRIVATE_PATH_RE
+    for line_no, line in enumerate(text.splitlines(), 1):
+        low = line.lower()
+        if any(marker in low for marker in PRIVATE_MARKERS):
+            violations.append(f"ПУТЬ ЭТОЙ МАШИНЫ в {rel}:{line_no}: {line.strip()[:90]}")
+            continue
+        if private_re.search(line):
+            violations.append(f"ЛИЧНЫЙ ПУТЬ РАЗРАБОТЧИКА в {rel}:{line_no}: {line.strip()[:90]}")
+            continue
+        if is_test:
+            continue
+        for m in ABS_WIN_PATH_RE.finditer(line):
+            # В исходниках пути записаны с экранированным слэшем (D:\\clips_data):
+            # схлопываем повторы, чтобы сравнение с allowlist было честным.
+            candidate = re.sub(r"\\+", r"\\", m.group(0)).strip().rstrip("\\").rstrip(".,;)").lower()
+            if len(candidate) < 4:
+                continue
+            if candidate.startswith(ALLOWED_ABS_PATH_PREFIXES):
+                continue
+            violations.append(f"АБСОЛЮТНЫЙ ПУТЬ WINDOWS в {rel}:{line_no}: {m.group(0)[:70]}")
 
 
 def main() -> int:
@@ -85,18 +165,29 @@ def main() -> int:
         is_test = rel.startswith("tests/")
         if path.suffix.lower() in TEXT_EXTS and path.is_file():
             scanned += 1
-            if is_test:
-                continue
             try:
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
-                continue
-            for label, pattern in SECRET_PATTERNS:
-                for m in pattern.finditer(text):
-                    line_no = text.count("\n", 0, m.start()) + 1
-                    snippet = m.group(0)
-                    masked = snippet[:6] + "…" + snippet[-4:] if len(snippet) > 12 else snippet
-                    violations.append(f"СЕКРЕТ ({label}) в {rel}:{line_no}: {masked}")
+                text = ""
+            if text:
+                check_personal_paths(rel, text, violations)
+            if not is_test and text:
+                for label, pattern in SECRET_PATTERNS:
+                    for m in pattern.finditer(text):
+                        line_no = text.count("\n", 0, m.start()) + 1
+                        snippet = m.group(0)
+                        masked = snippet[:6] + "…" + snippet[-4:] if len(snippet) > 12 else snippet
+                        violations.append(f"СЕКРЕТ ({label}) в {rel}:{line_no}: {masked}")
+
+        # Крупные бинарники/артефакты: шрифты, onnx-модели и фронтенд-dist разрешены.
+        if path.is_file() and not rel.startswith(BINARY_ALLOW_PREFIXES):
+            size = path.stat().st_size
+            if size > BINARY_SIZE_LIMIT:
+                violations.append(f"КРУПНЫЙ ФАЙЛ > 2 МБ: {rel} ({size / (1024 * 1024):.1f} МБ)")
+
+        # Под build/ в экспорте допустимы только исходники build/*.py.
+        if rel.startswith("build/") and path.suffix.lower() != ".py":
+            violations.append(f"АРТЕФАКТ СБОРКИ В ЭКСПОРТЕ: {rel}")
 
     print("=" * 64)
     print("АУДИТ ОТКРЫТОЙ ПУБЛИКАЦИИ boCut")
@@ -110,9 +201,9 @@ def main() -> int:
         print(f"\nНАРУШЕНИЯ ({len(violations)}):")
         for v in violations:
             print("  [X] " + v)
-        print("\nПУБЛИКАЦИЯ ЗАБЛОКИРОВАНА. Удалите секреты перед экспортом.")
+        print("\nПУБЛИКАЦИЯ ЗАБЛОКИРОВАНА. Удалите секреты, личные пути и артефакты сборки перед экспортом.")
         return 1
-    print("\n[OK] Секретов не найдено. Экспорт готов к публикации.")
+    print("\n[OK] Секретов, личных путей и артефактов сборки не найдено. Экспорт готов к публикации.")
     return 0
 
 
