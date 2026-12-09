@@ -142,8 +142,13 @@ _YOUTUBE_CLIENT_FAILURE_MARKERS = (
 _YOUTUBE_VIDEO_CHAIN = (
     {"player_client": ["tv_embedded", "android_vr"], "format": "bv*+ba/b"},
     {"player_client": ["android", "mweb"], "format": "bv*+ba/b"},
-    {"player_client": None, "format": "best"},
+    # Последний шаг тоже мерджит видео+аудио: одиночный "best" отдавал 360p (format 18).
+    {"player_client": None, "format": "bv*+ba/b"},
 )
+
+
+class _LowQualityError(RuntimeError):
+    """Скачался поток ниже 480p при запросе 720p+ — пробуем следующий шаг цепочки."""
 
 
 def _is_youtube_client_failure(message: str) -> bool:
@@ -151,11 +156,49 @@ def _is_youtube_client_failure(message: str) -> bool:
     return any(marker in low for marker in _YOUTUBE_CLIENT_FAILURE_MARKERS)
 
 
+def _min_expected_height(max_quality: str | None) -> int:
+    """Минимально допустимая высота для запрошенного качества (0 = не проверять)."""
+    try:
+        from core import source_cache
+
+        requested = source_cache.parse_quality_height(max_quality)
+    except Exception:
+        requested = 0
+    return requested if requested >= 720 else 0
+
+
+def _video_height(path: Path | str | None) -> int:
+    """Реальная высота видеопотока через ffprobe (0, если не удалось)."""
+    if not path:
+        return 0
+    probe_bin = runtime.find_ffprobe()
+    if not probe_bin:
+        return 0
+    try:
+        from utils.system_check import run_hidden
+
+        proc = run_hidden(
+            [
+                probe_bin, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=height", "-of", "csv=p=0", str(path),
+            ],
+            capture_output=True, text=True, timeout=15,
+        )
+        if proc.returncode != 0:
+            return 0
+        for token in (proc.stdout or "").replace(",", "\n").split():
+            if token.isdigit():
+                return int(token)
+    except Exception:
+        pass
+    return 0
+
+
 def _youtube_video_attempts(quality_format: str | None = None) -> tuple[dict, ...]:
     """Цепочка фолбэков для видео: клиент + формат (см. _YOUTUBE_VIDEO_CHAIN).
 
-    Если пользователь задал max_quality, строгий селектор качества сохраняется
-    на первых двух шагах; последний шаг всё равно уходит на «best».
+    Если задан max_quality, его селектор подставляется во все шаги, включая
+    последний: раньше там стоял одиночный «best», который отдавал 360p.
     """
     out: list[dict] = []
     for attempt in _YOUTUBE_VIDEO_CHAIN:
@@ -988,6 +1031,23 @@ def download_video(
     log(f"Скачивание: {url}")
 
     def _do_download() -> Path:
+        min_h = _min_expected_height(max_quality) if _is_youtube_url(url) else 0
+
+        def _check_quality(cand: Path) -> bool:
+            """Не принимаем 360p, если запросили 720p+ (кэш это тоже учитывает)."""
+            if min_h <= 0:
+                return True
+            height = _video_height(cand)
+            if height <= 0:
+                return True
+            if height < 480:
+                log(
+                    f"⚠️ YouTube отдал {height}p вместо {min_h}p — пробую следующий вариант загрузки…"
+                )
+                return False
+            log(f"Качество источника: {height}p")
+            return True
+
         ytdlp_exe = _find_ytdlp_exe_or_none() if runtime.is_frozen() else None
         if runtime.is_frozen() and not ytdlp_exe:
             log("yt-dlp.exe не найден — использую встроенный Python-модуль yt_dlp")
@@ -1016,13 +1076,21 @@ def download_video(
                                 for line in reversed(out.splitlines()):
                                     cand = Path(line.strip())
                                     if cand.is_file():
-                                        return cand
+                                        if _check_quality(cand):
+                                            return cand
+                                        raise _LowQualityError(f"низкое качество: {cand.name}")
                                 files = [p for p in temp_dir.glob("*") if p.is_file() and p.suffix not in (".part", ".ytdl")]
                                 if files:
-                                    return max(files, key=lambda p: p.stat().st_mtime)
+                                    best = max(files, key=lambda p: p.stat().st_mtime)
+                                    if _check_quality(best):
+                                        return best
+                                    raise _LowQualityError(f"низкое качество: {best.name}")
                                 raise RuntimeError("yt-dlp.exe завершился, но файл видео не найден")
                             except DownloadCancelled:
                                 raise
+                            except _LowQualityError as exc:
+                                last_error = exc
+                                break
                             except Exception as exc:
                                 retry_opts = _maybe_retry_recoverable(exc, cur_opts, log, clients=clients)
                                 if retry_opts is not None:
@@ -1110,10 +1178,17 @@ def download_video(
                                 info = ydl.extract_info(url, download=True)
                             downloads = info.get("requested_downloads") or []
                             if downloads and downloads[0].get("filepath"):
-                                return Path(downloads[0]["filepath"])
-                            return Path(ydl.prepare_filename(info))
+                                cand = Path(downloads[0]["filepath"])
+                            else:
+                                cand = Path(ydl.prepare_filename(info))
+                            if _check_quality(cand):
+                                return cand
+                            raise _LowQualityError(f"низкое качество: {cand.name}")
                         except DownloadCancelled:
                             raise
+                        except _LowQualityError as exc:
+                            last_error = exc
+                            break
                         except Exception as exc:
                             retry_opts = _maybe_retry_recoverable(exc, cur_opts, log, clients=clients)
                             if retry_opts is not None:

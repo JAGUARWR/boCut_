@@ -113,14 +113,31 @@ WHISPER_CHUNK_SEC = 900.0              # длина куска, 15 мин
 WHISPER_CHUNK_OVERLAP_SEC = 2.0        # перекрытие соседних кусков, сек
 WHISPER_DEDUPE_MARGIN_SEC = 0.15       # запас на стыке при дедупликации слов
 
-# Библиотеки CUDA, без которых ctranslate2 падает уже на первом transcribe()
+# Библиотеки CUDA, без которых ctranslate2 падает на первом transcribe()
 # (RuntimeError: Library cublas64_12.dll is not found or cannot be loaded).
-_CUDA_RUNTIME_LIBS = ("cublas64_12.dll",)
+_CUDA_RUNTIME_LIBS = ("cublas64_12.dll", "cudnn64_9.dll")
 
 # Handle'ы os.add_dll_directory: их нельзя терять, иначе каталог перестаёт
 # учитываться в поиске DLL. Регистрация выполняется один раз за процесс.
 _DLL_DIR_HANDLES: list = []
 _DLL_DIRS_READY = False
+
+# Разовая автодокачка CUDA: не пытаемся повторять её на каждом проекте.
+_CUDA_AUTO_INSTALL_TRIED = False
+
+
+def _auto_cuda_enabled() -> bool:
+    return (os.environ.get("BOCUT_AUTO_CUDA") or "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _nvidia_gpu_present() -> bool:
+    """Есть ли карта NVIDIA (без требования установленных CUDA-библиотек)."""
+    try:
+        from core import cuda_installer
+
+        return cuda_installer.has_nvidia_gpu()
+    except Exception:
+        return False
 
 _ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
@@ -667,10 +684,23 @@ def _site_packages_dirs() -> list[Path]:
 def _cuda_lib_dirs() -> list[Path]:
     """Где искать cublas64_12.dll / cudnn, если их нет в системном PATH.
 
-    Классические источники: wheel-пакеты nvidia-cublas-cu12 / nvidia-cudnn-cu12
-    (site-packages/nvidia/<lib>/bin) и папка bin рядом с приложением.
+    Приоритет: папка данных приложения (%LOCALAPPDATA%\\boCut\\bin, куда их
+    докачивает cuda_installer) -> каталог пакета ctranslate2 (там wheel кладёт
+    свои DLL) -> wheel-пакеты nvidia-* -> bin рядом с приложением.
     """
     dirs: list[Path] = []
+    try:
+        dirs.append(runtime.user_data_dir() / "bin")
+    except Exception:
+        pass
+    try:
+        import ctranslate2
+
+        ct2_dir = Path(ctranslate2.__file__).resolve().parent
+        dirs.append(ct2_dir)
+        dirs.append(ct2_dir / "bin")
+    except Exception:
+        pass
     try:
         import importlib.util
 
@@ -719,6 +749,22 @@ def _ensure_cuda_dll_dirs() -> None:
                 _DLL_DIR_HANDLES.append(os.add_dll_directory(str(directory)))
         except (OSError, AttributeError):
             continue
+
+
+def refresh_cuda_dll_dirs() -> None:
+    """Повторно регистрирует каталоги DLL и сбрасывает кэш моделей.
+
+    Нужна после докачки CUDA: без неё ctranslate2 останется на CPU до
+    перезапуска студии, потому что путь уже «проверен» при старте процесса,
+    а загруженная CPU-модель закэширована в _MODELS.
+    """
+    global _DLL_DIRS_READY
+    _DLL_DIRS_READY = False
+    _ensure_cuda_dll_dirs()
+    try:
+        _MODELS.clear()
+    except Exception:
+        pass
 
 
 def _cuda_runtime_problem() -> str | None:
@@ -850,6 +896,7 @@ def transcribe_words(
     compute_type: str = "int8",
     cpu_threads: int = 0,
 ) -> list[Word]:
+    global _CUDA_AUTO_INSTALL_TRIED
     from faster_whisper import WhisperModel
 
     log = log or (lambda _msg: None)
@@ -860,10 +907,56 @@ def transcribe_words(
         # cublas64_12.dll is not found", но только после полного декодирования
         # аудио. Проверяем заранее и сразу уходим на CPU, не теряя минуты.
         missing_lib = _cuda_runtime_problem()
-        if missing_lib:
+        if missing_lib and _auto_cuda_enabled() and not _CUDA_AUTO_INSTALL_TRIED:
+            _CUDA_AUTO_INSTALL_TRIED = True
+            if _nvidia_gpu_present():
+                log(
+                    "⚡ Видеокарта NVIDIA обнаружена, разово загружаю ускорение CUDA "
+                    "(ускорит речь в 10–15 раз)…"
+                )
+                if progress:
+                    progress("Загрузка CUDA для GPU…", 0.0)
+                last_logged = [-100]
+
+                def _on_cuda_progress(pct: float, stage: str) -> None:
+                    if pct - last_logged[0] >= 20:
+                        last_logged[0] = pct
+                        log(f"CUDA: {stage} ({pct:.0f}%)")
+
+                try:
+                    from core import cuda_installer
+
+                    result = cuda_installer.install_cuda_dlls(
+                        on_progress=_on_cuda_progress, cancel_event=cancel_event
+                    )
+                except Exception as exc:  # отмена приходит отдельным типом
+                    try:
+                        from core import cuda_installer
+
+                        if isinstance(exc, cuda_installer.CudaInstallCancelled):
+                            raise CancelledError("Транскрибация отменена пользователем") from exc
+                    except ImportError:
+                        pass
+                    result = {"ok": False, "error": str(exc)}
+                if result.get("ok") and _cuda_runtime_problem() is None:
+                    log("✅ Ускорение NVIDIA CUDA установлено — запускаю распознавание на GPU")
+                    if progress:
+                        progress("CUDA установлена — распознавание на GPU", 0.02)
+                else:
+                    reason = str(result.get("error") or "не удалось загрузить библиотеки")[:160]
+                    log(
+                        f"⚠️ Не удалось загрузить CUDA ({reason}) — продолжаю на CPU (int8). "
+                        "Установить позже можно в Настройках."
+                    )
+                    device = "cpu"
+                    compute_type = "int8"
+            else:
+                device = "cpu"
+                compute_type = "int8"
+        elif missing_lib:
             log(
-                f"⚠️ CUDA-библиотека {missing_lib} не найдена — сразу переключаюсь на CPU (int8), "
-                "чтобы не декодировать аудио впустую."
+                f"⚠️ CUDA-библиотека {missing_lib} не найдена — переключаюсь на CPU (int8). "
+                "Установить можно в Настройках."
             )
             device = "cpu"
             compute_type = "int8"

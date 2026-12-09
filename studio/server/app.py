@@ -1837,6 +1837,61 @@ def create_app(
         runtime_rules.load_runtime_rules(force_refresh=True)
         return runtime_rules.get_rules_status()
 
+    @app.get("/api/cuda/status")
+    def cuda_status() -> dict:
+        """Состояние ускорения NVIDIA CUDA (для карточки в Настройках)."""
+        from core import cuda_installer
+
+        state = cuda_installer.get_state()
+        has_gpu = cuda_installer.has_nvidia_gpu()
+        missing = transcriber._cuda_runtime_problem()
+        return {
+            "has_nvidia_gpu": has_gpu,
+            "cuda_ready": bool(has_gpu and missing is None),
+            "missing_lib": missing or "",
+            "installing": bool(state.get("installing")),
+            "progress_pct": float(state.get("progress_pct") or 0.0),
+            "stage": str(state.get("stage") or ""),
+            "error": str(state.get("error") or ""),
+            "dll_dir": str(cuda_installer.dll_dir()),
+        }
+
+    @app.post("/api/cuda/install")
+    def cuda_install() -> dict:
+        """Запускает докачку CUDA в фоне (без дублей и без сети в тестах)."""
+        from core import cuda_installer
+
+        state = cuda_installer.get_state()
+        has_gpu = cuda_installer.has_nvidia_gpu()
+        missing = transcriber._cuda_runtime_problem()
+        if has_gpu and missing is None:
+            return {
+                "ok": True,
+                "already_ready": True,
+                "has_nvidia_gpu": has_gpu,
+                "cuda_ready": True,
+                "installing": False,
+                "progress_pct": 100.0,
+                "stage": "Готово",
+                "error": "",
+                "dll_dir": str(cuda_installer.dll_dir()),
+            }
+        if state.get("installing"):
+            return {"ok": True, "already_running": True, **cuda_status()}
+
+        # Ручная кнопка сбрасывает «уже пробовали в этой сессии», иначе
+        # автодокачка в воркере больше не повторится.
+        transcriber._CUDA_AUTO_INSTALL_TRIED = False
+
+        def _worker() -> None:
+            try:
+                cuda_installer.install_cuda_dlls(force=False)
+            except Exception:
+                log.exception("Сбой установки CUDA")
+
+        threading.Thread(target=_worker, name="cuda-install", daemon=True).start()
+        return {"ok": True, "started": True, **cuda_status()}
+
     @app.get("/api/models")
     def list_local_models() -> dict:
         sysinfo = check_system()

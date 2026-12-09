@@ -402,6 +402,21 @@ export interface RepairResult {
   steps: RepairStep[];
 }
 
+export interface CudaStatus {
+  has_nvidia_gpu: boolean;
+  cuda_ready: boolean;
+  missing_lib: string;
+  installing: boolean;
+  progress_pct: number;
+  stage: string;
+  error: string;
+  dll_dir: string;
+  ok?: boolean;
+  started?: boolean;
+  already_running?: boolean;
+  already_ready?: boolean;
+}
+
 export interface StudioSettings {
   LLM_PROVIDER?: "qwen" | "gemini" | "custom";
   LLM_API_KEY: string;

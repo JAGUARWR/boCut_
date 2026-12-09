@@ -175,17 +175,27 @@ def lookup_cached_video(
         req_h = parse_quality_height(max_quality)
         cached_h = int(meta.get("height") or 0)
         cached_req_h = int(meta.get("requested_height") or 0)
-        if cached_h > 0 and req_h > cached_h and (cached_req_h == 0 or req_h > cached_req_h):
-            return None
-
         dur, probed_h = _probe_video_info(ffprobe, video_file)
         if dur <= 0.2:
             return None
 
+        # Реальная высота важнее метаданных: старые записи могли соврать
+        # (height подставлялся из запроса), из-за чего 360p считался «1080p».
+        # Порог — 720p: 720p при запросе 1080p переиспользуем, 360p — никогда.
+        real_h = probed_h or cached_h
+        min_h = 720 if req_h >= 720 else 0
+        if min_h and real_h and real_h < min_h:
+            return None
+        if min_h and not real_h and cached_req_h and cached_req_h < min_h:
+            return None
+        # Совсем низкое качество не отдаём даже при запросе «max».
+        if not min_h and real_h and real_h < 480:
+            return None
+
         now = time.time()
         meta["last_used_at"] = now
-        if probed_h > 0 and not cached_h:
-            meta["height"] = probed_h
+        if real_h and real_h != cached_h:
+            meta["height"] = real_h
         try:
             _atomic_write_json(entry_dir / "meta.json", meta)
         except OSError:
@@ -236,7 +246,9 @@ def store_cached_video(
 
         dur, probed_h = _probe_video_info(ffprobe, target)
         req_h = parse_quality_height(max_quality)
-        height = probed_h or req_h
+        # Не подставляем запрошенное качество вместо реального: иначе 360p
+        # записывался в кэш как «1080p» и потом переиспользовался.
+        height = int(probed_h or 0)
         now = time.time()
         meta = {
             "key": key,

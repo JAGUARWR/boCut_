@@ -9,6 +9,7 @@ import type {
   CacheStats,
   Clip,
   ClipEditorData,
+  CudaStatus,
   HealthInfo,
   ModelsListResponse,
   Preset,
@@ -497,6 +498,8 @@ export const api = {
     }),
   getDiagnosticsReport: () => req<{ report: string }>("/api/diagnostics/report"),
   repairSystem: () => req<RepairResult>("/api/system/repair", { method: "POST" }),
+  cudaStatus: () => req<CudaStatus>("/api/cuda/status"),
+  cudaInstall: () => req<CudaStatus>("/api/cuda/install", { method: "POST" }),
   getModels: () => req<ModelsListResponse>("/api/models"),
   downloadModel: (key: string) =>
     req<{ model: ModelsListResponse["models"][number] }>(`/api/models/${encodeURIComponent(key)}/download`, {
