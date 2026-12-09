@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import downloader, processor, transcriber  # noqa: E402
+from core import downloader, processor, runtime, transcriber  # noqa: E402
 from studio.server import app as studio_app  # noqa: E402
 from studio.server import config_bridge  # noqa: E402
 from studio.server.db import StudioDB  # noqa: E402
@@ -338,6 +338,7 @@ class TestStudioApi(unittest.TestCase):
         self.assertGreater(m_chat.call_count, 1)
         self.assertEqual(len(picked), 80)
 
+    @unittest.skipUnless(runtime.find_ffmpeg(), "нужен ffmpeg (на чистом раннере ставится prepare_vendor)")
     def test_youtube_login_logout_and_webcam_auth_required(self):
         from studio import desktop as desktop_mod
         from core import youtube_auth
