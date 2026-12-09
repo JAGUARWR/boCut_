@@ -1,6 +1,6 @@
 [project]
 name = "bocut-studio"
-version = "1.2.4"
+version = "1.2.5"
 description = "boCut Studio — локальная нарезка длинных видео в вертикальные Shorts/Reels (Whisper + локальный скоринг + FFmpeg/OpenCV)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
