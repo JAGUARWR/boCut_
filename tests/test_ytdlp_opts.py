@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,40 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import downloader, youtube_auth  # noqa: E402
+
+
+def _resolve_real_ytdlp_exe() -> Path | None:
+    """yt-dlp.exe для сетевого теста: BOCUT_YTDLP_EXE -> packaging/bin -> PATH.
+
+    Никаких абсолютных путей конкретной машины разработчика: раньше тест
+    молча пропускался везде, кроме одного компьютера, где путь существовал.
+    """
+    candidates: list[Path] = []
+    env_exe = (os.environ.get("BOCUT_YTDLP_EXE") or "").strip()
+    if env_exe:
+        candidates.append(Path(env_exe))
+    candidates.append(Path(__file__).resolve().parent.parent / "packaging" / "bin" / "yt-dlp.exe")
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    found = shutil.which("yt-dlp")
+    return Path(found) if found else None
+
+
+def _real_twitch_vod_urls() -> list[str]:
+    """Кандидаты Twitch VOD для сетевого теста (первый успешный завершает тест).
+
+    Встроены только те VOD, что уже фигурируют в тестах проекта. VOD протухают,
+    поэтому список можно расширить/заменить через BOCUT_TEST_TWITCH_VOD_URLS
+    (URL через запятую) без правки кода.
+    """
+    env_urls = (os.environ.get("BOCUT_TEST_TWITCH_VOD_URLS") or "").strip()
+    if env_urls:
+        return [u.strip() for u in env_urls.split(",") if u.strip()]
+    return [
+        "https://www.twitch.tv/videos/2950185089",
+        "https://www.twitch.tv/videos/2945322772",
+    ]
 
 
 class TestBuildYtdlpOpts(unittest.TestCase):
@@ -255,7 +290,8 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
         self.assertEqual(probe["url"], "https://ff/720.mp4")
         m_persist.assert_called_once_with("firefox")
 
-    def test_cli_args_and_real_ytdlp_exe_twitch_vod(self):
+    def test_cli_args_for_ytdlp_exe_offline(self):
+        """Офлайн-проверка CLI-аргументов yt-dlp: не требует ни сети, ни yt-dlp.exe."""
         opts = downloader.build_ytdlp_opts({
             "format": "bv*+ba/b",
             "outtmpl": "C:/tmp/%(id)s.%(ext)s",
@@ -277,21 +313,46 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
         self.assertNotIn("--sleep-requests", probe_args)
         self.assertNotIn("--sleep-interval-requests", probe_args)
 
-        vendor_ytdlp = Path(r"E:\narezka_data\release_build\vendor\bin\yt-dlp.exe")
-        if vendor_ytdlp.is_file():
-            with mock.patch("core.runtime.find_deno", return_value=r"E:\narezka_data\release_build\vendor\bin\deno.exe"):
-                real_args = downloader._build_cli_args(
-                    downloader.build_ytdlp_opts(),
-                    clients=None,
+    @unittest.skipUnless(
+        os.environ.get("BOCUT_REAL_YTDLP") == "1",
+        "сетевой тест: запускается только при BOCUT_REAL_YTDLP=1",
+    )
+    def test_cli_args_and_real_ytdlp_exe_twitch_vod(self):
+        """Реальный yt-dlp.exe против Twitch VOD. Только по запросу (BOCUT_REAL_YTDLP=1).
+
+        VOD у Twitch удаляются/уходят в архив, поэтому:
+          - кандидаты перебираются по списку (_real_twitch_vod_urls), его можно
+            переопределить через BOCUT_TEST_TWITCH_VOD_URLS (через запятую);
+          - если недоступны ВСЕ кандидаты, тест помечается skipped, а не failed.
+        Ошибка "no such option" остаётся FAIL: это дефект наших CLI-аргументов,
+        а не проблема доступности VOD.
+        """
+        exe = _resolve_real_ytdlp_exe()
+        if exe is None:
+            self.skipTest("yt-dlp.exe не найден: packaging/bin, PATH или BOCUT_YTDLP_EXE")
+
+        real_args = downloader._build_cli_args(downloader.build_ytdlp_opts(), clients=None)
+        failures: list[str] = []
+        for url in _real_twitch_vod_urls():
+            try:
+                proc = subprocess.run(
+                    [str(exe), *real_args, "--simulate", "--skip-download", url],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
+                    env=downloader._cli_subprocess_env(),
                 )
-            proc = subprocess.run(
-                [str(vendor_ytdlp), *real_args, "--simulate", "--skip-download", "https://www.twitch.tv/videos/2945322772"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
-                env=downloader._cli_subprocess_env(),
-            )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                failures.append(f"{url}\n{exc}")
+                continue
             combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
             self.assertNotIn("no such option", combined.lower(), combined)
-            self.assertEqual(proc.returncode, 0, f"yt-dlp.exe завершился с ошибкой:\n{combined}")
+            if proc.returncode == 0:
+                return
+            failures.append(f"{url}\n{combined.strip()[-500:]}")
+
+        self.skipTest(
+            "Ни один Twitch VOD не доступен (удалён/архив/сеть). "
+            "Задайте свежие VOD через BOCUT_TEST_TWITCH_VOD_URLS:\n" + "\n\n".join(failures)
+        )
 
     def test_dpapi_error_retries_without_browser_cookies_and_succeeds(self):
         with tempfile.TemporaryDirectory() as tmp:
