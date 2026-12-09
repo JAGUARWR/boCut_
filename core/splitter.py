@@ -24,6 +24,8 @@ class Segment:
 
 
 def format_ts(seconds: float) -> str:
+    # int() здесь намеренно: приводит к int любые числовые типы (numpy, Decimal,
+    # тестовые doubles). round() без int() по ним падает — регрессия RUF046.
     seconds = max(0, int(round(seconds)))
     h, rem = divmod(seconds, 3600)
     m, s = divmod(rem, 60)

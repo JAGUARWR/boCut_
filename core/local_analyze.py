@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from core.processor import CancelledError
 from core.splitter import Segment
@@ -87,19 +87,7 @@ AD_WEAK = [
 # Запас до первого слова и хвост после последнего: стык клипа не режет речь.
 CLIP_LEAD = 0.15
 CLIP_TAIL = 0.35
-STOPWORDS = set("""
-и в во не что он на я с со как а то все она так его но да ты к у же вы за бы по только
-ее мне было вот от меня еще нет о из ему теперь когда даже ну вдруг ли если уже или ни
-быть был него до вас нибудь опять уж вам ведь там потом себя ничего ей может они тут где
-есть надо ней для мы тебя их чем была сам чтоб без будто чего раз тоже себе под будет ж
-тогда кто этот того потому этого какой совсем ним здесь эту сказать всех никогда сегодня
-можно при наконец два об другой хоть после над больше тот через эти нас про всего них какая
-много разве три эту моя впрочем хорошо свою этой перед иногда лучше чуть том нельзя такой
-им более всегда конечно всю между это очень мой твой ваш наш весь это как-то что-то
-the a an and or but if then than that this these those i you he she it we they me my your
-is are was were be been being do does did have has had not no yes just very really so well
-to of in on at for with from by about as into over after before under again more most some
-""".split())
+STOPWORDS = set(["и", "в", "во", "не", "что", "он", "на", "я", "с", "со", "как", "а", "то", "все", "она", "так", "его", "но", "да", "ты", "к", "у", "же", "вы", "за", "бы", "по", "только", "ее", "мне", "было", "вот", "от", "меня", "еще", "нет", "о", "из", "ему", "теперь", "когда", "даже", "ну", "вдруг", "ли", "если", "уже", "или", "ни", "быть", "был", "него", "до", "вас", "нибудь", "опять", "уж", "вам", "ведь", "там", "потом", "себя", "ничего", "ей", "может", "они", "тут", "где", "есть", "надо", "ней", "для", "мы", "тебя", "их", "чем", "была", "сам", "чтоб", "без", "будто", "чего", "раз", "тоже", "себе", "под", "будет", "ж", "тогда", "кто", "этот", "того", "потому", "этого", "какой", "совсем", "ним", "здесь", "эту", "сказать", "всех", "никогда", "сегодня", "можно", "при", "наконец", "два", "об", "другой", "хоть", "после", "над", "больше", "тот", "через", "эти", "нас", "про", "всего", "них", "какая", "много", "разве", "три", "эту", "моя", "впрочем", "хорошо", "свою", "этой", "перед", "иногда", "лучше", "чуть", "том", "нельзя", "такой", "им", "более", "всегда", "конечно", "всю", "между", "это", "очень", "мой", "твой", "ваш", "наш", "весь", "это", "как-то", "что-то", "the", "a", "an", "and", "or", "but", "if", "then", "than", "that", "this", "these", "those", "i", "you", "he", "she", "it", "we", "they", "me", "my", "your", "is", "are", "was", "were", "be", "been", "being", "do", "does", "did", "have", "has", "had", "not", "no", "yes", "just", "very", "really", "so", "well", "to", "of", "in", "on", "at", "for", "with", "from", "by", "about", "as", "into", "over", "after", "before", "under", "again", "more", "most", "some"])
 
 _NUM_RE = re.compile(r"\d+[.,]?\d*|%|₽|\$|€|руб|тысяч|миллион|миллиард|процент", re.I)
 _SENT_END = re.compile(r"[.!?…]+[\"'»)]*\s*$")
@@ -154,9 +142,7 @@ def detect_ads(sents: list[dict]) -> list[dict]:
 
     for i, sent in enumerate(sents):
         score = _ad_score(sent["text"])
-        if score >= 2:
-            current.append(i)
-        elif current and score == 1:
+        if score >= 2 or current and score == 1:
             current.append(i)
         else:
             flush()
@@ -259,9 +245,7 @@ def build_sentences(words: list[Word]) -> list[dict]:
         if cur and w["start"] - cur[-1]["end"] > 0.7 and len(cur) >= 3:
             flush()
         cur.append(w)
-        if _SENT_END.search(w["word"]) or w["word"].endswith(("?", "!", "…")):
-            flush()
-        elif len(" ".join(x["word"] for x in cur)) > 220:
+        if _SENT_END.search(w["word"]) or w["word"].endswith(("?", "!", "…")) or len(" ".join(x["word"] for x in cur)) > 220:
             flush()
     flush()
     return sentences

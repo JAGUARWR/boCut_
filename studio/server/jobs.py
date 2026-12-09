@@ -11,11 +11,22 @@ import time
 import traceback
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from core import ai, banner_timing, downloader, paths, processor, publisher, runtime, source_cache, splitter, transcriber, webcam_detect
+from core import (
+    ai,
+    downloader,
+    paths,
+    processor,
+    publisher,
+    runtime,
+    source_cache,
+    splitter,
+    transcriber,
+    webcam_detect,
+)
 from core.downloader import DownloadCancelled
 from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer, SplitSettings, render_clips, split_heights
@@ -62,7 +73,7 @@ def write_last_error_log(
         logs_dir = runtime.logs_dir()
         logs_dir.mkdir(parents=True, exist_ok=True)
         err_path = logs_dir / "last_error.log"
-        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        stamp = datetime.now(UTC).isoformat(timespec="seconds")
         body = (
             f"timestamp={stamp}\n"
             f"app_version={runtime.APP_VERSION}\n"
@@ -1657,7 +1668,7 @@ class JobManager:
                 )
                 post_id = str(res.get("_id") or res.get("id") or "")
                 sched_iso = (
-                    sched_dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+                    sched_dt.astimezone(UTC).isoformat(timespec="seconds")
                     if sched_dt
                     else None
                 )
@@ -1669,7 +1680,7 @@ class JobManager:
                     "post_id": post_id,
                     "caption": caption,
                     "status": "scheduled" if sched_iso else "published",
-                    "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 })
                 self.db.update_clip(clip_id, published=history)
                 with self._lock:
@@ -1686,7 +1697,7 @@ class JobManager:
                     "post_id": "",
                     "status": "error",
                     "error": err_txt,
-                    "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 })
                 self.db.update_clip(clip_id, published=history)
                 with self._lock:

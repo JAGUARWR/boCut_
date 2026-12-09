@@ -9,8 +9,9 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -38,7 +39,7 @@ _OG_TITLE_RE = re.compile(
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def detect_platform(url: str) -> str:
@@ -474,7 +475,7 @@ def check_all_streamers(
     subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
-    now_dt = datetime.now(timezone.utc)
+    now_dt = datetime.now(UTC)
     for st in db.list_streamers():
         if due_only:
             last_raw = (st.get("last_checked_at") or "").strip()
@@ -482,7 +483,7 @@ def check_all_streamers(
                 try:
                     last_dt = datetime.fromisoformat(last_raw)
                     if last_dt.tzinfo is None:
-                        last_dt = last_dt.replace(tzinfo=timezone.utc)
+                        last_dt = last_dt.replace(tzinfo=UTC)
                     interval_sec = max(60, int(st.get("check_interval_min") or 30) * 60)
                     if (now_dt - last_dt).total_seconds() < interval_sec:
                         continue

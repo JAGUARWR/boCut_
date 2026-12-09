@@ -14,7 +14,7 @@ import threading
 import time
 import traceback
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -171,10 +171,10 @@ def _extract_webview2_cookies(window) -> list[dict]:
     wv = getattr(browser, "webview", None) if browser is not None else None
     if native is not None and wv is not None and getattr(wv, "CoreWebView2", None) is not None:
         try:
+            from Microsoft.Web.WebView2.Core import CoreWebView2Cookie
             from System import Action, DateTimeOffset, Func, Type
             from System.Collections.Generic import List
             from System.Threading.Tasks import Task
-            from Microsoft.Web.WebView2.Core import CoreWebView2Cookie
 
             collected: list[dict] = []
             done = threading.Event()
@@ -420,7 +420,7 @@ def _write_crash_log(tb_text: str) -> Path:
     logs_dir = runtime.logs_dir()
     logs_dir.mkdir(parents=True, exist_ok=True)
     crash_path = logs_dir / "crash.log"
-    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    stamp = datetime.now(UTC).isoformat(timespec="seconds")
     with crash_path.open("a", encoding="utf-8") as fh:
         fh.write(f"\n--- {stamp} (v{runtime.APP_VERSION}) ---\n{tb_text}\n")
     return crash_path
@@ -731,7 +731,7 @@ def main() -> None:
         )
         js_api.bind(window)
         try:
-            boot_marker.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+            boot_marker.write_text(datetime.now(UTC).isoformat(), encoding="utf-8")
         except Exception:
             pass
 

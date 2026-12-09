@@ -146,12 +146,29 @@ uv run python -m studio.desktop      # запуск GUI
 Проверки:
 
 ```powershell
-uv run pytest -q                                     # юнит-тесты
+python -m unittest discover -s tests                        # офлайн-тесты (сетевые пропускаются)
 uv run ruff check --select E9,F821,F823,F811 core studio bot utils
 cd studio/web; npm install; npx tsc --noEmit; npm run build   # фронтенд (sourcemap: false)
 ```
 
-Собранный `studio/web/dist/` хранится в репозитории, чтобы пользователи ставили boCut **без Node.js**. Аудит открытой публикации: `uv run python scripts/audit_public_export.py`.
+> ⚠️ Не используйте `unittest discover -k "not real_ytdlp"`: в `unittest` фильтр `-k`
+> это fnmatch по имени теста **без** поддержки отрицания, поэтому такая команда
+> запускает **0 тестов**. Полный офлайн-прогон — это просто `python -m unittest discover -s tests`.
+>
+> Сетевые тесты (реальный `yt-dlp.exe` против Twitch VOD) по умолчанию **skipped**
+> и включаются явно:
+>
+> ```powershell
+> $env:BOCUT_REAL_YTDLP = "1"                                   # включить сетевой тест
+> $env:BOCUT_TEST_TWITCH_VOD_URLS = "https://www.twitch.tv/videos/<id1>,https://www.twitch.tv/videos/<id2>"
+> python -m unittest discover -s tests                          # теперь и сетевой прогон
+> ```
+>
+> VOD у Twitch удаляются: если все кандидаты недоступны, тест помечается `skipped`,
+> а не `FAILED`. Путь к `yt-dlp.exe` можно задать через `BOCUT_YTDLP_EXE`
+> (иначе берётся `packaging/bin/yt-dlp.exe`, затем `yt-dlp` из PATH).
+
+Собранный `studio/web/dist/` хранится в репозитории, чтобы пользователи ставили boCut **без Node.js**. После `npm run build` изменения `dist/` коммитьте **отдельным** коммитом `chore(dist): ...`, не смешивая с правками исходников. Аудит открытой публикации: `uv run python scripts/audit_public_export.py`.
 
 ---
 

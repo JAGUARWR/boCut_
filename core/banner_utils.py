@@ -1,9 +1,8 @@
 """Утилиты для качественного удаления фона баннеров и автоопределения оттенка."""
 from __future__ import annotations
 
-import tempfile
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from utils.system_check import run_hidden
 

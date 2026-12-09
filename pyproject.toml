@@ -62,5 +62,54 @@ package = false
 target-version = "py312"
 line-length = 120
 
+[tool.ruff.lint]
+# Набор правил зафиксирован явно (аудит M-11): результат проверки больше не
+# зависит от версии ruff и от дефолтного профиля на машине разработчика.
+select = ["E", "F", "W", "B", "SIM", "UP", "I", "PL"]
+ignore = [
+    # --- TODO(tech-debt): обработка ошибок, отдельный рефакторинг -------------
+    # 161 blind-except + 49 try-except-pass + 27 suppressible-exception.
+    # См. docs/TECH_DEBT.md, п.1.
+    "BLE001",
+    "S110",
+    "SIM105",
+    # 46 raise без `from` внутри except: нужна ручная разметка цепочек исключений.
+    "B904",
+    # --- TODO(tech-debt): архитектура/сложность, не чистится автофиксами ------
+    # 239 magic-value-comparison: числовые константы рендера/таймингов по месту.
+    "PLR2004",
+    # 126 import-outside-top-level: намеренные ленивые импорты тяжёлых ML-зависимостей.
+    "PLC0415",
+    # Сложность длинных FFmpeg/pipeline-функций (48/47/46/37/9 мест соответственно).
+    "PLR0913",
+    "PLR0912",
+    "PLR0915",
+    "PLR0917",
+    "PLR0911",
+    # 24 global-statement: синглтоны кэшей и состояние джоб, требуется редизайн.
+    "PLW0603",
+    # --- TODO(tech-debt): локальный стиль, разбирается отдельным проходом -----
+    # 67 line-too-long при line-length=120 (длинные URL, FFmpeg-строки, русские сообщения).
+    "E501",
+    # 9 subprocess.run без явного check= (обёртки run_hidden и т.п.).
+    "PLW1510",
+    # 9 zip() без strict=, 8 вызовов в дефолтных аргументах (FastAPI Depends и т.п.).
+    "B905",
+    "B008",
+    # Мелкие стилевые правила (6/4/4/4/3/3/2/2/1/1/1 место): collapsible-if,
+    # if-else->ternary, in dict.keys(), open без with, redefined-loop-name и др.
+    "SIM102",
+    "SIM108",
+    "SIM118",
+    "SIM115",
+    "SIM103",
+    "SIM117",
+    "PLW0108",
+    "PLW2901",
+    "SIM112",
+    "PLR5501",
+    "PLR1714",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

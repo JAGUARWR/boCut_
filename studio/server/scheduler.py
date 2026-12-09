@@ -109,7 +109,7 @@ def build_reels_schedule(
         for idx, cid in enumerate(clip_ids):
             if idx > 0:
                 jitter = r.randint(-15, 15)
-                step_min = max(10, int(round(base_step + jitter)))
+                step_min = max(10, round(base_step + jitter))
                 if active_hours_enabled:
                     cur = _advance_active_minutes(cur, step_min, active_start_hour, active_end_hour)
                 else:
@@ -119,8 +119,8 @@ def build_reels_schedule(
         return out
 
     # mode == "interval"
-    lo_min = max(5, int(round(max(0.1, float(min_hours)) * 60)))
-    hi_min = max(lo_min, int(round(max(0.1, float(max_hours)) * 60)))
+    lo_min = max(5, round(max(0.1, float(min_hours)) * 60))
+    hi_min = max(lo_min, round(max(0.1, float(max_hours)) * 60))
 
     for idx, cid in enumerate(clip_ids):
         if idx > 0:

@@ -16,9 +16,9 @@ import shutil
 import subprocess
 import sys
 import threading
-from datetime import datetime, timezone
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterator
 
 import httpx
 
@@ -424,8 +424,8 @@ def parse_schedule_at(raw: str | None) -> datetime | None:
         raise ValueError(f"Некорректная дата/время отложки: {raw}") from exc
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
-    now = datetime.now(timezone.utc)
-    if (now - dt.astimezone(timezone.utc)).total_seconds() > 60:
+    now = datetime.now(UTC)
+    if (now - dt.astimezone(UTC)).total_seconds() > 60:
         raise ValueError("Время отложенной публикации уже прошло")
     return dt
 
@@ -473,7 +473,7 @@ def publish_clip(
         }
         sched_iso: str | None = None
         if schedule_at is not None:
-            sched_iso = schedule_at.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            sched_iso = schedule_at.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
             body["scheduledFor"] = sched_iso
         else:
             body["publishNow"] = True
@@ -499,6 +499,6 @@ def publish_clip(
         "--media", url,
     ]
     if schedule_at is not None:
-        iso = schedule_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+        iso = schedule_at.astimezone(UTC).isoformat(timespec="seconds")
         args += ["--scheduledAt", iso.replace("+00:00", "Z")]
     return _run(args)

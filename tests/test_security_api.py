@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from studio.server import app as studio_app  # noqa: E402
+from studio.server import auth as server_auth  # noqa: E402
 from studio.server.db import StudioDB  # noqa: E402
 from studio.server.jobs import JobManager  # noqa: E402
 
@@ -109,6 +110,47 @@ class TestSecurityApi(unittest.TestCase):
         self.assertEqual(cookie_only.get("/api/settings").status_code, 401)
         self.assertEqual(cookie_only.get("/api/health").status_code, 401)
         self.assertEqual(cookie_only.post("/api/settings", json={"PERFORMANCE_MODE": "max"}).status_code, 401)
+
+    def test_auth_session_cookie_allows_retention_media_for_video_tag(self):
+        # Регрессия (аудит C-1): <video src="/api/retentions/<file>"> в живом превью
+        # «Фулл + Залипалка» не может отправить X-API-Token, поэтому файл залипалки
+        # должен отдаваться по HttpOnly-cookie, иначе вместо превью чёрный прямоугольник.
+        self.assertTrue(server_auth.is_cookie_media_route("GET", "/api/retentions/x.mp4"))
+        self.assertTrue(server_auth.is_cookie_media_route("HEAD", "/api/retentions/x.mp4"))
+        self.assertFalse(server_auth.is_cookie_media_route("POST", "/api/retentions/x.mp4"))
+
+        ret_dir = self.tmp / "retentions_media"
+        ret_dir.mkdir(parents=True, exist_ok=True)
+        (ret_dir / "parkour.mp4").write_bytes(b"0123456789ABCDEF")
+
+        cookie_only = TestClient(self.app, cookies={"bocut_session": self.token})
+        with mock.patch("core.runtime.retentions_dir", return_value=ret_dir):
+            r_ok = cookie_only.get("/api/retentions/parkour.mp4")
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.content, b"0123456789ABCDEF")
+
+        # Без cookie и без заголовка маршрут по-прежнему закрыт.
+        with mock.patch("core.runtime.retentions_dir", return_value=ret_dir):
+            self.assertEqual(self.anon_client.get("/api/retentions/parkour.mp4").status_code, 401)
+            self.assertEqual(cookie_only.delete("/api/retentions/parkour.mp4").status_code, 401)
+
+    def test_open_url_allowlist_rejects_unknown_hosts(self):
+        # Аудит M-8: /api/open-url открывает только хосты из allowlist.
+        with mock.patch("webbrowser.open") as m_open:
+            for bad in (
+                "https://evil.example/steal",
+                "https://donationalerts.com.evil.example/r/x",
+                "file:///C:/Windows/system.ini",
+            ):
+                r_bad = self.auth_client.post("/api/open-url", json={"url": bad})
+                self.assertEqual(r_bad.status_code, 400, bad)
+            m_open.assert_not_called()
+
+            r_ok = self.auth_client.post(
+                "/api/open-url", json={"url": "https://www.donationalerts.com/r/bobipubg77"}
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            m_open.assert_called_once_with("https://www.donationalerts.com/r/bobipubg77")
 
     def test_settings_masks_all_secrets_and_preserves_them_on_resave(self):
         env_file = self.tmp / ".env"

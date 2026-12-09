@@ -9,9 +9,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
-from urllib.parse import quote, parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from core import runtime
 
@@ -230,17 +230,28 @@ def scan_retentions() -> list[dict]:
 
 
 def resolve_retention_path(name_or_path: str) -> Path | None:
-    """Безопасно находит файл залипалки по имени или пути."""
+    """Безопасно находит файл залипалки по имени или пути.
+
+    Аудит M-7: абсолютный путь принимается ТОЛЬКО внутри retentions_dir.
+    Раньше любой существующий абсолютный путь возвращался до проверки песочницы,
+    что позволяло читать произвольные файлы через /api/retentions/<name>.
+    """
     raw = str(name_or_path or "").strip()
     if not raw or raw.lower() == "random":
         return None
+    base = retentions_dir().resolve()
     direct = Path(raw)
-    if direct.is_file() and direct.suffix.lower() in RETENTION_EXTENSIONS:
-        return direct
+    if direct.is_absolute():
+        try:
+            resolved = direct.resolve()
+            if resolved.is_relative_to(base) and resolved.is_file() and resolved.suffix.lower() in RETENTION_EXTENSIONS:
+                return resolved
+        except OSError:
+            return None
+        return None
     safe_name = Path(raw.replace("\\", "/")).name
     if not safe_name:
         return None
-    base = retentions_dir().resolve()
     cand = (base / safe_name).resolve()
     try:
         if cand.is_relative_to(base) and cand.is_file() and cand.suffix.lower() in RETENTION_EXTENSIONS:

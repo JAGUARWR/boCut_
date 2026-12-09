@@ -11,9 +11,9 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 import cv2
 import numpy as np
@@ -139,7 +139,7 @@ def _draw_neon_arc(
     if radius < 3:
         return
     t_core = max(1, int(thickness))
-    t_glow = max(2, int(round(t_core * 2.2)))
+    t_glow = max(2, round(t_core * 2.2))
     cv2.ellipse(frame, (cx, cy), (radius, radius), 0.0, start_deg, end_deg, _dim_bgr(color, 0.28), t_glow, cv2.LINE_AA)
     cv2.ellipse(frame, (cx, cy), (radius, radius), 0.0, start_deg, end_deg, color, t_core, cv2.LINE_AA)
 
@@ -155,7 +155,7 @@ def _draw_neon_circle(
     if radius < 3:
         return
     t_core = max(1, int(thickness))
-    t_glow = max(2, int(round(t_core * 2.2)))
+    t_glow = max(2, round(t_core * 2.2))
     cv2.circle(frame, (cx, cy), radius, _dim_bgr(color, 0.28), t_glow, cv2.LINE_AA)
     cv2.circle(frame, (cx, cy), radius, color, t_core, cv2.LINE_AA)
 
@@ -168,7 +168,7 @@ def _draw_neon_line(
     thickness: int,
 ) -> None:
     t_core = max(1, int(thickness))
-    t_glow = max(2, int(round(t_core * 2.2)))
+    t_glow = max(2, round(t_core * 2.2))
     cv2.line(frame, p0, p1, _dim_bgr(color, 0.28), t_glow, cv2.LINE_AA)
     cv2.line(frame, p0, p1, color, t_core, cv2.LINE_AA)
 
@@ -199,7 +199,7 @@ class _BaseSim:
         self.frame = np.empty((self.h, self.w, 3), dtype=np.uint8)
 
     def px(self, val: float, min_px: int = 1) -> int:
-        return max(min_px, int(round(val * self.s)))
+        return max(min_px, round(val * self.s))
 
     def _clear(self) -> np.ndarray:
         self.frame[:] = _BG_COLOR
@@ -248,9 +248,9 @@ class _BaseSim:
             sp.y += sp.vy * dt
             sp.vy += g_spark * dt
             k = max(0.15, sp.life / sp.max_life)
-            ix, iy = int(round(sp.x)), int(round(sp.y))
+            ix, iy = round(sp.x), round(sp.y)
             if 1 <= ix < self.w - 1 and 1 <= iy < self.h - 1:
-                rad = max(1, int(round(base_r * k)))
+                rad = max(1, round(base_r * k))
                 cv2.circle(frame, (ix, iy), rad, _dim_bgr(sp.color, k), -1, cv2.LINE_AA)
             alive.append(sp)
         self.sparks = alive
@@ -269,10 +269,10 @@ class _BaseSim:
         max_thick = max(1.0, ball_r * 0.92)
         for i in range(1, n):
             alpha = i / n
-            p0 = (int(round(pts[i - 1][0])), int(round(pts[i - 1][1])))
-            p1 = (int(round(pts[i][0])), int(round(pts[i][1])))
+            p0 = (round(pts[i - 1][0]), round(pts[i - 1][1]))
+            p1 = (round(pts[i][0]), round(pts[i][1]))
             c = _NEON_BGR[i % len(_NEON_BGR)] if rainbow else color
-            thick = max(1, int(round(max_thick * (alpha ** 1.35))))
+            thick = max(1, round(max_thick * (alpha ** 1.35)))
             cv2.line(frame, p0, p1, _dim_bgr(c, 0.12 + 0.72 * alpha), thick, cv2.LINE_AA)
 
     def _draw_ball(
@@ -283,11 +283,11 @@ class _BaseSim:
         r: int,
         color: tuple[int, int, int],
     ) -> None:
-        ix, iy = int(round(x)), int(round(y))
-        glow_r = max(r + 1, int(round(r * 1.45)))
+        ix, iy = round(x), round(y)
+        glow_r = max(r + 1, round(r * 1.45))
         cv2.circle(frame, (ix, iy), glow_r, _dim_bgr(color, 0.24), -1, cv2.LINE_AA)
         cv2.circle(frame, (ix, iy), max(2, r), color, -1, cv2.LINE_AA)
-        hi_r = max(1, int(round(r * 0.28)))
+        hi_r = max(1, round(r * 0.28))
         cv2.circle(
             frame,
             (max(0, ix - r // 3), max(0, iy - r // 3)),
@@ -463,7 +463,7 @@ class _RingEscapeSim(_BaseSim):
         for rg in self.rings:
             start_deg = math.degrees(rg["angle"] + rg["gap"])
             end_deg = math.degrees(rg["angle"] + 2.0 * math.pi)
-            _draw_neon_arc(frame, self.cx, self.cy, int(round(rg["r"])), start_deg, end_deg, rg["color"], self.ring_thick)
+            _draw_neon_arc(frame, self.cx, self.cy, round(rg["r"]), start_deg, end_deg, rg["color"], self.ring_thick)
 
         self._step_and_draw_sparks(dt, frame)
         self._draw_trail(frame, self.trail, (255, 240, 120), self.ball_r)
@@ -561,9 +561,9 @@ class _DuplicatorTrapsSim(_BaseSim):
                 self._spawn_burst(old["x"], old["y"], old["col"], count=4, speed=260.0)
             self.balls = self.balls[-4:]
 
-        _draw_neon_circle(frame, self.cx, self.cy, int(round(self.arena_r)), _NEON_BGR[3], self.ring_thick)
-        _draw_neon_arc(frame, self.cx, self.cy, int(round(self.trap_r1)), math.degrees(self.arc1_a), math.degrees(self.arc1_a + self.trap_span), _NEON_BGR[0], self.arc_thick)
-        _draw_neon_arc(frame, self.cx, self.cy, int(round(self.trap_r2)), math.degrees(self.arc2_a), math.degrees(self.arc2_a + self.trap_span), _NEON_BGR[2], self.arc_thick)
+        _draw_neon_circle(frame, self.cx, self.cy, round(self.arena_r), _NEON_BGR[3], self.ring_thick)
+        _draw_neon_arc(frame, self.cx, self.cy, round(self.trap_r1), math.degrees(self.arc1_a), math.degrees(self.arc1_a + self.trap_span), _NEON_BGR[0], self.arc_thick)
+        _draw_neon_arc(frame, self.cx, self.cy, round(self.trap_r2), math.degrees(self.arc2_a), math.degrees(self.arc2_a + self.trap_span), _NEON_BGR[2], self.arc_thick)
         self._step_and_draw_sparks(dt, frame)
         for b in self.balls:
             self._draw_ball(frame, b["x"], b["y"], self.ball_r, b["col"])
@@ -596,17 +596,17 @@ class _SpikeShaftSim(_BaseSim):
             self.wall_spikes.append((self.wall_l, y - hh, self.wall_l + self.spike_h, y))
             self.wall_spikes.append((self.wall_l + self.spike_h, y, self.wall_l, y + hh))
             self.wall_tris.append(np.array([
-                [int(round(self.wall_l)), int(round(y - hh))],
-                [int(round(self.wall_l + self.spike_h)), int(round(y))],
-                [int(round(self.wall_l)), int(round(y + hh))],
+                [round(self.wall_l), round(y - hh)],
+                [round(self.wall_l + self.spike_h), round(y)],
+                [round(self.wall_l), round(y + hh)],
             ], np.int32))
             # Правый шип
             self.wall_spikes.append((self.wall_r, y - hh, self.wall_r - self.spike_h, y))
             self.wall_spikes.append((self.wall_r - self.spike_h, y, self.wall_r, y + hh))
             self.wall_tris.append(np.array([
-                [int(round(self.wall_r)), int(round(y - hh))],
-                [int(round(self.wall_r - self.spike_h)), int(round(y))],
-                [int(round(self.wall_r)), int(round(y + hh))],
+                [round(self.wall_r), round(y - hh)],
+                [round(self.wall_r - self.spike_h), round(y)],
+                [round(self.wall_r), round(y + hh)],
             ], np.int32))
             y += self.spike_step
 
@@ -707,13 +707,13 @@ class _SpikeShaftSim(_BaseSim):
 
         # Отрисовка коридора и шипов
         wall_t = self.px(4.5, 1)
-        _draw_neon_line(frame, (int(round(self.wall_l)), 0), (int(round(self.wall_l)), self.h), (145, 150, 195), wall_t)
-        _draw_neon_line(frame, (int(round(self.wall_r)), 0), (int(round(self.wall_r)), self.h), (145, 150, 195), wall_t)
+        _draw_neon_line(frame, (round(self.wall_l), 0), (round(self.wall_l), self.h), (145, 150, 195), wall_t)
+        _draw_neon_line(frame, (round(self.wall_r), 0), (round(self.wall_r), self.h), (145, 150, 195), wall_t)
         if self.wall_tris:
             cv2.fillPoly(frame, self.wall_tris, (95, 88, 245), cv2.LINE_AA)
 
         for px_c, py_c, pr in self.pegs:
-            ipx, ipy, ipr = int(round(px_c)), int(round(py_c)), int(round(pr))
+            ipx, ipy, ipr = round(px_c), round(py_c), round(pr)
             diamond = np.array([
                 [ipx, ipy - ipr],
                 [ipx + ipr, ipy],
@@ -723,29 +723,29 @@ class _SpikeShaftSim(_BaseSim):
             cv2.fillPoly(frame, [diamond], (56, 46, 120), cv2.LINE_AA)
             cv2.polylines(frame, [diamond], True, (130, 120, 255), self.px(3.0, 1), cv2.LINE_AA)
 
-        fy = int(round(self.floor_y))
-        _draw_neon_line(frame, (int(round(self.wall_l)), fy), (int(round(exit_l)), fy), (110, 110, 245), self.px(5.0, 1))
-        _draw_neon_line(frame, (int(round(exit_r)), fy), (int(round(self.wall_r)), fy), (110, 110, 245), self.px(5.0, 1))
-        _draw_neon_line(frame, (int(round(exit_l)), fy), (int(round(exit_r)), fy), (136, 255, 112), self.px(6.0, 2))
+        fy = round(self.floor_y)
+        _draw_neon_line(frame, (round(self.wall_l), fy), (round(exit_l), fy), (110, 110, 245), self.px(5.0, 1))
+        _draw_neon_line(frame, (round(exit_r), fy), (round(self.wall_r), fy), (110, 110, 245), self.px(5.0, 1))
+        _draw_neon_line(frame, (round(exit_l), fy), (round(exit_r), fy), (136, 255, 112), self.px(6.0, 2))
 
         self._step_and_draw_sparks(dt, frame)
         for sh in self.shapes:
-            ix, iy, r = int(round(sh["x"])), int(round(sh["y"])), int(sh["r"])
+            ix, iy, r = round(sh["x"]), round(sh["y"]), int(sh["r"])
             if sh["kind"] == 0:
                 self._draw_ball(frame, sh["x"], sh["y"], r, sh["col"])
             elif sh["kind"] == 1:
                 rad_ang = math.radians(sh["ang"])
                 pts = [
-                    [int(round(ix + math.cos(rad_ang + k * math.pi / 2.0 + math.pi / 4.0) * r * 1.15)),
-                     int(round(iy + math.sin(rad_ang + k * math.pi / 2.0 + math.pi / 4.0) * r * 1.15))]
+                    [round(ix + math.cos(rad_ang + k * math.pi / 2.0 + math.pi / 4.0) * r * 1.15),
+                     round(iy + math.sin(rad_ang + k * math.pi / 2.0 + math.pi / 4.0) * r * 1.15)]
                     for k in range(4)
                 ]
                 cv2.fillPoly(frame, [np.array(pts, np.int32)], sh["col"], cv2.LINE_AA)
             elif sh["kind"] == 2:
                 rad_ang = math.radians(sh["ang"])
                 pts = [
-                    [int(round(ix + math.cos(rad_ang + k * 2.0 * math.pi / 3.0) * r * 1.25)),
-                     int(round(iy + math.sin(rad_ang + k * 2.0 * math.pi / 3.0) * r * 1.25))]
+                    [round(ix + math.cos(rad_ang + k * 2.0 * math.pi / 3.0) * r * 1.25),
+                     round(iy + math.sin(rad_ang + k * 2.0 * math.pi / 3.0) * r * 1.25)]
                     for k in range(3)
                 ]
                 cv2.fillPoly(frame, [np.array(pts, np.int32)], sh["col"], cv2.LINE_AA)
@@ -755,7 +755,7 @@ class _SpikeShaftSim(_BaseSim):
                 for k in range(10):
                     rr = r * (1.28 if k % 2 == 0 else 0.56)
                     a = rad_ang + k * math.pi / 5.0
-                    pts.append([int(round(ix + math.cos(a) * rr)), int(round(iy + math.sin(a) * rr))])
+                    pts.append([round(ix + math.cos(a) * rr), round(iy + math.sin(a) * rr)])
                 cv2.fillPoly(frame, [np.array(pts, np.int32)], sh["col"], cv2.LINE_AA)
         return frame
 
@@ -880,10 +880,10 @@ class _SpiralPipeSim(_BaseSim):
             self.marbles = self.marbles[-22:]
 
         # Отрисовка входной трубы
-        xl = int(round(self.cx - self.pipe_half))
-        xr = int(round(self.cx + self.pipe_half))
-        yt = int(round(self.pipe_y0))
-        yb = int(round(self.cy - self.tracks[0]["r"] - 4.0 * self.s))
+        xl = round(self.cx - self.pipe_half)
+        xr = round(self.cx + self.pipe_half)
+        yt = round(self.pipe_y0)
+        yb = round(self.cy - self.tracks[0]["r"] - 4.0 * self.s)
         _draw_neon_line(frame, (xl, yt), (xl, max(yt + 8, yb)), _NEON_BGR[0], self.ring_thick)
         _draw_neon_line(frame, (xr, yt), (xr, max(yt + 8, yb)), _NEON_BGR[0], self.ring_thick)
 
@@ -891,7 +891,7 @@ class _SpiralPipeSim(_BaseSim):
         for tr in self.tracks:
             s_deg = math.degrees(tr["gap_start"] + tr["gap_span"])
             e_deg = math.degrees(tr["gap_start"] + 2.0 * math.pi)
-            _draw_neon_arc(frame, self.cx, self.cy, int(round(tr["r"])), s_deg, e_deg, tr["col"], self.ring_thick)
+            _draw_neon_arc(frame, self.cx, self.cy, round(tr["r"]), s_deg, e_deg, tr["col"], self.ring_thick)
 
         # Центральная воронка приёма
         pulse_r = self.px(38.0 + 4.0 * math.sin(self.t * 6.0), 4)
@@ -1008,7 +1008,7 @@ class _BreakerClusterSim(_BaseSim):
         if len(self.trail) > 12:
             self.trail.pop(0)
 
-        _draw_neon_circle(frame, self.cx, self.cy, int(round(self.arena_r)), _NEON_BGR[2], self.ring_thick)
+        _draw_neon_circle(frame, self.cx, self.cy, round(self.arena_r), _NEON_BGR[2], self.ring_thick)
         for o in self.orbs:
             self._draw_ball(frame, o["x"], o["y"], self.orb_r, o["col"])
         self._step_and_draw_sparks(dt, frame)
@@ -1025,7 +1025,7 @@ class _LaserBattleSim(_BaseSim):
 
     def __init__(self, width: int, height: int, seed: int = 42) -> None:
         super().__init__(width, height, seed)
-        self.arena_r = int(round(420.0 * self.s))
+        self.arena_r = round(420.0 * self.s)
         self.ring_thick = self.px(4.5, 1)
         self.beam_thick = self.px(2.5, 1)
         self.colors = [_NEON_BGR[0], _NEON_BGR[1], _NEON_BGR[3], _NEON_BGR[4], _NEON_BGR[5]]
@@ -1084,8 +1084,8 @@ class _LaserBattleSim(_BaseSim):
                 cv2.LINE_AA,
             )
             rad = math.radians(cur_deg)
-            lx = int(round(self.cx + math.cos(rad) * inner_r))
-            ly = int(round(self.cy + math.sin(rad) * inner_r))
+            lx = round(self.cx + math.cos(rad) * inner_r)
+            ly = round(self.cy + math.sin(rad) * inner_r)
             _draw_neon_line(frame, (self.cx, self.cy), (lx, ly), col, self.beam_thick)
             cv2.line(frame, (self.cx, self.cy), (lx, ly), (255, 255, 255), max(1, self.beam_thick // 2), cv2.LINE_AA)
             if self.rng.random() < 0.28:
@@ -1233,11 +1233,11 @@ class _CoreRingsSim(_BaseSim):
         if len(self.trail) > 16:
             self.trail.pop(0)
 
-        _draw_neon_circle(frame, self.cx, self.cy, int(round(self.outer_bound)), (60, 50, 75), max(1, self.ring_thick // 2))
+        _draw_neon_circle(frame, self.cx, self.cy, round(self.outer_bound), (60, 50, 75), max(1, self.ring_thick // 2))
         for rg in self.rings:
             s_deg = math.degrees(rg["angle"] + rg["gap"])
             e_deg = math.degrees(rg["angle"] + 2.0 * math.pi)
-            _draw_neon_arc(frame, self.cx, self.cy, int(round(rg["r"])), s_deg, e_deg, rg["col"], self.ring_thick)
+            _draw_neon_arc(frame, self.cx, self.cy, round(rg["r"]), s_deg, e_deg, rg["col"], self.ring_thick)
 
         # Ядро-мишень
         cr_outer = self.px((68.0 + 8.0 * self.core_pulse + 4.0 * math.sin(self.t * 6.0)), 6)
@@ -1366,7 +1366,7 @@ class _NeonRingsSim(_BaseSim):
             s_deg = math.degrees(rg["angle"] + rg["gap"])
             e_deg = math.degrees(rg["angle"] + 2.0 * math.pi)
             draw_col = _NEON_BGR[3] if rg["flash"] > 0.45 else rg["col"]
-            _draw_neon_arc(frame, self.cx, self.cy, int(round(rg["r"])), s_deg, e_deg, draw_col, self.ring_thick)
+            _draw_neon_arc(frame, self.cx, self.cy, round(rg["r"]), s_deg, e_deg, draw_col, self.ring_thick)
 
         self._step_and_draw_sparks(dt, frame)
         self._draw_trail(frame, self.trail, (255, 255, 255), self.ball_r, rainbow=True)
@@ -1448,7 +1448,7 @@ def render_retention_video(
     h = max(64, int(height) // 2 * 2)
     fps_val = max(15, int(fps))
     dur = max(1.0, float(duration))
-    total_frames = max(1, int(math.ceil(dur * fps_val)))
+    total_frames = max(1, math.ceil(dur * fps_val))
     dt = 1.0 / fps_val
 
     sim = create_simulation(preset_id, width=w, height=h)

@@ -132,7 +132,6 @@ def _probe_video_info(ffprobe: str | None, video_path: Path) -> tuple[float, int
         return 0.0, 0
     height = 0
     try:
-        import subprocess
         from utils.system_check import run_hidden
 
         proc = run_hidden(

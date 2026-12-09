@@ -16,10 +16,10 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime
 from core.splitter import Segment, format_ts
@@ -62,7 +62,7 @@ class SplitSettings:
 
 def split_heights(cam_pct: int) -> tuple[int, int]:
     """Высоты зон вебки и экрана: чётные, в сумме ровно 1920."""
-    h_cam = int(round(HEIGHT * cam_pct / 100 / 2)) * 2
+    h_cam = round(HEIGHT * cam_pct / 100 / 2) * 2
     h_cam = max(2, min(HEIGHT - 2, h_cam))
     return h_cam, HEIGHT - h_cam
 
@@ -834,7 +834,7 @@ def build_command(
         # Основной звук (после loudnorm и возможного запикивания) приглушается на окне вставки,
         # озвучка баннера задерживается на старт и мешается без normalize.
         start_s, end_s = timed_plan
-        start_ms = int(round(start_s * 1000))
+        start_ms = round(start_s * 1000)
         if has_censor:
             duck_src = f"[a_cens]{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
         else:

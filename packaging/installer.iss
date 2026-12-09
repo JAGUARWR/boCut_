@@ -1,6 +1,21 @@
 #ifndef AppVersion
   #define AppVersion "1.2.5"
 #endif
+; Пути параметризованы, чтобы один и тот же сценарий использовался и в CI
+; (PyInstaller: dist\boCut Studio), и в локальной Nuitka-сборке
+; (build/build_release.py передаёт свои AppSourceDir/AppOutputDir/AppExeName).
+#ifndef AppSourceDir
+  #define AppSourceDir "..\dist\boCut Studio"
+#endif
+#ifndef AppOutputDir
+  #define AppOutputDir "..\dist\installer"
+#endif
+#ifndef AppOutputName
+  #define AppOutputName "boCut-Studio-" + AppVersion + "-Setup"
+#endif
+#ifndef AppExeName
+  #define AppExeName "boCut Studio.exe"
+#endif
 
 [Setup]
 AppId={{8D6E7F34-5D4C-4F6B-9E8A-12B3C4D5E6F7}
@@ -12,14 +27,17 @@ DefaultDirName={code:GetDefaultInstallDir}
 DefaultGroupName=boCut Studio
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
+; Установка «для себя» без UAC остаётся по умолчанию (аудит M-6): смена на admin
+; сломала бы бесправную установку. Цена решения — vc_redist может не установиться,
+; поэтому его код возврата проверяется в InstallVCRedist, а DLL лежат рядом с exe.
 PrivilegesRequired=lowest
-OutputDir=..\dist\installer
-OutputBaseFilename=boCut-Studio-{#AppVersion}-Setup
+OutputDir={#AppOutputDir}
+OutputBaseFilename={#AppOutputName}
 SetupIconFile=..\assets\icon.ico
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\boCut Studio.exe
+UninstallDisplayIcon={app}\{#AppExeName}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
@@ -31,19 +49,18 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\dist\boCut Studio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\build_deps\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "..\build_deps\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{group}\boCut Studio"; Filename: "{app}\boCut Studio.exe"; WorkingDir: "{app}"
+Name: "{group}\boCut Studio"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Name: "{group}\Удалить boCut Studio"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\boCut Studio"; Filename: "{app}\boCut Studio.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\boCut Studio"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Установка системных библиотек Visual C++..."; Flags: runhidden waituntilterminated; Check: NeedVCRedist
 Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: "/silent /install"; StatusMsg: "Установка компонента интерфейса (WebView2)..."; Flags: runhidden waituntilterminated; Check: NeedWebView2
-Filename: "{app}\boCut Studio.exe"; Description: "{cm:LaunchProgram,boCut Studio}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,boCut Studio}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 function NeedVCRedist: Boolean;
@@ -93,6 +110,40 @@ begin
     Result := 'C:\Users\Public\boCut\app';
 end;
 
+procedure InstallVCRedist;
+var
+  ResultCode: Integer;
+  RedistPath: string;
+begin
+  { Аудит M-6: раньше vc_redist запускался из секции [Run] без проверки кода
+    возврата, поэтому на чистой машине без прав администратора установка тихо
+    падала. Теперь код возврата проверяется, а при неудаче пользователь получает
+    честное предупреждение вместо «приложение не запускается». }
+  if not NeedVCRedist then
+    exit;
+  RedistPath := ExpandConstant('{tmp}\vc_redist.x64.exe');
+  if not FileExists(RedistPath) then
+    exit;
+  if not Exec(RedistPath, '/install /quiet /norestart', '', SW_HIDE,
+              ewWaitUntilTerminated, ResultCode) then
+    ResultCode := -1;
+  { 0 = установлено, 3010 = установлено, нужен перезапуск,
+    1638 = уже стоит более новая версия }
+  if (ResultCode <> 0) and (ResultCode <> 3010) and (ResultCode <> 1638) then
+  begin
+    Log(Format('vc_redist.x64.exe завершился с кодом %d', [ResultCode]));
+    MsgBox(
+      'Не удалось автоматически установить Microsoft Visual C++ Redistributable' +
+      ' (код ' + IntToStr(ResultCode) + ').' + #13#10#13#10 +
+      'Обычно это происходит, если установка запущена без прав администратора.' + #13#10 +
+      'Рядом с boCut Studio.exe уже лежат необходимые DLL, поэтому в большинстве' +
+      ' случаев программа запустится и так.' + #13#10#13#10 +
+      'Если при запуске появится ошибка про VCRUNTIME140.dll или MSVCP140.dll,' +
+      ' установите «Visual C++ Redistributable 2015-2022 (x64)» вручную с сайта Microsoft.',
+      mbInformation, MB_OK);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   LocalApp: string;
@@ -101,6 +152,7 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
+    InstallVCRedist;
     LocalApp := ExpandConstant('{localappdata}');
     if IsAsciiString(LocalApp) then
       DataDirPath := LocalApp + '\boCut\data'

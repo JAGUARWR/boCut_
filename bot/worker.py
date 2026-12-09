@@ -142,7 +142,7 @@ class Worker:
             if meta.get("title"):
                 parts.append(str(meta["title"]))
             if meta.get("score") is not None:
-                parts.append(f"🔥 {max(0, min(100, int(round(meta['score']))))}/100")
+                parts.append(f"🔥 {max(0, min(100, round(meta['score'])))}/100")
             parts.append(f"⏱ {meta.get('duration', 0):.0f} с")
             window = meta.get("banner_window")
             if window:

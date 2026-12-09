@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -22,7 +22,23 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from core import ai, downloader, hardware, models_manager, network, paths, publisher, retention_bg, runtime, runtime_rules, source_cache, splitter, transcriber, webcam_detect, youtube_auth
+from core import (
+    ai,
+    downloader,
+    hardware,
+    models_manager,
+    network,
+    paths,
+    publisher,
+    retention_bg,
+    runtime,
+    runtime_rules,
+    source_cache,
+    splitter,
+    transcriber,
+    webcam_detect,
+    youtube_auth,
+)
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
 from studio.server import repair as server_repair
@@ -195,7 +211,7 @@ def _build_diagnostics_report() -> str:
     import re as _re
 
     lines: list[str] = [
-        f"boCut Studio Diagnostic Report ({datetime.now(timezone.utc).isoformat()})",
+        f"boCut Studio Diagnostic Report ({datetime.now(UTC).isoformat()})",
         f"Version: {runtime.APP_VERSION} | Frozen: {bool(getattr(sys, 'frozen', False))}",
         f"OS: {platform.platform()} | Python: {platform.python_version()}",
     ]
@@ -963,10 +979,8 @@ def create_app(
         new_start = float(start_sec) if start_sec is not None else cur_start
         new_end = float(end_sec) if end_sec is not None else cur_end
 
-        if new_start < frag_offset:
-            new_start = frag_offset
-        if new_end > max_limit:
-            new_end = max_limit
+        new_start = max(new_start, frag_offset)
+        new_end = min(new_end, max_limit)
         if new_end - new_start < 1.0:
             raise HTTPException(status_code=400, detail="Длительность клипа должна быть не меньше 1 секунды")
 
@@ -1039,7 +1053,7 @@ def create_app(
 
         rel_min = max(0.0, min_start - frag_offset)
         span = max(1.0, max_end - min_start)
-        digest = hashlib.sha1(f"{src_media}|{rel_min:.2f}|{span:.2f}".encode("utf-8")).hexdigest()[:12]
+        digest = hashlib.sha1(f"{src_media}|{rel_min:.2f}|{span:.2f}".encode()).hexdigest()[:12]
         folder_name = f"{clip_id}_{digest}"
         out_dir = paths.TEMP_DIR / "studio_filmstrips" / folder_name
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1195,7 +1209,7 @@ def create_app(
             caption = req.caption.strip() or title or "#reels"
             res = publisher.publish_clip(mp4, ids, caption, schedule_at=sched_dt)
             post_id = str(res.get("_id") or res.get("id") or "")
-            sched_iso = sched_dt.astimezone(timezone.utc).isoformat(timespec="seconds") if sched_dt else None
+            sched_iso = sched_dt.astimezone(UTC).isoformat(timespec="seconds") if sched_dt else None
             history = list(clip.get("published") or [])
             history.append({
                 "platforms": ["instagram"],
@@ -1203,7 +1217,7 @@ def create_app(
                 "scheduled_at": sched_iso,
                 "post_id": post_id,
                 "status": "scheduled" if sched_iso else "published",
-                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             })
             updated = studio_db.update_clip(clip_id, published=history)
             return {
@@ -1453,6 +1467,7 @@ def create_app(
         blend: float = 0.08,
     ):
         from fastapi.responses import Response
+
         from core import banner_utils
 
         p = _safe_resolve_banner(filename)
@@ -1607,10 +1622,16 @@ def create_app(
     @app.post("/api/open-url")
     def open_external_url(req: OpenUrlReq) -> dict:
         import webbrowser
+        from urllib.parse import urlparse
 
         target = str(req.url or "").strip()
         if not (target.startswith("https://") or target.startswith("http://")):
             raise HTTPException(status_code=400, detail="Разрешены только http/https ссылки")
+        # Аудит M-8: открываем только известные хосты (кнопка «Поддержать проект»),
+        # а не произвольную ссылку, присланную в локальный API.
+        host = urlparse(target).hostname
+        if not server_auth.is_allowed_external_host(host):
+            raise HTTPException(status_code=400, detail=f"Хост вне списка разрешённых: {host or '?'}")
         webbrowser.open(target)
         return {"ok": True}
 

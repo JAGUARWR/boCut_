@@ -15,8 +15,8 @@ import sys
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from core import network, runtime, runtime_rules, source_cache, youtube_auth
 from core.youtube_auth import (  # noqa: F401
@@ -401,7 +401,7 @@ def _fmt_speed(bps: float) -> str:
 def _fmt_eta(seconds: float | None) -> str:
     if seconds is None or seconds <= 0:
         return ""
-    sec = int(round(seconds))
+    sec = round(seconds)
     if sec < 60:
         return f"~{sec} с"
     m, s = divmod(sec, 60)
@@ -740,6 +740,7 @@ def get_ytdlp_version(force_refresh: bool = False) -> str:
 def _download_ytdlp_exe_to_user_bin() -> str:
     """Скачивает свежий yt-dlp.exe в USER_DATA_DIR/bin/yt-dlp.exe с проверкой --version."""
     import httpx
+
     from utils.system_check import run_hidden
 
     runtime.ensure_user_data_ready()
@@ -1398,7 +1399,7 @@ def probe_media_metadata(url: str, timeout: float = 8.0) -> dict:
     options = build_ytdlp_opts({
         "skip_download": True,
         "ignore_no_formats_error": True,
-        "socket_timeout": max(3, int(round(timeout))),
+        "socket_timeout": max(3, round(timeout)),
     })
     try:
         exe = _find_ytdlp_exe_or_none() if runtime.is_frozen() else None

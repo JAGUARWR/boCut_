@@ -19,6 +19,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import paths, processor  # noqa: E402
 
 
+class TestRetentionPathSandbox(unittest.TestCase):
+    """Аудит M-7: абсолютный путь залипалки допустим только внутри retentions_dir."""
+
+    def test_absolute_path_outside_retentions_dir_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "retentions"
+            base.mkdir()
+            inside = base / "ok.mp4"
+            inside.write_bytes(b"mp4")
+            outside = Path(tmp) / "outside.mp4"
+            outside.write_bytes(b"mp4")
+            with mock.patch("core.runtime.retentions_dir", return_value=base):
+                self.assertEqual(paths.resolve_retention_path(str(inside)), inside.resolve())
+                self.assertEqual(paths.resolve_retention_path("ok.mp4"), inside.resolve())
+                self.assertIsNone(paths.resolve_retention_path(str(outside)))
+                self.assertIsNone(paths.resolve_retention_path("../outside.mp4"))
+                self.assertIsNone(paths.resolve_retention_path("random"))
+
+
 class TestStorageStructure(unittest.TestCase):
     def test_configure_creates_tree_and_env(self):
         with tempfile.TemporaryDirectory() as tmp:

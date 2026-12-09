@@ -10,9 +10,9 @@ import gc
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from core import network, paths, runtime
 from core.processor import CancelledError
@@ -134,7 +134,7 @@ def _hex_to_ass_abgr(hex_color: str, opacity: float = 1.0, fallback: str = "0000
         clean = fallback
     clean = clean.upper()
     op = max(0.0, min(1.0, float(opacity)))
-    alpha = max(0, min(255, int(round((1.0 - op) * 255))))
+    alpha = max(0, min(255, round((1.0 - op) * 255)))
     return f"&H{alpha:02X}" + clean[4:6] + clean[2:4] + clean[0:2]
 
 
@@ -228,13 +228,13 @@ def _hook_style_and_event(
 
         if hook.get("x_pct") is not None:
             x_pct = max(10.0, min(90.0, float(hook["x_pct"])))
-            pos_x = int(round(1080.0 * x_pct / 100.0))
+            pos_x = round(1080.0 * x_pct / 100.0)
         else:
             pos_x = 540
 
         if hook.get("y_pct") is not None:
             y_pct = max(8.0, min(88.0, float(hook["y_pct"])))
-            pos_y = int(round(1920.0 * y_pct / 100.0))
+            pos_y = round(1920.0 * y_pct / 100.0)
         else:
             pos_y = max(40, min(1860, int(hook.get("y", 220))))
 
@@ -270,7 +270,7 @@ def _hook_style_and_event(
 
 
 def _fmt_mmss(seconds: float) -> str:
-    sec = max(0, int(round(seconds)))
+    sec = max(0, round(seconds))
     h, rem = divmod(sec, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
@@ -842,7 +842,7 @@ def merge_broken_tokens(words: list[Word]) -> list[Word]:
 
 
 def _ass_time(seconds: float) -> str:
-    centis = max(0, int(round(seconds * 100)))
+    centis = max(0, round(seconds * 100))
     h, rem = divmod(centis, 360000)
     m, rem = divmod(rem, 6000)
     s, cs = divmod(rem, 100)
@@ -1117,7 +1117,7 @@ def write_ass_karaoke(
         rendered = [" ".join(f"{{\\k{karaoke[ti]}}}{tokens[ti]}" for ti in g) for g in groups]
         body = "\\N".join(rendered)
         widest = max(len(" ".join(tokens[i] for i in g)) for g in groups)
-        size_tag = f"\\fs{max(40, int(round(size * 24 / widest)))}" if widest > 24 else ""
+        size_tag = f"\\fs{max(40, round(size * 24 / widest))}" if widest > 24 else ""
         # \pos перебивает MarginV: 1920-margin_v = safe zone над интерфейсом соцсетей.
         tags = (f"\\an2\\pos(540,{1920 - margin_v})\\fad(90,130){size_tag}"
                 f"\\fscx104\\fscy104\\t(0,170,\\fscx100\\fscy100)")

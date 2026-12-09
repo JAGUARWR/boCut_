@@ -1,7 +1,8 @@
 """Закрытая Windows-сборка boCut.exe: чистая Nuitka --standalone + Inno Setup.
 
 Исходники компилируются в нативный код (без .py/.pyc в desktop.dist). Все кэши,
-временные файлы и артефакты строго на диске сборки (E:\\narezka_data\\release_build).
+временные файлы и артефакты строго на диске сборки (каталог выбирается в
+build.build_common.resolve_build_root: STORAGE_ROOT\release_build или D:\boCut_build).
 """
 from __future__ import annotations
 
@@ -236,12 +237,19 @@ def build_installer(build_root: Path) -> Path:
     from core.runtime import APP_VERSION
 
     iscc = find_iscc()
-    iss = REPO_ROOT / "build" / "boCut.iss"
+    # Единый сценарий установщика (аудит M-4): легаси build/boCut.iss удалён.
+    # Nuitka-вывод передаём через define'ы, поведение CI (PyInstaller) не меняется.
+    iss = REPO_ROOT / "packaging" / "installer.iss"
+    nuitka_dist = build_root / "dist" / "desktop.dist"
+    if not nuitka_dist.is_dir():
+        raise RuntimeError(f"Не найден каталог сборки Nuitka: {nuitka_dist}")
     cmd = [
         str(iscc),
-        f"/DBUILD_ROOT={build_root}",
-        f"/DREPO_ROOT={REPO_ROOT}",
-        f"/DMyAppVersion={APP_VERSION}",
+        f"/DAppVersion={APP_VERSION}",
+        f"/DAppSourceDir={nuitka_dist}",
+        f"/DAppOutputDir={build_root / 'installer'}",
+        f"/DAppOutputName=boCut_Setup_v{APP_VERSION}",
+        "/DAppExeName=boCut.exe",
         str(iss),
     ]
     print(f"[installer] Запуск {iscc} (версия v{APP_VERSION})…")
