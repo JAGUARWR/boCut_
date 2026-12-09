@@ -14,6 +14,7 @@ from utils.system_check import SystemInfo
 
 
 class TestBannerPreviewEndpoints(unittest.TestCase):
+    _HAS_FFMPEG = runtime.find_ffmpeg() is not None
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -63,6 +64,7 @@ class TestBannerPreviewEndpoints(unittest.TestCase):
             r2 = self.client.get(f"/api/banners/{bad_name}/media", headers=headers)
             self.assertIn(r2.status_code, (400, 404), f"bad_name={bad_name} -> {r2.status_code}")
 
+    @unittest.skipUnless(_HAS_FFMPEG, "нужен ffmpeg (на чистом раннере ставится prepare_vendor)")
     def test_list_banners_metadata_media_and_green_key_preview_png(self):
         headers = {"X-API-Token": self.token}
         r_list = self.client.get("/api/banners", headers=headers)

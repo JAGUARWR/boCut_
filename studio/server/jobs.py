@@ -316,8 +316,50 @@ class JobManager:
         t.start()
         return t
 
+    def _reap_phantom_slot_locked(self) -> bool:
+        """Сбрасывает «призрачный» слот воркера (аудит зависания очереди).
+
+        Слот считается призрачным, если:
+          * поток очереди мёртв;
+          * проект слота уже в терминальном статусе;
+          * run_token проекта больше не совпадает с активным токеном (старый запуск
+            инвалидирован cancel/force-start, но bookkeeping остался).
+        """
+        token_key = self._active_token
+        if token_key is None:
+            return False
+        pid, token = token_key
+        worker = getattr(self, "_worker", None)
+        worker_dead = worker is None or not worker.is_alive()
+        stale = self._run_tokens.get(pid) != token
+        status = ""
+        if not str(pid).startswith(("rr:", "sr:")):
+            proj = self.db.get_project(pid)
+            status = str((proj or {}).get("status") or "")
+        finished = status in NON_BLOCKING_STATUSES
+        if not (worker_dead or stale or finished):
+            return False
+        log.warning(
+            "[queue] phantom slot reset pid=%s token=%s (worker_dead=%s stale=%s status=%s)",
+            pid, token, worker_dead, stale, status or "-",
+        )
+        self._active_project_id = None
+        self._active_token = None
+        self._cond.notify_all()
+        if worker_dead:
+            self._worker = self._start_worker_thread()
+            return True
+        # Воркер жив, но занят старым запуском. Если мы уже попросили его
+        # остановиться (cancel/force-start), поднимаем второй поток, чтобы
+        # очередь не ждала зависшую задачу.
+        if stale and (token_key in self._interrupt_requested) and self._pending_queue:
+            log.warning("[queue] starting replacement worker to drain queue")
+            self._worker = self._start_worker_thread()
+        return True
+
     def _ensure_worker_alive(self) -> None:
         with self._cond:
+            self._reap_phantom_slot_locked()
             if not hasattr(self, "_worker") or self._worker is None or not self._worker.is_alive():
                 log.warning("Поток очереди studio-proj остановился — перезапускаю.")
                 self._worker = self._start_worker_thread()
@@ -590,24 +632,41 @@ class JobManager:
         kill_renderers: list[Renderer] = []
         kill_procs: list[Any] = []
         needs_db_requeue = proj["status"] != "queued"
+        heal_status: str | None = None
 
         with self._cond:
             active_key = self._active_token
             log.info("[queue] force_start project_id=%s prev_active=%s", project_id, active_key)
             if active_key and active_key[0] == project_id:
                 active_ev = self._cancel_events.get(active_key)
-                if (
+                already_queued = any(pid == project_id for pid, _ in self._pending_queue)
+                is_alive_unstopped = (
                     (active_ev is None or not active_ev.is_set())
                     and (active_key not in self._interrupt_requested)
-                    and proj["status"] not in ("queued", "cancelled", "interrupted", "error", "failed")
-                ):
-                    return self.enrich_project(proj)
-                # Текущий запуск этого же project_id завис или уже отменён — принудительно очищаем и перезапускаем
-                evs, rends, procs = self._collect_project_targets_locked(project_id)
-                kill_evs.extend(evs)
-                kill_renderers.extend(rends)
-                kill_procs.extend(procs)
-                prev_token = active_key
+                    and (self._run_tokens.get(project_id) == active_key[1])
+                )
+                if is_alive_unstopped:
+                    if proj["status"] not in ("queued", "cancelled", "interrupted", "error", "failed"):
+                        return self.enrich_project(proj)
+                    # Проект уже выполняется в слоте, но БД/UI показывают «В очереди».
+                    # Не создаём второй токен (это и был вечный «ожидание слота»),
+                    # а лечим рассинхронизированный статус.
+                    if already_queued:
+                        self._pending_queue = [
+                            (pid, tok) for pid, tok in self._pending_queue if pid != project_id
+                        ]
+                    heal_status = "running"
+                    snapshot = self._pending_ids_locked()
+                    self._cond.notify_all()
+                else:
+                    # Текущий запуск этого же project_id завис или уже отменён — очищаем и перезапускаем
+                    evs, rends, procs = self._collect_project_targets_locked(
+                        project_id, mark_interrupted=True
+                    )
+                    kill_evs.extend(evs)
+                    kill_renderers.extend(rends)
+                    kill_procs.extend(procs)
+                    prev_token = active_key
             elif active_key is not None:
                 prev_token = active_key
                 evs, rends, procs = self._collect_project_targets_locked(
@@ -617,10 +676,17 @@ class JobManager:
                 kill_renderers.extend(rends)
                 kill_procs.extend(procs)
 
-            is_res = proj["status"] in ("interrupted", "cancelled", "error", "failed") or bool(proj.get("checkpoint"))
-            new_tok, snapshot = self._allocate_queued_item_locked(
-                project_id, front=True, is_resume=is_res
-            )
+            if heal_status is None:
+                is_res = proj["status"] in ("interrupted", "cancelled", "error", "failed") or bool(proj.get("checkpoint"))
+                new_tok, snapshot = self._allocate_queued_item_locked(
+                    project_id, front=True, is_resume=is_res
+                )
+
+        if heal_status is not None:
+            self.db.update_project(project_id, status="running", stage="Продолжаем выполнение…")
+            self.db.sync_queue_orders(snapshot)
+            updated = self.db.get_project(project_id) or proj
+            return self.enrich_project(updated)
 
         if needs_db_requeue or proj["status"] == "queued":
             self.db.update_project(
@@ -650,6 +716,15 @@ class JobManager:
                         self._run_tokens[prev_token[0]] = self._run_tokens.get(prev_token[0], 0) + 1
                         self._active_project_id = None
                         self._active_token = None
+                        # Старый поток всё ещё занят прежней задачей: поднимаем
+                        # замену, иначе поставленная в очередь задача не стартует
+                        # никогда (одна нитка на всё).
+                        worker = getattr(self, "_worker", None)
+                        if worker is None or not worker.is_alive():
+                            self._worker = self._start_worker_thread()
+                        else:
+                            log.warning("[queue] starting replacement worker for queued item")
+                            self._worker = self._start_worker_thread()
                         break
                     self._cond.wait(timeout=rem)
                 self._cond.notify_all()
@@ -723,6 +798,9 @@ class JobManager:
 
     def get_queue_snapshot(self) -> dict[str, Any]:
         with self._cond:
+            # Watchdog: каждый опрос UI лечит «призрачный» слот, иначе проект
+            # навсегда висит «в очереди #1 из 1».
+            self._reap_phantom_slot_locked()
             if (
                 self._active_project_id is not None
                 and hasattr(self, "_worker")
@@ -915,6 +993,12 @@ class JobManager:
         while True:
             try:
                 with self._cond:
+                    # Страховка: если слот остался от инвалидированного запуска,
+                    # снимаем его до ожидания, иначе очередь уснёт навсегда.
+                    if self._active_token is not None and self._run_tokens.get(self._active_token[0]) != self._active_token[1]:
+                        log.warning("[queue] stale slot at loop start pid=%s", self._active_token[0])
+                        self._active_project_id = None
+                        self._active_token = None
                     while not self._pending_queue:
                         self._active_project_id = None
                         self._active_token = None

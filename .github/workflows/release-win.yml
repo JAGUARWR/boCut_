@@ -41,8 +41,16 @@ jobs:
       - name: Ruff (critical gate)
         run: ruff check --select E9,F821,F823,F811 core studio bot utils
 
+      - name: Restore vendor binaries cache (checks)
+        uses: actions/cache@v4
+        with:
+          path: tools
+          key: bocut-vendor-${{ runner.os }}-${{ hashFiles('build/prepare_vendor.py') }}
+
       - name: Prepare vendor binaries for tests
-        run: python build/prepare_vendor.py
+        # Без --bin-dir скрипт кладёт ffmpeg/ffprobe в build_root (D:\boCut_build),
+        # а тесты ищут их в tools/ и падают SystemCheckError. Держим их в tools/.
+        run: python build/prepare_vendor.py --bin-dir tools --models-dir assets/models
 
       - name: Offline unit tests
         env:
