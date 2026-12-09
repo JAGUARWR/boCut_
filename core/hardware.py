@@ -405,21 +405,21 @@ def resolve_execution_plan(
             workers = 1
         elif "h264_nvenc" in hw.encoders:
             w_device, w_compute = "cpu", "int8"
-            w_threads = max(2, int(round(cores * 0.6)))
+            w_threads = max(2, round(cores * 0.6))
             ff_preset = "p4"
             ff_threads = 0
             below_normal = cores <= 4 or low_ram
             workers = 1
         elif "h264_qsv" in hw.encoders or "h264_amf" in hw.encoders:
             w_device, w_compute = "cpu", "int8"
-            w_threads = max(2, int(round(cores * 0.7)))
+            w_threads = max(2, round(cores * 0.7))
             ff_preset = None
             ff_threads = 0
             below_normal = cores <= 4 or low_ram
             workers = 1
         else:
             w_device, w_compute = "cpu", "int8"
-            w_threads = max(2, int(round(cores * 0.75)))
+            w_threads = max(2, round(cores * 0.75))
             ff_preset = "veryfast"
             ff_threads = max(2, min(8, cores))
             below_normal = True

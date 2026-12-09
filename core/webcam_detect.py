@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import math
 import tempfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 
@@ -32,7 +32,7 @@ def _resize_for_probe(frame: np.ndarray, max_width: int = MAX_PROBE_WIDTH) -> np
     h, w = frame.shape[:2]
     if w <= max_width or w <= 0 or h <= 0:
         return frame
-    new_h = max(2, int(round(h * max_width / w)))
+    new_h = max(2, round(h * max_width / w))
     return cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
 
 
@@ -137,15 +137,15 @@ def _find_border_box(
     fx, fy, fw, fh = face
     h, w = ref.shape[:2]
 
-    roi_x0 = max(0, int(round((fx - 2.5 * fw) * w)))
-    roi_x1 = min(w, int(round((fx + fw + 2.5 * fw) * w)))
-    roi_y0 = max(0, int(round((fy - 1.2 * fh) * h)))
-    roi_y1 = min(h, int(round((fy + fh + 2.5 * fh) * h)))
+    roi_x0 = max(0, round((fx - 2.5 * fw) * w))
+    roi_x1 = min(w, round((fx + fw + 2.5 * fw) * w))
+    roi_y0 = max(0, round((fy - 1.2 * fh) * h))
+    roi_y1 = min(h, round((fy + fh + 2.5 * fh) * h))
 
-    fx0 = max(roi_x0, int(round(fx * w)))
-    fx1 = min(roi_x1, int(round((fx + fw) * w)))
-    fy0 = max(roi_y0, int(round(fy * h)))
-    fy1 = min(roi_y1, int(round((fy + fh) * h)))
+    fx0 = max(roi_x0, round(fx * w))
+    fx1 = min(roi_x1, round((fx + fw) * w))
+    fy0 = max(roi_y0, round(fy * h))
+    fy1 = min(roi_y1, round((fy + fh) * h))
 
     # Берём max по каналам BGR, чтобы ловить и цветные рамки схожей яркости.
     sobel_x = cv2.Sobel(ref, cv2.CV_32F, 1, 0, ksize=3)
@@ -154,10 +154,10 @@ def _find_border_box(
     gy = np.max(np.abs(sobel_y), axis=2) if sobel_y.ndim == 3 else np.abs(sobel_y)
 
     # Полосы гарантированно внутри проекции лица, чтобы не размывать оценку фоном.
-    vy0 = max(roi_y0, int(round(fy0 - 0.15 * fh * h)))
-    vy1 = min(roi_y1, int(round(fy1 + 0.35 * fh * h)))
-    hx0 = max(roi_x0, int(round(fx0 - 0.4 * fw * w)))
-    hx1 = min(roi_x1, int(round(fx1 + 0.4 * fw * w)))
+    vy0 = max(roi_y0, round(fy0 - 0.15 * fh * h))
+    vy1 = min(roi_y1, round(fy1 + 0.35 * fh * h))
+    hx0 = max(roi_x0, round(fx0 - 0.4 * fw * w))
+    hx1 = min(roi_x1, round(fx1 + 0.4 * fw * w))
     if vy1 - vy0 < 8 or hx1 - hx0 < 8:
         return None
 

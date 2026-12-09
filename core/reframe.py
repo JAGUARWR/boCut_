@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from core import runtime
 from utils.system_check import _find_binary, run_hidden
@@ -221,7 +221,7 @@ def _densify(times, values, fps: float = 6.0):
         import numpy as np
 
         start, end = float(times[0]), float(times[-1])
-        count = max(2, int(round((end - start) * fps)) + 1)
+        count = max(2, round((end - start) * fps) + 1)
         dense_t = np.linspace(start, end, count)
         dense_v = np.interp(dense_t, np.asarray(times, dtype=float), np.asarray(values, dtype=float))
         if count > 5:
@@ -309,16 +309,16 @@ def build_crop_path(
         pass
     if src_w / src_h > aw / ah:
         crop_h = src_h
-        crop_w = max(2, int(round(src_h * aw / ah)))
+        crop_w = max(2, round(src_h * aw / ah))
     else:
         crop_w = src_w
-        crop_h = max(2, int(round(src_w * ah / aw)))
+        crop_h = max(2, round(src_w * ah / aw))
 
     cap = runtime.cv2_video_capture_unicode(source)
     if not cap.isOpened():
         return None
     try:
-        step = max(1, int(round(fps / max(0.5, sample_fps))))
+        step = max(1, round(fps / max(0.5, sample_fps)))
         cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000.0)
         detector = _make_detector()
         if not detector or detector[0] == "none":
@@ -387,9 +387,11 @@ def build_crop_path(
                     last_switch = ts
             primary = faces[speaker_idx] if 0 <= speaker_idx < len(faces) else faces[0]
             if prev_cx is not None and len(faces) > 1 and speaker_idx == 0:
-                def cost(f):
-                    return (abs(f["cx"] - prev_cx) / max(1.0, src_w)
-                            + 0.35 * (1 - f["w"] / max(1.0, faces[0]["w"])))
+                def cost(f, _prev_cx=prev_cx, _first_w=faces[0]["w"]):
+                    # Явное связывание значений итерации (B023): замыкание больше
+                    # не зависит от того, что prev_cx/faces изменятся дальше по циклу.
+                    return (abs(f["cx"] - _prev_cx) / max(1.0, src_w)
+                            + 0.35 * (1 - f["w"] / max(1.0, _first_w)))
                 primary = min(faces, key=cost)
             prev_faces, prev_mouth = faces, mouth
             prev_cx = primary["cx"]

@@ -9,19 +9,24 @@ UI и бот передают сюда только JobConfig и колбэки;
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 from core import ai, local_analyze, paths, runtime, source_cache, splitter
-from core.downloader import (download_audio, download_sections, download_video,
-                             probe_media_metadata)
-from core.processor import (BannerSettings, Renderer, SplitSettings, detect_letterbox_crop,
-                             render_clips, split_heights)
-from core.transcriber import (Word, build_karaoke_cues, group_words, phrases_to_events,
-                              transcribe_words, write_ass_events, write_ass_hook,
-                              write_ass_karaoke)
+from core.downloader import download_audio, download_sections, download_video, probe_media_metadata
+from core.processor import BannerSettings, Renderer, SplitSettings, detect_letterbox_crop, render_clips, split_heights
+from core.transcriber import (
+    Word,
+    build_karaoke_cues,
+    group_words,
+    phrases_to_events,
+    transcribe_words,
+    write_ass_events,
+    write_ass_hook,
+    write_ass_karaoke,
+)
 
 
 @dataclass
@@ -242,7 +247,7 @@ def run_job(
     on_progress("Анализ видео…", 0.2)
     duration = splitter.probe_duration(config.ffprobe, video_path)
 
-    cfg = ai.load_config()
+    ai.load_config()  # инициализация AI-окружения; возвращаемый конфиг здесь не нужен
     events = None
     words = None
     candidates = []
@@ -490,7 +495,7 @@ def run_job(
     timed_plans = None
     if config.banner is not None and config.banner_mode == "timed":
         # Планы в шкале клипа: считаем до ремапа стрим-фрагментов (длина та же).
-        from core import banner_timing, processor
+        from core import processor
         ffprobe = config.ffprobe or str(Path(config.ffmpeg).with_name("ffprobe.exe"))
         banner_duration, _has_audio = processor.probe_banner_media(ffprobe, config.banner.path)
         timed_plans = []
@@ -551,7 +556,6 @@ def run_job(
             "uppercase": config.hook_uppercase,
         }
 
-    hook_cfg = _hook_for_clip(0) if segments else None
     if config.hook_enabled and str(config.hook_font_name or "").lower().startswith("montserrat"):
         fonts_dir = runtime.fonts_dir()
     if config.subs_enabled and words:

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import secrets
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from core import runtime
 
@@ -18,7 +18,7 @@ _LOCK = threading.Lock()
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _load() -> dict:
@@ -47,7 +47,7 @@ def purge_old(max_age_days: int = MAX_AGE_DAYS) -> int:
             except (ValueError, TypeError):
                 created = _now()
             if created.tzinfo is None:
-                created = created.replace(tzinfo=timezone.utc)
+                created = created.replace(tzinfo=UTC)
             if created < cutoff:
                 removed += 1
             else:

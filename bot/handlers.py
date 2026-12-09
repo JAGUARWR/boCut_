@@ -13,9 +13,17 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
-from bot import clips_store, keyboards as kb
-from bot.config import (BotConfig, fix_missing_banner, list_banners, list_presets,
-                        load_last_settings, preset_region, save_last_settings)
+from bot import clips_store
+from bot import keyboards as kb
+from bot.config import (
+    BotConfig,
+    fix_missing_banner,
+    list_banners,
+    list_presets,
+    load_last_settings,
+    preset_region,
+    save_last_settings,
+)
 from bot.worker import Job, Worker
 from core import ai, paths, publisher, runtime, webcam_detect
 from core.downloader import grab_frame
