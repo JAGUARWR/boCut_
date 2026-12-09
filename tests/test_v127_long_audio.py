@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -42,6 +43,19 @@ class _FakeModel:
 
 
 class TestCudaPreflight(unittest.TestCase):
+    def setUp(self) -> None:
+        # Автодокачка CUDA ходит в сеть — в тестах выключаем её принудительно.
+        self._old_auto = os.environ.get("BOCUT_AUTO_CUDA")
+        os.environ["BOCUT_AUTO_CUDA"] = "0"
+        transcriber._CUDA_AUTO_INSTALL_TRIED = False
+
+    def tearDown(self) -> None:
+        if self._old_auto is None:
+            os.environ.pop("BOCUT_AUTO_CUDA", None)
+        else:
+            os.environ["BOCUT_AUTO_CUDA"] = self._old_auto
+        transcriber._CUDA_AUTO_INSTALL_TRIED = False
+
     def test_missing_cublas_falls_back_to_cpu_before_any_decode(self):
         calls: list[tuple[str, str]] = []
 
