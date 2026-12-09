@@ -103,14 +103,17 @@ class TestSourceCacheAndBatchRerender(unittest.TestCase):
         with mock.patch.object(source_cache, "_probe_video_info", return_value=(120.0, 1080)):
             self.assertIsNone(source_cache.lookup_cached_video(url, max_quality="720p"))
 
-        # Кэш 720p + запрос 1080p -> промах (нужно докачать 1080p)
+        # Кэш 720p достаточно хорош для запроса 1080p (порог отбраковки — ниже 720p).
         meta["is_full"] = True
         meta["height"] = 720
         meta["requested_height"] = 720
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
         with mock.patch.object(source_cache, "_probe_video_info", return_value=(120.0, 720)):
-            self.assertIsNone(source_cache.lookup_cached_video(url, max_quality="1080p"))
+            self.assertIsNotNone(source_cache.lookup_cached_video(url, max_quality="1080p"))
             self.assertIsNotNone(source_cache.lookup_cached_video(url, max_quality="720p"))
+        with mock.patch.object(source_cache, "_probe_video_info", return_value=(120.0, 360)):
+            self.assertIsNone(source_cache.lookup_cached_video(url, max_quality="1080p"))
+            self.assertIsNone(source_cache.lookup_cached_video(url, max_quality="720p"))
 
     def test_lru_cleanup_respects_max_gb_ttl_and_active_keys(self):
         with mock.patch.object(source_cache, "_probe_video_info", return_value=(10.0, 720)):

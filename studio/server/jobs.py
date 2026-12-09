@@ -2023,6 +2023,15 @@ class JobManager:
         )
         _maybe_autodetect_split(job_cfg, src_media, sysinfo.ffmpeg)
 
+        clip_no = int(clip.get("index_num") or 0) + 1
+        rr_started = time.monotonic()
+        self._append_log(
+            proj["id"],
+            f"Перерендер клипа #{clip_no}: исходник {src_media.name}, "
+            f"энкодер {job_cfg.encoder}, раскладка {job_cfg.crop_mode}",
+        )
+        self.db.update_project(proj["id"], stage=f"Перерендер клипа #{clip_no}…")
+
         clip_start_orig = float(clip["start_sec"])
         clip_end_orig = float(clip["end_sec"])
         if section_offset_sec is not None:
@@ -2126,6 +2135,25 @@ class JobManager:
                 timed_plan=timed_plans[0] if timed_plans else None,
                 hook_text_override=str(merged_ov.get("hook_text") or clip.get("hook_text") or ""),
             )
+            self._append_log(
+                proj["id"],
+                "Перерендер: субтитры и хук собраны"
+                + (f" (ASS: {Path(ass_path).name})" if ass_path else " (без субтитров)"),
+            )
+            last_log_t = {"t": 0.0}
+
+            def _on_rr_progress(pct: float) -> None:
+                now = time.monotonic()
+                if now - last_log_t["t"] < 1.5:
+                    return
+                last_log_t["t"] = now
+                done = max(0.0, min(1.0, pct)) * clip_dur
+                self._append_log(
+                    proj["id"],
+                    f"Перерендер клипа #{clip_no}: {max(0.0, min(1.0, pct)) * 100:.0f}% "
+                    f"({done:.1f} / {clip_dur:.1f} сек)",
+                )
+
             pre_crop = None
             if job_cfg.movie_autocrop:
                 cp_crop = str((proj.get("checkpoint") or {}).get("pre_crop") or "").strip()
@@ -2163,6 +2191,8 @@ class JobManager:
                 on_crop_path=_on_crop,
                 measured_loudness_list=[cached_loudness] if cached_loudness is not None else None,
                 on_measured_loudness=_on_loud,
+                progress=_on_rr_progress,
+                log=lambda m: self._append_log(proj["id"], m),
             )
             if newly_computed:
                 clip_ov.update(newly_computed)
@@ -2186,6 +2216,14 @@ class JobManager:
             thumb_path=thumb or clip.get("thumb_path", ""),
             error_text="",
         )
+        self._append_log(
+            proj["id"],
+            f"Клип #{clip_no} готов за {time.monotonic() - rr_started:.1f} сек",
+        )
+        try:
+            self.db.update_project(proj["id"], stage="Готово")
+        except Exception:
+            pass
         return target
 
     def get_batch_rerender_status(self, project_id: str) -> dict[str, Any] | None:
@@ -2305,6 +2343,7 @@ class JobManager:
             if not proj:
                 raise RuntimeError("Проект удалён")
             sysinfo = check_system()
+            self._append_log(project_id, f"Пакетный перерендер: {total} клип(ов)…")
 
             def _set_stage(msg: str, status: str = "running") -> None:
                 with self._lock:

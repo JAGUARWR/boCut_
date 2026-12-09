@@ -112,10 +112,14 @@ export const SetupWizardModal: React.FC<Props> = ({
       return;
     }
     let cancelled = false;
+    const wantedH = draft.max_quality === "720p" ? 720 : draft.max_quality === "1080p" ? 1080 : 0;
     api
       .checkSourceCache(clean, draft.max_quality || "1080p")
       .then((res) => {
-        if (!cancelled) setCacheInfo({ cached: res.cached, height: res.height });
+        if (cancelled) return;
+        // Не предлагаем низкокачественный кэш (360p) при запросе 720p/1080p.
+        const lowQuality = Boolean(wantedH && res.height && res.height < wantedH);
+        setCacheInfo(lowQuality ? null : { cached: res.cached, height: res.height });
       })
       .catch(() => {
         if (!cancelled) setCacheInfo(null);
