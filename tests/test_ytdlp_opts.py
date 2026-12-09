@@ -395,6 +395,9 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
                 mock.patch.object(downloader.runtime, "is_frozen", return_value=True),
                 mock.patch.object(downloader, "_require_ytdlp_exe", return_value="C:/bin/yt-dlp.exe"),
                 mock.patch.object(downloader.subprocess, "Popen", side_effect=fake_popen),
+                # Тест про DPAPI, а не про качество: фиксируем «нормальную» высоту,
+                # иначе проверка качества зависит от наличия ffprobe на раннере.
+                mock.patch.object(downloader, "_video_height", return_value=1080),
             ):
                 res = downloader.download_video(
                     "https://www.youtube.com/watch?v=dpapi123",
