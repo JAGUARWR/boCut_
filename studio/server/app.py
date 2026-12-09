@@ -1643,21 +1643,47 @@ def create_app(
         }
 
     @app.post("/api/retentions")
-    async def upload_retention(file: UploadFile = File(...)) -> dict:
-        data = await file.read()
-        try:
-            saved = paths.save_uploaded_retention(file.filename or "retention.mp4", data)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+    async def upload_retention(
+        file: UploadFile | None = File(None),
+        files: list[UploadFile] | None = File(None),
+    ) -> dict:
+        """Загрузка залипалок: одиночный `file` (совместимость) или мульти `files`."""
+        incoming: list[UploadFile] = [f for f in (files or []) if f is not None]
+        if file is not None:
+            incoming.insert(0, file)
+        if not incoming:
+            raise HTTPException(status_code=400, detail="Файлы не переданы")
+
+        saved_names: list[str] = []
+        errors: list[str] = []
+        for up in incoming:
+            data = await up.read()
+            try:
+                saved = paths.save_uploaded_retention(up.filename or "retention.mp4", data)
+                saved_names.append(saved.name)
+            except ValueError as exc:
+                errors.append(f"{up.filename or '?'}: {exc}")
+            except OSError as exc:
+                errors.append(f"{up.filename or '?'}: ошибка записи ({exc})")
+        if not saved_names:
+            raise HTTPException(status_code=400, detail="; ".join(errors) or "Не удалось сохранить файлы")
+
         items = paths.scan_retentions()
-        uploaded = next((r for r in items if r["name"] == saved.name), {
-            "name": saved.name,
-            "ext": saved.suffix.lower().lstrip("."),
-            "size": len(data),
-            "path": str(saved),
-            "url": f"/api/retentions/{saved.name}",
-        })
-        return {"ok": True, "uploaded": uploaded, "retentions": items}
+        uploaded_items = [r for r in items if r["name"] in saved_names]
+        uploaded = uploaded_items[0] if uploaded_items else {
+            "name": saved_names[0],
+            "ext": Path(saved_names[0]).suffix.lower().lstrip("."),
+            "size": 0,
+            "path": str(paths.retentions_dir() / saved_names[0]),
+            "url": f"/api/retentions/{saved_names[0]}",
+        }
+        return {
+            "ok": True,
+            "uploaded": uploaded,
+            "uploaded_items": uploaded_items,
+            "retentions": items,
+            "errors": errors,
+        }
 
     @app.delete("/api/retentions/{filename}")
     def remove_retention(filename: str) -> dict:

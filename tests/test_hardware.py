@@ -243,6 +243,9 @@ class TestFfmpegCommandsAndFallback(unittest.TestCase):
         logs: list[str] = []
         with (
             mock.patch.dict(transcriber._MODELS, {}, clear=True),
+            # Pre-flight отключаем: тест проверяет именно fallback по ошибке
+            # конструирования CUDA-модели, а не отсутствие cublas64_12.dll.
+            mock.patch.object(transcriber, "_cuda_runtime_problem", return_value=None),
             mock.patch("faster_whisper.WhisperModel", side_effect=fake_ctor),
         ):
             words = transcriber.transcribe_words(

@@ -336,14 +336,30 @@ def resolve_retention_videos_pool(
     retention_videos: list[str] | tuple[str, ...] | None = None,
     *,
     shuffle: bool = True,
+    preset_renderer: Callable[[str], Path] | None = None,
 ) -> list[Path]:
-    """Возвращает список реально существующих файлов залипалок из выбранного списка."""
+    """Собирает пул залипалок: пользовательские файлы + встроенные стили.
+
+    В retention_videos могут лежать как имена загруженных файлов, так и id
+    встроенных стилей (ring_escape и т.п.). Стили превращаются в готовый MP4
+    через preset_renderer (core.retention_bg.ensure_retention_clip).
+    """
     if not retention_videos:
         return []
     seen: set[Path] = set()
     pool: list[Path] = []
     for item in retention_videos:
-        p = paths.resolve_retention_path(str(item or ""))
+        raw = str(item or "").strip()
+        if not raw:
+            continue
+        p: Path | None = None
+        if preset_renderer is not None and raw in retention_bg.RETENTION_PRESET_IDS:
+            try:
+                p = preset_renderer(raw)
+            except Exception:
+                p = None
+        if p is None:
+            p = paths.resolve_retention_path(raw)
         if p is not None and p not in seen:
             seen.add(p)
             pool.append(p)
@@ -1158,19 +1174,29 @@ def render_clips(
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Рендер отменён пользователем")
     retention_video_path: Path | None = None
-    if crop_mode != "full_retention" and retention_preset:
-        _, h_bot = split_heights(split.cam_pct if split is not None else 50)
-        max_seg_dur = max((s.duration for s in segments), default=30.0)
-        retention_video_path = retention_bg.ensure_retention_clip(
-            retention_preset,
+    max_seg_dur = max((s.duration for s in segments), default=30.0)
+    if crop_mode == "full_retention":
+        _, zone_h = full_retention_heights(int(retention_height_pct))
+    else:
+        _, zone_h = split_heights(split.cam_pct if split is not None else 50)
+
+    def _render_preset_clip(preset_id: str) -> Path:
+        """Готовит (и кэширует) базовую залипалку под высоту нижней зоны."""
+        return retention_bg.ensure_retention_clip(
+            preset_id,
             min_duration=max_seg_dur,
             ffmpeg=ffmpeg,
             width=WIDTH,
-            height=h_bot,
+            height=zone_h,
             cache_dir=retention_cache_dir,
             cancel_event=cancel_event,
             log=log,
         )
+
+    if retention_preset:
+        # Раньше здесь стояло `crop_mode != "full_retention"`, из-за чего в режиме
+        # «Фулл + Залипалка» базовая залипалка вообще не попадала в рендер.
+        retention_video_path = _render_preset_clip(retention_preset)
     active_encoder = encoder
     active_preset = ffmpeg_preset
     if active_encoder != "libx264" and len(segments) > 0 and run_preflight:
@@ -1189,7 +1215,9 @@ def render_clips(
 
     total = len(segments)
     shuffled_ret_pool = (
-        resolve_retention_videos_pool(retention_videos, shuffle=True)
+        resolve_retention_videos_pool(
+            retention_videos, shuffle=True, preset_renderer=_render_preset_clip
+        )
         if crop_mode == "full_retention" and retention_videos
         else None
     )
@@ -1280,6 +1308,10 @@ def render_clips(
                     clip_index=index,
                     shuffled_pool=shuffled_ret_pool,
                 )
+                if clip_ret_video is None:
+                    # Пользовательских файлов нет — подставляем базовую залипалку,
+                    # чтобы низ кадра не оставался пустым.
+                    clip_ret_video = retention_video_path
                 if clip_ret_video is None:
                     log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
             cmd = build_command(

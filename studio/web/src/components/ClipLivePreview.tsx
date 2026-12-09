@@ -25,6 +25,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   const [draggingBadge, setDraggingBadge] = useState(false);
   const [draggingBanner, setDraggingBanner] = useState(false);
   const [draggingHook, setDraggingHook] = useState(false);
+  const [draggingSubs, setDraggingSubs] = useState(false);
   const [bannerMediaUrl, setBannerMediaUrl] = useState<string | null>(null);
   const [bannerPreviewUrl, setBannerPreviewUrl] = useState<string | null>(null);
   const [bannerUpdating, setBannerUpdating] = useState(false);
@@ -45,15 +46,27 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   const isFullRetention = config.crop_mode === "full_retention";
   const retHeightPct = Math.max(35, Math.min(65, Math.round(safeNum(config.retention_height_pct, 50))));
   const retList = Array.isArray(assets?.retentions) ? assets.retentions : [];
+  const presetList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
   const selectedRetList = Array.isArray(config.retention_videos)
     ? config.retention_videos.filter((x) => typeof x === "string" && Boolean(x))
     : [];
   const retKey = String(selectedRetList[0] || config.retention_video || "random").trim();
+  const retPresetId = presetList.some((p) => p.id === retKey)
+    ? retKey
+    : !retKey || retKey === "random"
+      ? String(config.retention_preset || "")
+      : "";
+  const retPreset = presetList.find((p) => p.id === retPresetId);
   const retVideoUrl =
-    retKey === "random"
-      ? retList[0]?.url
-      : retList.find((r) => r.name === retKey)?.url ||
-        (retKey ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
+    retPresetId
+      ? undefined
+      : retKey === "random"
+        ? retList[0]?.url
+        : retList.find((r) => r.name === retKey)?.url ||
+          (retKey && retKey !== "random" ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
+  const retPreviewUrl = retPresetId
+    ? `/api/retention/preview/${encodeURIComponent(retPresetId)}?size=hd&v=${assets?.retention_preview_version || "1"}`
+    : undefined;
   const isSplitCam = config.crop_mode === "split" && config.source_mode !== "movies";
 
   const marginV = Math.max(40, Math.min(900, Number(config.sub_margin_v ?? 400)));
@@ -334,6 +347,21 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
     });
   };
 
+  // Позиция субтитров: ручная (subtitle_y_pct) или авто по MarginV текущей раскладки.
+  const autoSubPct = Math.max(6, Math.min(92, ((1920 - marginV) / 1920) * 100));
+  const subtitleYPct =
+    config.subtitle_y_pct == null
+      ? autoSubPct
+      : Math.max(10, Math.min(92, safeNum(config.subtitle_y_pct, autoSubPct)));
+
+  const updateSubsFromPointer = (clientY: number) => {
+    if (!onChange || !stageRef.current) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ry = ((clientY - rect.top) / rect.height) * 100;
+    onChange({ subtitle_y_pct: Math.max(10, Math.min(92, Math.round(ry))) });
+  };
+
   const retentionVer = assets?.retention_preview_version || "1";
 
   const badgeEnabled =
@@ -380,16 +408,19 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
           if (draggingBadge) updateBadgeFromPointer(e.clientX, e.clientY);
           if (draggingBanner) updateBannerFromPointer(e.clientY);
           if (draggingHook) updateHookFromPointer(e.clientX, e.clientY);
+          if (draggingSubs) updateSubsFromPointer(e.clientY);
         }}
         onPointerUp={() => {
           setDraggingBadge(false);
           setDraggingBanner(false);
           setDraggingHook(false);
+          setDraggingSubs(false);
         }}
         onPointerCancel={() => {
           setDraggingBadge(false);
           setDraggingBanner(false);
           setDraggingHook(false);
+          setDraggingSubs(false);
         }}
         className={`relative aspect-[9/16] ${
           compact ? "w-[210px]" : "w-[260px]"
@@ -426,10 +457,23 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                     autoPlay
                     playsInline
                     className="w-full h-full object-cover"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLVideoElement).style.display = "none";
+                    }}
+                  />
+                ) : retPreviewUrl ? (
+                  <img
+                    key={retPreviewUrl}
+                    src={retPreviewUrl}
+                    alt={retPreset?.name || "Базовая залипалка"}
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = "none";
+                    }}
                   />
                 ) : (
                   <span className="text-[10px] text-[#6B7280] px-3 text-center">
-                    Загрузите видео-залипалку
+                    Выберите базовую или загрузите свою залипалку
                   </span>
                 )}
                 <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[10px] text-[#D1D5DB] tabular-nums">
@@ -697,15 +741,25 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
           </div>
         )}
 
-        {/* Субтитры */}
+        {/* Субтитры (перетаскиваются по вертикали) */}
         {config.sub_style !== "Выкл" && (
           <div
+            onPointerDown={(e) => {
+              if (!onChange) return;
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setDraggingSubs(true);
+            }}
             style={{
-              bottom: `${subBottomPct}%`,
+              top: `${subtitleYPct}%`,
+              transform: "translateY(-50%)",
               fontFamily: config.sub_font || "sans-serif",
               fontSize: `${previewFontPx}px`,
             }}
-            className="absolute inset-x-3 z-30 text-center font-extrabold leading-tight pointer-events-none"
+            title={onChange ? "Перетащите, чтобы изменить позицию субтитров" : undefined}
+            className={`absolute inset-x-3 z-30 text-center font-extrabold leading-tight ${
+              onChange ? (draggingSubs ? "cursor-grabbing" : "cursor-grab") : "pointer-events-none"
+            }`}
           >
             {config.sub_style === "Караоке" ? (
               <span className="inline-flex flex-wrap justify-center gap-1 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">

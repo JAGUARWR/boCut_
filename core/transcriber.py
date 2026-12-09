@@ -104,6 +104,24 @@ def auto_censor_words(words: list[dict]) -> list[dict]:
 
 _MODELS: dict = {}
 
+# Чанкованная транскрибация длинных VOD (фикс OOM на 4-часовых стримах).
+# faster-whisper.decode_audio() читает весь файл одним float32-массивом:
+# 4 часа @ 16 кГц = 233 548 117 сэмплов = ~891 МиБ. Короткие файлы идут
+# прежним путём (один вызов transcribe), длинные режутся на куски.
+WHISPER_CHUNK_THRESHOLD_SEC = 1200.0   # > 20 мин -> чанки
+WHISPER_CHUNK_SEC = 900.0              # длина куска, 15 мин
+WHISPER_CHUNK_OVERLAP_SEC = 2.0        # перекрытие соседних кусков, сек
+WHISPER_DEDUPE_MARGIN_SEC = 0.15       # запас на стыке при дедупликации слов
+
+# Библиотеки CUDA, без которых ctranslate2 падает уже на первом transcribe()
+# (RuntimeError: Library cublas64_12.dll is not found or cannot be loaded).
+_CUDA_RUNTIME_LIBS = ("cublas64_12.dll",)
+
+# Handle'ы os.add_dll_directory: их нельзя терять, иначе каталог перестаёт
+# учитываться в поиске DLL. Регистрация выполняется один раз за процесс.
+_DLL_DIR_HANDLES: list = []
+_DLL_DIRS_READY = False
+
 _ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -623,6 +641,203 @@ def _load_whisper_model(
     raise WhisperDownloadError(f"{_WHISPER_DOWNLOAD_ERR_MSG}. Последняя ошибка: {reason}") from last_exc
 
 
+def _site_packages_dirs() -> list[Path]:
+    """Каталоги site-packages, где pip раскладывает пакеты nvidia-*."""
+    dirs: list[Path] = []
+    try:
+        import sysconfig
+
+        purelib = sysconfig.get_paths().get("purelib")
+        if purelib:
+            dirs.append(Path(purelib))
+    except Exception:
+        pass
+    try:
+        import site
+
+        dirs.extend(Path(p) for p in site.getsitepackages())
+        user_site = site.getusersitepackages()
+        if user_site:
+            dirs.append(Path(user_site))
+    except Exception:
+        pass
+    return dirs
+
+
+def _cuda_lib_dirs() -> list[Path]:
+    """Где искать cublas64_12.dll / cudnn, если их нет в системном PATH.
+
+    Классические источники: wheel-пакеты nvidia-cublas-cu12 / nvidia-cudnn-cu12
+    (site-packages/nvidia/<lib>/bin) и папка bin рядом с приложением.
+    """
+    dirs: list[Path] = []
+    try:
+        import importlib.util
+
+        for pkg in ("nvidia.cublas", "nvidia.cudnn"):
+            try:
+                spec = importlib.util.find_spec(pkg)
+            except (ImportError, ValueError):
+                spec = None
+            origin = getattr(spec, "origin", None) if spec is not None else None
+            if origin:
+                dirs.append(Path(origin).resolve().parent / "bin")
+    except Exception:
+        pass
+    for sp in _site_packages_dirs():
+        dirs.append(sp / "nvidia" / "cublas" / "bin")
+        dirs.append(sp / "nvidia" / "cudnn" / "bin")
+    try:
+        for base in (runtime.bundle_dir(), runtime.app_dir()):
+            dirs.append(base / "bin")
+    except Exception:
+        pass
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        key = str(d).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(d)
+    return unique
+
+
+def _ensure_cuda_dll_dirs() -> None:
+    """Один раз за процесс добавляет каталоги CUDA в DLL search path Windows.
+
+    os.add_dll_directory() возвращает handle: если его потерять, каталог
+    перестанет учитываться, поэтому handle'ы живут в модульном списке.
+    """
+    global _DLL_DIRS_READY
+    if _DLL_DIRS_READY or os.name != "nt":
+        return
+    _DLL_DIRS_READY = True
+    for directory in _cuda_lib_dirs():
+        try:
+            if directory.is_dir():
+                _DLL_DIR_HANDLES.append(os.add_dll_directory(str(directory)))
+        except (OSError, AttributeError):
+            continue
+
+
+def _cuda_runtime_problem() -> str | None:
+    """Pre-flight проверка CUDA-библиотек до загрузки модели и декодирования.
+
+    ctranslate2 грузит cublas64_12.dll лениво, при первом mdl.transcribe(), поэтому
+    без этой проверки прогон сначала полностью декодирует аудио (на 4-часовом VOD
+    это минуты), и только потом падает. Возвращает имя недостающей библиотеки
+    или None, если всё на месте (и на не-Windows платформах).
+    """
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    # pip-пакеты nvidia-* кладут DLL вне PATH: без add_dll_directory их не видно.
+    _ensure_cuda_dll_dirs()
+    for lib in _CUDA_RUNTIME_LIBS:
+        try:
+            ctypes.WinDLL(lib)
+        except (OSError, AttributeError):
+            return lib
+    return None
+
+
+def _release_model(model, cache_key=None):
+    """Снимает ссылки на модель, чтобы VRAM/RAM освободились до загрузки CPU-копии.
+
+    Возвращает None: вызывающая сторона обязана присвоить результат обратно,
+    иначе локальная ссылка на GPU-модель останется живой и память не вернётся.
+    """
+    if cache_key is not None:
+        _MODELS.pop(cache_key, None)
+    del model
+    gc.collect()
+
+
+def _ffmpeg_bin() -> str | None:
+    try:
+        from utils.system_check import check_system
+
+        return check_system().ffmpeg or None
+    except Exception:
+        return None
+
+
+def _probe_media_duration(src: Path) -> float:
+    try:
+        from core import splitter
+        from utils.system_check import check_system
+
+        ffprobe = check_system().ffprobe
+        if not ffprobe:
+            return 0.0
+        return max(0.0, float(splitter.probe_duration(ffprobe, src)))
+    except Exception:
+        return 0.0
+
+
+def _read_chunk_audio(ffmpeg_bin: str, src: Path, start: float, dur: float):
+    """Декодирует кусок аудио в float32 ~55 МБ (15 мин @ 16 кГц).
+
+    Раньше весь файл уходил в faster_whisper.decode_audio() одним массивом на
+    891 МиБ. Здесь пик памяти ограничен размером куска, буфер освобождается
+    сразу после конвертации.
+    """
+    import numpy as np
+
+    from utils.system_check import run_hidden
+
+    cmd = [
+        ffmpeg_bin, "-nostdin", "-v", "error",
+        "-ss", f"{max(0.0, start):.3f}", "-t", f"{max(0.05, dur):.3f}",
+        "-i", str(src),
+        "-vn", "-ac", "1", "-ar", "16000",
+        "-acodec", "pcm_s16le", "-f", "s16le", "pipe:1",
+    ]
+    proc = run_hidden(cmd, capture_output=True, timeout=max(180.0, dur))
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    raw = proc.stdout
+    chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    del raw
+    gc.collect()
+    return chunk if chunk.size else None
+
+
+def _extract_whisper_wav(src: Path, progress=None) -> Path | None:
+    """Готовит 16 кГц mono WAV для коротких файлов (длинные идут чанками)."""
+    if src.suffix.lower() == ".wav" or not src.is_file():
+        return None
+    try:
+        from utils.system_check import check_system, run_hidden
+        ffmpeg_bin = check_system().ffmpeg
+        if not ffmpeg_bin:
+            return None
+        wav_dir = Path(paths.TEMP_DIR) / "whisper_wav"
+        wav_dir.mkdir(parents=True, exist_ok=True)
+        wav_path = wav_dir / f"w_{os.getpid()}_{int(time.time() * 1000)}.wav"
+        if progress:
+            progress("Извлечение лёгкой аудиодорожки 16кГц (WAV)…", 0.01)
+        proc = run_hidden(
+            [
+                ffmpeg_bin, "-y", "-nostdin", "-v", "error",
+                "-i", str(src),
+                "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                str(wav_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300.0,
+        )
+        if proc.returncode == 0 and wav_path.is_file() and wav_path.stat().st_size > 1024:
+            return wav_path
+        wav_path.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return None
+
+
 def transcribe_words(
     video_path,
     model_size: str = "small",
@@ -640,56 +855,50 @@ def transcribe_words(
     log = log or (lambda _msg: None)
     model = None
     using_mock = model_size in _MODELS
+    if not using_mock and device == "cuda":
+        # Pre-flight: ctranslate2 падает на первом transcribe() с "Library
+        # cublas64_12.dll is not found", но только после полного декодирования
+        # аудио. Проверяем заранее и сразу уходим на CPU, не теряя минуты.
+        missing_lib = _cuda_runtime_problem()
+        if missing_lib:
+            log(
+                f"⚠️ CUDA-библиотека {missing_lib} не найдена — сразу переключаюсь на CPU (int8), "
+                "чтобы не декодировать аудио впустую."
+            )
+            device = "cpu"
+            compute_type = "int8"
     if not using_mock:
         model_size = resolve_whisper_model(model_size, cuda_available=(device == "cuda"))
     cache_key = (model_size, device, compute_type, int(cpu_threads))
     active_device = device
 
-    def _extract_wav_once(src: Path) -> Path | None:
-        if src.suffix.lower() == ".wav" or not src.is_file():
-            return None
-        try:
-            from utils.system_check import check_system, run_hidden
-            ffmpeg_bin = check_system().ffmpeg
-            if not ffmpeg_bin:
-                return None
-            wav_dir = Path(paths.TEMP_DIR) / "whisper_wav"
-            wav_dir.mkdir(parents=True, exist_ok=True)
-            wav_path = wav_dir / f"w_{os.getpid()}_{int(time.time() * 1000)}.wav"
+    def _run_with_model(
+        mdl,
+        dev_label: str,
+        input_media,
+        *,
+        offset: float = 0.0,
+        total_sec: float | None = None,
+        lang: str | None = None,
+        announce: bool = True,
+    ) -> tuple[list[Word], object]:
+        if announce:
+            log(f"Транскрибация речи (faster-whisper · {dev_label})…")
             if progress:
-                progress("Извлечение лёгкой аудиодорожки 16кГц (WAV)…", 0.01)
-            proc = run_hidden(
-                [
-                    ffmpeg_bin, "-y", "-nostdin", "-v", "error",
-                    "-i", str(src),
-                    "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-                    str(wav_path),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=300.0,
-            )
-            if proc.returncode == 0 and wav_path.is_file() and wav_path.stat().st_size > 1024:
-                return wav_path
-            wav_path.unlink(missing_ok=True)
-        except Exception:
-            pass
-        return None
-
-    def _run_with_model(mdl, dev_label: str, input_media: str) -> tuple[list[Word], object]:
-        log(f"Транскрибация речи (faster-whisper · {dev_label})…")
-        if progress:
-            progress(f"Анализ аудио и VAD ({model_size})…", 0.02)
+                progress(f"Анализ аудио и VAD ({model_size})…", 0.02)
         beam = 1 if dev_label == "cpu" else 2
         segments, info = mdl.transcribe(
             input_media,
-            language=language,
+            language=lang if lang is not None else language,
             word_timestamps=True,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 500},
             beam_size=beam,
         )
-        total_dur = max(0.0, float(duration or getattr(info, "duration", 0.0) or 0.0))
+        if total_sec is not None:
+            total_dur = max(0.0, float(total_sec))
+        else:
+            total_dur = max(0.0, float(duration or getattr(info, "duration", 0.0) or 0.0))
         out_words: list[Word] = []
         last_report = 0.0
         last_progress_t = 0.0
@@ -700,31 +909,103 @@ def transcribe_words(
             for w in segment.words or []:
                 text = w.word.strip()
                 if text:
-                    out_words.append(Word(w.start, w.end, text))
+                    # offset != 0 для чанков: слова возвращаются в абсолютной шкале.
+                    out_words.append(Word(offset + w.start, offset + w.end, text))
             now = time.monotonic()
+            end_abs = offset + segment.end
             if progress and (now - last_progress_t >= 0.5):
                 last_progress_t = now
                 elapsed = max(0.2, now - t0)
-                speed_x = segment.end / elapsed
+                speed_x = end_abs / elapsed if elapsed > 0 else 0.0
                 if total_dur > 0:
-                    frac = min(1.0, segment.end / total_dur)
-                    eta = max(0.0, (total_dur - segment.end) / max(0.05, speed_x))
+                    frac = min(1.0, end_abs / total_dur)
+                    eta = max(0.0, (total_dur - end_abs) / max(0.05, speed_x))
                     progress(
-                        f"Речь ({model_size}): {_fmt_mmss(segment.end)} / {_fmt_mmss(total_dur)} "
+                        f"Речь ({model_size}): {_fmt_mmss(end_abs)} / {_fmt_mmss(total_dur)} "
                         f"({frac:.0%}) · {speed_x:.1f}× realtime · ETA {_fmt_mmss(eta)}",
                         frac,
                     )
                 else:
-                    progress(f"Речь ({model_size}): {_fmt_mmss(segment.end)} · {speed_x:.1f}× realtime", 0.5)
-            if segment.end - last_report >= 30:
-                log(f"Распознано до {segment.end:.0f} сек…")
-                last_report = segment.end
+                    progress(f"Речь ({model_size}): {_fmt_mmss(end_abs)} · {speed_x:.1f}× realtime", 0.5)
+            if end_abs - last_report >= 30:
+                log(f"Распознано до {end_abs:.0f} сек…")
+                last_report = end_abs
         return out_words, info
 
+    def _run_chunked(mdl, dev_label: str, src: Path, media_dur: float) -> tuple[list[Word], object]:
+        """Транскрибация длинного VOD кусками по 15 мин с перекрытием 2 с."""
+        ffmpeg_bin = _ffmpeg_bin()
+        if not ffmpeg_bin:
+            raise RuntimeError("ffmpeg недоступен: невозможно нарезать длинное аудио на чанки")
+        total = max(0.0, float(media_dur))
+        step = max(1.0, WHISPER_CHUNK_SEC - WHISPER_CHUNK_OVERLAP_SEC)
+        chunk_count = max(1, int((total + step - 0.001) // step))
+        if progress:
+            progress(
+                f"Длинное аудио ({_fmt_mmss(total)}): {chunk_count} чанков по "
+                f"{WHISPER_CHUNK_SEC / 60:.0f} мин…",
+                0.02,
+            )
+        log(
+            f"Транскрибация длинного аудио: {chunk_count} чанков по {WHISPER_CHUNK_SEC / 60:.0f} мин "
+            f"(перекрытие {WHISPER_CHUNK_OVERLAP_SEC:.0f} с, пик RAM ~55 МБ вместо ~{total * 16000 * 4 / (1024 ** 3):.2f} ГБ)."
+        )
+
+        all_words: list[Word] = []
+        first_info = None
+        detected_lang = language
+        prev_end = 0.0
+        chunk_start = 0.0
+        index = 0
+        while chunk_start < total - 0.05:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Транскрибация отменена пользователем")
+            dur = min(WHISPER_CHUNK_SEC, total - chunk_start)
+            chunk_audio = _read_chunk_audio(ffmpeg_bin, src, chunk_start, dur)
+            if chunk_audio is None:
+                raise RuntimeError(f"Не удалось декодировать чанк {index + 1} ({chunk_start:.0f} с)")
+            try:
+                chunk_words, info = _run_with_model(
+                    mdl,
+                    dev_label,
+                    chunk_audio,
+                    offset=chunk_start,
+                    total_sec=total,
+                    lang=detected_lang,
+                    announce=(index == 0),
+                )
+            finally:
+                del chunk_audio
+                gc.collect()
+            if first_info is None:
+                first_info = info
+                if detected_lang is None:
+                    detected_lang = getattr(info, "language", None)
+            if index > 0:
+                # Слова из зоны перекрытия уже отдал предыдущий чанк: берём только те,
+                # чья середина выходит за prev_end с небольшим запасом.
+                keep_from = prev_end - WHISPER_DEDUPE_MARGIN_SEC
+                chunk_words = [w for w in chunk_words if (w.start + w.end) / 2.0 >= keep_from]
+            all_words.extend(chunk_words)
+            prev_end = chunk_start + dur
+            log(f"Чанк {index + 1}/{chunk_count} готов: до {_fmt_mmss(prev_end)}")
+            index += 1
+            chunk_start += step
+        return all_words, first_info
+
     tmp_wav: Path | None = None
+    use_chunks = False
+    media_duration = 0.0
     try:
         if not using_mock:
-            tmp_wav = _extract_wav_once(Path(video_path))
+            # Длительность нужна ДО извлечения WAV: для длинных VOD полный WAV
+            # (4 ч ≈ 460 МБ) не создаём вовсе, аудио читается кусками через pipe.
+            media_duration = float(duration or 0.0)
+            if media_duration <= 0:
+                media_duration = _probe_media_duration(Path(video_path))
+            use_chunks = media_duration > WHISPER_CHUNK_THRESHOLD_SEC
+            if not use_chunks:
+                tmp_wav = _extract_whisper_wav(Path(video_path), progress)
         effective_input = str(tmp_wav) if tmp_wav is not None else str(video_path)
         if using_mock:
             model = _MODELS[model_size]
@@ -765,6 +1046,7 @@ def transcribe_words(
                     raise
                 else:
                     log(f"CUDA для Whisper недоступен ({exc}), переключаюсь на CPU (int8)…")
+                    model = _release_model(model, cache_key)
                     active_device = "cpu"
                     cache_key = (model_size, "cpu", "int8", int(cpu_threads))
                     model = _load_whisper_model(
@@ -774,16 +1056,19 @@ def transcribe_words(
                     _MODELS[cache_key] = model
 
         try:
-            words, info = _run_with_model(model, active_device, effective_input)
+            if use_chunks:
+                words, info = _run_chunked(model, active_device, Path(video_path), media_duration)
+            else:
+                words, info = _run_with_model(model, active_device, effective_input)
         except CancelledError:
             raise
         except Exception as exc:
             if active_device != "cuda" or using_mock:
                 raise
             log(f"Сбой Whisper на CUDA ({exc}), повтор…")
-            _MODELS.pop(cache_key, None)
-            del model
-            gc.collect()
+            # Обязательно освобождаем GPU-модель до загрузки CPU-копии: иначе
+            # VRAM/RAM заняты обеими моделями, а на длинном VOD это добивает OOM.
+            model = _release_model(model, cache_key)
             if model_size == "large-v3-turbo" and "out of memory" in str(exc).lower():
                 log("⚠️ CUDA out of memory на large-v3-turbo — откатываюсь на 'small'…")
                 model_size = "small"
@@ -895,14 +1180,21 @@ def write_ass_events(
     font_size: int = 72,
     hook: dict | None = None,
     top_badge: str | None = None,
+    subtitle_y_pct: float | None = None,
 ) -> Path:
     """ASS-файл для одного клипа из готовых событий; тайминги сдвигаются к началу клипа.
 
     margin_v - отступ текста снизу (safe zone соцсетей); в сплите с вебкой
-    снизу вызывающий поднимает текст над стыком зон.
+    снизу вызывающий поднимает текст над стыком зон. Если задан subtitle_y_pct
+    (10..92), субтитры центрируются на этой высоте и margin_v игнорируется.
     """
     font = (font_name or "Arial").replace(",", " ").strip() or "Arial"
     size = max(24, min(160, int(font_size)))
+    # Ручная позиция субтитров (10..92% от 1920): центр блока на заданной высоте.
+    sub_tag = ""
+    if subtitle_y_pct is not None:
+        sub_y = int(round(1920 * max(10.0, min(92.0, float(subtitle_y_pct))) / 100.0))
+        sub_tag = f"{{\\an5\\pos(540,{sub_y})}}"
     hook_style, hook_event = _hook_style_and_event(
         hook, max(0.2, clip_end - clip_start), font_name=font, top_badge=top_badge
     )
@@ -933,7 +1225,7 @@ def write_ass_events(
             text = text.replace("{", "(").replace("}", ")")
             lines.append(
                 f"Dialogue: 0,{_ass_time(shifted_start)},{_ass_time(shifted_end)},"
-                f"Shorts,,0,0,0,,{text}"
+                f"Shorts,,0,0,0,,{sub_tag}{text}"
             )
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -943,11 +1235,11 @@ def write_ass_events(
 
 def write_ass(words: list[Word], clip_start: float, clip_end: float, out_path,
               margin_v: int = 400, font_name: str = "Arial", font_size: int = 72,
-              hook: dict | None = None) -> Path:
+              hook: dict | None = None, subtitle_y_pct: float | None = None) -> Path:
     """ASS-файл для одного клипа: тайминги слов сдвигаются относительно начала клипа."""
     return write_ass_events(phrases_to_events(group_words(words)), clip_start, clip_end,
                             out_path, margin_v=margin_v, font_name=font_name,
-                            font_size=font_size, hook=hook)
+                            font_size=font_size, hook=hook, subtitle_y_pct=subtitle_y_pct)
 
 
 def write_ass_hook(
@@ -1077,8 +1369,13 @@ def write_ass_karaoke(
     hook: dict | None = None,
     clip_duration: float = 0.0,
     top_badge: str | None = None,
+    subtitle_y_pct: float | None = None,
 ) -> Path:
-    """ASS с караоке-подсветкой \\k по словам; по умолчанию Montserrat ExtraBold (assets/fonts)."""
+    """ASS с караоке-подсветкой \\k по словам; по умолчанию Montserrat ExtraBold (assets/fonts).
+
+    subtitle_y_pct (10..92) ставит центр блока на заданную высоту и перебивает
+    MarginV; хук остаётся на Layer=2 и не конфликтует.
+    """
     hexcol = KARAOKE_ACCENTS.get(accent, KARAOKE_ACCENTS["Жёлтый"])
     primary = "&H00" + hexcol[4:6] + hexcol[2:4] + hexcol[0:2]
     font = (font_name or "Montserrat ExtraBold").replace(",", " ").strip() or "Montserrat ExtraBold"
@@ -1119,7 +1416,13 @@ def write_ass_karaoke(
         widest = max(len(" ".join(tokens[i] for i in g)) for g in groups)
         size_tag = f"\\fs{max(40, round(size * 24 / widest))}" if widest > 24 else ""
         # \pos перебивает MarginV: 1920-margin_v = safe zone над интерфейсом соцсетей.
-        tags = (f"\\an2\\pos(540,{1920 - margin_v})\\fad(90,130){size_tag}"
+        # При ручной позиции центрируем блок на заданной высоте (subtitle_y_pct).
+        if subtitle_y_pct is not None:
+            sub_y = int(round(1920 * max(10.0, min(92.0, float(subtitle_y_pct))) / 100.0))
+            anchor = f"\\an5\\pos(540,{sub_y})"
+        else:
+            anchor = f"\\an2\\pos(540,{1920 - margin_v})"
+        tags = (f"{anchor}\\fad(90,130){size_tag}"
                 f"\\fscx104\\fscy104\\t(0,170,\\fscx100\\fscy100)")
         lines.append(
             f"Dialogue: 0,{_ass_time(cue['start'])},{_ass_time(cue['end'])},"

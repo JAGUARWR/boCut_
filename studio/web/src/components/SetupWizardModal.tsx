@@ -339,6 +339,8 @@ export const SetupWizardModal: React.FC<Props> = ({
                       retentionVideos={draft.retention_videos}
                       retentionHeightPct={draft.retention_height_pct ?? 50}
                       retentions={retentionsList}
+                      presets={assets?.retention_presets || []}
+                      cropMode={draft.crop_mode}
                       onChange={patch}
                       onRetentionsUpdated={setLocalRetentions}
                     />
@@ -612,7 +614,49 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                       <div>
                         <div className="flex justify-between text-xs mb-1">
-                          <span className="text-[#9CA3AF]">Высота по вертикали</span>
+                          <span className="text-[#9CA3AF]">Позиция субтитров</span>
+                          <span className="text-[#F3F4F6] tabular-nums">
+                            {draft.subtitle_y_pct == null ? "Авто" : `${Math.round(draft.subtitle_y_pct)}%`}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                          {([
+                            ["Авто", null],
+                            ["Сверху", 22],
+                            ["Центр", 50],
+                            ["Снизу", 78],
+                          ] as const).map(([label, value]) => (
+                            <button
+                              key={label}
+                              type="button"
+                              onClick={() => patch({ subtitle_y_pct: value })}
+                              className={`px-2 py-1 rounded-lg border text-[11px] transition-colors ${
+                                (draft.subtitle_y_pct ?? null) === value
+                                  ? "bg-[#18181B] border-white/[0.18] text-[#F3F4F6]"
+                                  : "bg-[#111113] border-white/[0.06] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="range"
+                          min={10}
+                          max={92}
+                          step={1}
+                          value={draft.subtitle_y_pct ?? 78}
+                          onChange={(e) => patch({ subtitle_y_pct: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                        <p className="text-[10px] text-[#6B7280] mt-1">
+                          Можно перетащить блок субтитров прямо на превью 9:16
+                        </p>
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-xs mb-1">
+                          <span className="text-[#9CA3AF]">Высота по вертикали (safe zone)</span>
                           <span className="text-[#F3F4F6] tabular-nums">{draft.sub_margin_v} px</span>
                         </div>
                         <input

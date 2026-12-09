@@ -49,6 +49,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   sub_font: "Montserrat ExtraBold",
   sub_size: 96,
   sub_margin_v: 400,
+  subtitle_y_pct: null,
   banner_file: "",
   banner_mode: "loop",
   banner_y: 320,
@@ -107,6 +108,10 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
       ? src.retention_videos.filter((x): x is string => typeof x === "string" && x.length > 0)
       : [],
     retention_height_pct: Math.max(35, Math.min(65, Math.round(safeNum(merged.retention_height_pct, 50)))),
+    subtitle_y_pct:
+      src.subtitle_y_pct == null
+        ? null
+        : Math.max(10, Math.min(92, safeNum(src.subtitle_y_pct, 78))),
     movie_part_len: safeNum(merged.movie_part_len, 75),
     movie_start_min: safeNum(merged.movie_start_min, 0),
     movie_start_part: safeNum(merged.movie_start_part, 1),

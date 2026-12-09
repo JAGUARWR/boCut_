@@ -70,7 +70,9 @@ export const WysiwygPreview: React.FC<Props> = ({
     } else if (dragTarget === "hook") {
       onChange({ hook_y: Math.max(80, Math.min(1760, logicalY)) });
     } else if (dragTarget === "subs") {
-      onChange({ sub_margin_v: Math.max(120, Math.min(1680, 1920 - logicalY)) });
+      // Единая ручная позиция: центр субтитров в % от высоты 1920.
+      const pct = Math.max(10, Math.min(92, Math.round((logicalY / 1920) * 100)));
+      onChange({ subtitle_y_pct: pct });
     }
   };
 
@@ -90,7 +92,10 @@ export const WysiwygPreview: React.FC<Props> = ({
   const accentHex =
     assets?.accents.find((a) => a.name === config.sub_accent)?.hex || "#FFE24A";
 
-  const subPosY = 1920 - config.sub_margin_v;
+  const subPosY =
+    config.subtitle_y_pct == null
+      ? 1920 - config.sub_margin_v
+      : Math.round((1920 * Math.max(10, Math.min(92, config.subtitle_y_pct))) / 100);
   const subFontPx = Math.max(11, Math.round(config.sub_size * scale));
   const hookFontPx = Math.max(11, Math.round(config.hook_size * scale));
 

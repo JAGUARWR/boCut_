@@ -193,6 +193,29 @@ export const api = {
     }
     return data as { ok: boolean; uploaded: RetentionVideoItem; retentions: RetentionVideoItem[] };
   },
+  uploadRetentions: async (files: File[]) => {
+    await initSession();
+    const fd = new FormData();
+    for (const f of files) fd.append("files", f);
+    const resp = await fetch("/api/retentions", {
+      method: "POST",
+      credentials: "same-origin",
+      // Content-Type не задаём: браузер сам проставит multipart boundary.
+      headers: authHeaders(),
+      body: fd,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new ApiError(data.detail || `Ошибка загрузки (${resp.status})`, data.code);
+    }
+    return data as {
+      ok: boolean;
+      uploaded: RetentionVideoItem | null;
+      uploaded_items?: RetentionVideoItem[];
+      retentions: RetentionVideoItem[];
+      errors?: string[];
+    };
+  },
   deleteRetention: (filename: string) =>
     req<{ ok: boolean; retentions: RetentionVideoItem[] }>(`/api/retentions/${encodeURIComponent(filename)}`, {
       method: "DELETE",

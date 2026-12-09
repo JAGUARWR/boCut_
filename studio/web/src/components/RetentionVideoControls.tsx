@@ -1,7 +1,7 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { api } from "../api";
-import type { RetentionVideoItem, StudioConfig } from "../types";
+import type { RetentionPreset, RetentionVideoItem, StudioConfig } from "../types";
 import { safeNum } from "../utils/configNorm";
 
 interface Props {
@@ -9,6 +9,9 @@ interface Props {
   retentionVideos?: string[];
   retentionHeightPct: number;
   retentions: RetentionVideoItem[];
+  presets?: RetentionPreset[];
+  /** Текущая раскладка: в full_retention нельзя оставлять пустой низ кадра. */
+  cropMode?: string;
   onChange: (patch: Partial<StudioConfig>) => void;
   onRetentionsUpdated?: (items: RetentionVideoItem[]) => void;
   compact?: boolean;
@@ -25,6 +28,8 @@ export function RetentionVideoControls({
   retentionVideos,
   retentionHeightPct,
   retentions,
+  presets,
+  cropMode,
   onChange,
   onRetentionsUpdated,
   compact = false,
@@ -35,26 +40,64 @@ export function RetentionVideoControls({
   const [err, setErr] = useState("");
 
   const safeRetentions = Array.isArray(retentions) ? retentions : [];
+  const safePresets = Array.isArray(presets) ? presets : [];
   const curPct = Math.max(35, Math.min(65, Math.round(safeNum(retentionHeightPct, 50))));
   const selectedList = Array.isArray(retentionVideos)
     ? retentionVideos.filter((x): x is string => typeof x === "string" && x.length > 0)
     : [];
   const selectedSet = new Set(selectedList);
 
-  const toggleItem = (name: string) => {
-    const next = selectedSet.has(name)
-      ? selectedList.filter((x) => x !== name)
-      : [...selectedList, name];
-    onChange({ retention_videos: next });
+  // Базовые стили идут первыми, чтобы встроенные залипалки было видно сразу.
+  const items = [
+    ...safePresets.map((p) => ({
+      key: p.id,
+      label: p.name,
+      isPreset: true,
+      size: 0,
+      accent: p.accent,
+      hint: p.description,
+    })),
+    ...safeRetentions.map((r) => ({
+      key: r.name,
+      label: r.name,
+      isPreset: false,
+      size: r.size,
+      accent: "",
+      hint: "",
+    })),
+  ];
+
+  const firstPresetId = safePresets[0]?.id || "";
+  const selectedPresetId =
+    selectedList.find((name) => safePresets.some((p) => p.id === name)) ||
+    (safePresets.some((p) => p.id === retentionVideo) ? retentionVideo : "");
+
+  const applySelection = (next: string[]) => {
+    const presetId = next.find((name) => safePresets.some((p) => p.id === name)) || "";
+    onChange({
+      retention_videos: next,
+      ...(presetId ? { retention_preset: presetId } : {}),
+    });
   };
 
-  const selectAll = () => {
-    onChange({ retention_videos: safeRetentions.map((r) => r.name) });
+  const toggleItem = (name: string) => {
+    applySelection(
+      selectedSet.has(name) ? selectedList.filter((x) => x !== name) : [...selectedList, name]
+    );
   };
+
+  const selectAll = () => applySelection(items.map((r) => r.key));
 
   const clearAll = () => {
-    onChange({ retention_videos: [], retention_video: "random" });
+    onChange({ retention_videos: [], retention_preset: "", retention_video: "random" });
   };
+
+  // «Из коробки»: включили «Фулл + Залипалка» и ничего не выбрали — берём базовый стиль.
+  useEffect(() => {
+    if (cropMode !== "full_retention" || selectedList.length > 0 || !firstPresetId) return;
+    onChange({ retention_videos: [firstPresetId], retention_preset: firstPresetId });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cropMode, selectedList.length, firstPresetId]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -62,21 +105,17 @@ export function RetentionVideoControls({
     if (!files.length) return;
     setBusy(true);
     setErr("");
-    let latestRetentions = retentions;
-    const addedNames: string[] = [];
+    setUploadStatus(`Загружаю ${files.length}…`);
     try {
-      for (let i = 0; i < files.length; i += 1) {
-        setUploadStatus(`Загружаю ${i + 1}/${files.length}...`);
-        const res = await api.uploadRetention(files[i]);
-        latestRetentions = res.retentions;
-        if (res.uploaded?.name) {
-          addedNames.push(res.uploaded.name);
-        }
-      }
-      onRetentionsUpdated?.(latestRetentions);
+      const res = await api.uploadRetentions(files);
+      onRetentionsUpdated?.(res.retentions);
+      const addedNames = (res.uploaded_items || []).map((r) => r.name);
+      if (!addedNames.length && res.uploaded?.name) addedNames.push(res.uploaded.name);
       if (addedNames.length > 0) {
-        const merged = Array.from(new Set([...selectedList, ...addedNames]));
-        onChange({ retention_videos: merged });
+        applySelection(Array.from(new Set([...selectedList, ...addedNames])));
+      }
+      if (res.errors && res.errors.length > 0) {
+        setErr(res.errors.join("; "));
       }
     } catch (error) {
       setErr(error instanceof Error ? error.message : "Ошибка загрузки");
@@ -118,7 +157,7 @@ export function RetentionVideoControls({
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          {safeRetentions.length > 0 && (
+          {items.length > 0 && (
             <>
               <button
                 type="button"
@@ -157,13 +196,13 @@ export function RetentionVideoControls({
         </div>
       </div>
 
-      {safeRetentions.length > 0 ? (
-        <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
-          {safeRetentions.map((r) => {
-            const checked = selectedSet.has(r.name);
+      {items.length > 0 ? (
+        <div className="max-h-56 overflow-y-auto space-y-1 pr-1">
+          {items.map((r) => {
+            const checked = selectedSet.has(r.key);
             return (
               <div
-                key={r.name}
+                key={r.key}
                 className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border transition-colors ${
                   checked
                     ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
@@ -174,22 +213,38 @@ export function RetentionVideoControls({
                   <input
                     type="checkbox"
                     checked={checked}
-                    onChange={() => toggleItem(r.name)}
+                    onChange={() => toggleItem(r.key)}
                     className="rounded accent-[#E4E4E7] shrink-0"
                   />
-                  <span className="text-xs truncate">{r.name}</span>
+                  <span
+                    className="shrink-0 px-1.5 py-0.5 rounded text-[9px] uppercase tracking-wide border"
+                    style={
+                      r.isPreset
+                        ? { borderColor: `${r.accent}55`, color: r.accent || "#9CA3AF" }
+                        : { borderColor: "rgba(255,255,255,0.12)", color: "#9CA3AF" }
+                    }
+                  >
+                    {r.isPreset ? "Базовая" : "Своя"}
+                  </span>
+                  <span className="text-xs truncate" title={r.hint || r.label}>
+                    {r.label}
+                  </span>
                 </label>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-[10px] text-[#6B7280] tabular-nums">{fmtSize(r.size)}</span>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    title="Удалить залипалку"
-                    onClick={() => handleDelete(r.name)}
-                    className="p-1 rounded hover:bg-white/[0.08] text-[#6B7280] hover:text-[#F3F4F6] disabled:opacity-50"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {!r.isPreset && (
+                    <span className="text-[10px] text-[#6B7280] tabular-nums">{fmtSize(r.size)}</span>
+                  )}
+                  {!r.isPreset && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="Удалить залипалку"
+                      onClick={() => handleDelete(r.key)}
+                      className="p-1 rounded hover:bg-white/[0.08] text-[#6B7280] hover:text-[#F3F4F6] disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -197,7 +252,13 @@ export function RetentionVideoControls({
         </div>
       ) : (
         <div className="px-3 py-2.5 rounded-lg bg-[#111113] border border-dashed border-white/[0.08] text-[11px] text-[#6B7280]">
-          Пока нет загруженных залипалок — нажмите «Загрузить свои» и выберите один или несколько видеофайлов.
+          Нет доступных залипалок — нажмите «Загрузить свои» и выберите один или несколько видеофайлов.
+        </div>
+      )}
+
+      {selectedPresetId && (
+        <div className="text-[11px] text-[#6B7280]">
+          Базовый стиль для рендера: <span className="text-[#D4D4D8]">{selectedPresetId}</span>
         </div>
       )}
 
@@ -219,7 +280,8 @@ export function RetentionVideoControls({
 
       {err && <div className="text-[11px] text-red-400">{err}</div>}
       <p className="text-[11px] text-[#6B7280] leading-snug">
-        Сверху ролик целиком без обрезки, снизу — зацикленная залипалка со случайного момента
+        Сверху ролик целиком без обрезки, снизу — зацикленная залипалка со случайного момента. Базовые стили
+        и свои файлы можно комбинировать.
       </p>
     </div>
   );
