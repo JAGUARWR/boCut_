@@ -88,12 +88,16 @@ class TestBuildYtdlpOpts(unittest.TestCase):
         def only_node(name: str):
             return "C:/node/node.exe" if name == "node" else None
 
-        with mock.patch.object(downloader.shutil, "which", side_effect=only_node):
+        # find_deno ищет tools/deno.exe и bin/ приложения, а не только PATH:
+        # без явного патча тест зависел от того, скачан ли денo на машине.
+        with mock.patch.object(downloader.runtime, "find_deno", return_value=None), \
+                mock.patch.object(downloader.shutil, "which", side_effect=only_node):
             opts = downloader.build_ytdlp_opts()
         self.assertEqual(opts.get("js_runtimes"), {"node": {}})
         self.assertNotIn("sleep_interval_requests", opts)
 
-        with mock.patch.object(downloader.shutil, "which", return_value="C:/deno/deno.exe"):
+        with mock.patch.object(downloader.runtime, "find_deno", return_value="C:/deno/deno.exe"), \
+                mock.patch.object(downloader.shutil, "which", return_value="C:/deno/deno.exe"):
             opts_deno = downloader.build_ytdlp_opts()
         self.assertNotIn("js_runtimes", opts_deno)
 
