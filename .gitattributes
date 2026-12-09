@@ -1,0 +1,31 @@
+# Нормализация окончаний строк и бинарных файлов (аудит M-3).
+* text=auto
+
+# Windows-скрипты и Inno Setup: только CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+
+# Shell-скрипты: только LF (иначе ломаются в WSL/Linux CI).
+*.sh text eol=lf
+
+# Бинарники: не нормализовать и не диффать как текст.
+*.ttf binary
+*.otf binary
+*.onnx binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.exe binary
+*.dll binary
+*.pyd binary
+*.mp4 binary
+*.mp3 binary
+*.wav binary
+*.wasm binary
+*.pyz binary
+*.pkg binary
+*.toc binary
