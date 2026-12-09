@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from core import paths, runtime
 from studio.server import app as studio_app
+from studio.server import config_bridge
 from studio.server.db import StudioDB
 from studio.server.jobs import JobManager
 
@@ -196,3 +197,30 @@ class TestPresetsAndClipEditor(unittest.TestCase):
         self.assertTrue(captured_ass_texts, "Ожидалась генерация .ass с отредактированными субтитрами")
         self.assertIn("Исправленный", captured_ass_texts[0])
         self.assertIn("субтитр", captured_ass_texts[0])
+
+class TestConfigBridgeNormalization(unittest.TestCase):
+    """Аудит M-9/M-10: дефолты полные, типы старых пресетов нормализуются мягко."""
+
+    def test_defaults_include_quality_vod_and_badge_number(self):
+        cfg = config_bridge.default_studio_config()
+        self.assertEqual(cfg["max_quality"], "1080p")
+        self.assertEqual(cfg["auto_vod_minutes"], 25)
+        self.assertIsNone(cfg["part_badge_number"])
+
+    def test_merge_normalizes_legacy_string_types(self):
+        cfg = config_bridge.merge_studio_config({
+            "retention_height_pct": "60",
+            "hybrid": "false",
+            "hook_enabled": "0",
+            "sub_size": "96.0",
+            "max_clips": "10",
+            "clip_len": "45.5",
+            "cam_pct": "not-a-number",
+        })
+        self.assertEqual(cfg["retention_height_pct"], 60)
+        self.assertIs(cfg["hybrid"], False)
+        self.assertIs(cfg["hook_enabled"], False)
+        self.assertEqual(cfg["sub_size"], 96)
+        self.assertEqual(cfg["max_clips"], 10)
+        self.assertEqual(cfg["clip_len"], 45.5)
+        self.assertEqual(cfg["cam_pct"], 35)  # нечисловое значение -> дефолт

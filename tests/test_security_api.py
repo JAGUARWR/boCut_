@@ -134,6 +134,24 @@ class TestSecurityApi(unittest.TestCase):
             self.assertEqual(self.anon_client.get("/api/retentions/parkour.mp4").status_code, 401)
             self.assertEqual(cookie_only.delete("/api/retentions/parkour.mp4").status_code, 401)
 
+    def test_open_url_allowlist_rejects_unknown_hosts(self):
+        # Аудит M-8: /api/open-url открывает только хосты из allowlist.
+        with mock.patch("webbrowser.open") as m_open:
+            for bad in (
+                "https://evil.example/steal",
+                "https://donationalerts.com.evil.example/r/x",
+                "file:///C:/Windows/system.ini",
+            ):
+                r_bad = self.auth_client.post("/api/open-url", json={"url": bad})
+                self.assertEqual(r_bad.status_code, 400, bad)
+            m_open.assert_not_called()
+
+            r_ok = self.auth_client.post(
+                "/api/open-url", json={"url": "https://www.donationalerts.com/r/bobipubg77"}
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            m_open.assert_called_once_with("https://www.donationalerts.com/r/bobipubg77")
+
     def test_settings_masks_all_secrets_and_preserves_them_on_resave(self):
         env_file = self.tmp / ".env"
         env_file.write_text(

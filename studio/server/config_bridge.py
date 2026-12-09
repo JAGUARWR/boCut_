@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from core import ai, hardware, paths, retention_bg
+from core import hardware, paths, retention_bg
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
 from utils import env_file
@@ -41,12 +41,15 @@ def default_studio_config() -> dict:
         "movie_part_badge": False,
         "render_workers": 1,                # 1 (стабильно) | 2 (мощный ПК; h264_amf всегда 1)
         "max_clips": None,                  # None = все | число (например 10/20/50)
+        "max_quality": "1080p",             # 720p | 1080p | max (см. core/pipeline.py)
+        "auto_vod_minutes": 25,             # авто-VOD для источников длиннее N минут; 0 = выкл
         "part_badge_enabled": False,
         "part_badge_y": 140,
         "part_badge_x_align": "center",
         "part_badge_x": None,
         "part_badge_prefix": "Часть",
         "part_start_number": 1,
+        "part_badge_number": None,          # None = наследует part_start_number (переопределение на клип)
         "sub_style": "Караоке",             # Караоке | Фразы | Выкл
         "sub_model": "small",
         "sub_lang": None,                   # None | ru | en
@@ -88,6 +91,75 @@ def default_studio_config() -> dict:
     }
 
 
+_BOOL_TRUE = {"1", "true", "yes", "on", "y", "t", "да"}
+_BOOL_FALSE = {"0", "false", "no", "off", "n", "f", "нет", ""}
+
+
+def _as_bool(value: Any, default: bool | None) -> bool | None:
+    """Мягкий разбор булева значения: строки "false"/"0" не должны быть truthy."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in _BOOL_TRUE:
+        return True
+    if text in _BOOL_FALSE:
+        return False
+    return default
+
+
+def _as_int(value: Any, default: int | None) -> int | None:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        # "50.0" и 50.0 тоже принимаем: старые пресеты могли хранить float-строки.
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value: Any, default: float | None) -> float | None:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_config_types(cfg: dict) -> dict:
+    """Мягкая нормализация типов старых пресетов (аудит M-10).
+
+    Тип берётся из default_studio_config(): bool -> честный разбор строк,
+    int/float -> приведение с fallback на дефолт. Поля с дефолтом None не трогаем,
+    кроме явно перечисленных nullable-чисел/булевых.
+    """
+    defaults = default_studio_config()
+    for key, dv in defaults.items():
+        if key not in cfg or cfg[key] is None:
+            continue
+        if isinstance(dv, bool):
+            cfg[key] = _as_bool(cfg[key], dv)
+        elif isinstance(dv, int):
+            cfg[key] = _as_int(cfg[key], dv)
+        elif isinstance(dv, float):
+            cfg[key] = _as_float(cfg[key], dv)
+
+    for key in ("max_clips", "part_badge_number", "part_badge_x"):
+        raw = cfg.get(key)
+        cfg[key] = None if raw is None or str(raw).strip() == "" else _as_int(raw, None)
+    raw_pause = cfg.get("banner_pause_at_sec")
+    cfg["banner_pause_at_sec"] = (
+        None if raw_pause is None or str(raw_pause).strip() == "" else _as_float(raw_pause, None)
+    )
+    if "banner_pause_video" in cfg and cfg["banner_pause_video"] is not None:
+        cfg["banner_pause_video"] = _as_bool(cfg["banner_pause_video"], None)
+    return cfg
+
+
 def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dict:
     cfg = default_studio_config()
     if base:
@@ -98,7 +170,7 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
         for k, v in overrides.items():
             if v is not None:
                 cfg[k] = v
-    return cfg
+    return _normalize_config_types(cfg)
 
 
 def banners_dir() -> Path:
@@ -113,7 +185,7 @@ def build_banner_settings(cfg: dict) -> BannerSettings | None:
     bpath = resolve_banner_path(str(cfg.get("banner_file") or ""))
     if bpath is None:
         return None
-    banner_y = int(round(float(cfg.get("banner_y", 320))))
+    banner_y = round(float(cfg.get("banner_y", 320)))
     banner_y = max(40, min(1880, banner_y))
     # В core.processor position="center" -> y = (H-h)/2 + offset_y, т.е. центр баннера ровно на 960 + offset_y.
     offset_y = banner_y - 960

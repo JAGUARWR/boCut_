@@ -53,6 +53,22 @@ def is_cookie_media_route(method: str, path: str) -> bool:
     )
 
 
+# Домены, которые разрешено открывать через POST /api/open-url (аудит M-8).
+# Сейчас это только кнопка «Поддержать проект» в SidebarConfig.tsx.
+ALLOWED_EXTERNAL_HOSTS = frozenset({"donationalerts.com"})
+
+
+def is_allowed_external_host(host: str | None) -> bool:
+    """Проверяет хост по allowlist (поддомены разрешены, посторонние хосты — нет)."""
+    normalized = (host or "").strip().lower().rstrip(".")
+    if not normalized:
+        return False
+    return any(
+        normalized == allowed or normalized.endswith("." + allowed)
+        for allowed in ALLOWED_EXTERNAL_HOSTS
+    )
+
+
 def build_allowed_origins(server_port: int | None = None) -> list[str]:
     """Точный whitelist CORS без wildcard '*': только свой origin (+ Vite в dev-режиме)."""
     origins: list[str] = []
