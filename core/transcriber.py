@@ -117,6 +117,11 @@ WHISPER_DEDUPE_MARGIN_SEC = 0.15       # запас на стыке при де�
 # (RuntimeError: Library cublas64_12.dll is not found or cannot be loaded).
 _CUDA_RUNTIME_LIBS = ("cublas64_12.dll",)
 
+# Handle'ы os.add_dll_directory: их нельзя терять, иначе каталог перестаёт
+# учитываться в поиске DLL. Регистрация выполняется один раз за процесс.
+_DLL_DIR_HANDLES: list = []
+_DLL_DIRS_READY = False
+
 _ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -636,6 +641,86 @@ def _load_whisper_model(
     raise WhisperDownloadError(f"{_WHISPER_DOWNLOAD_ERR_MSG}. Последняя ошибка: {reason}") from last_exc
 
 
+def _site_packages_dirs() -> list[Path]:
+    """Каталоги site-packages, где pip раскладывает пакеты nvidia-*."""
+    dirs: list[Path] = []
+    try:
+        import sysconfig
+
+        purelib = sysconfig.get_paths().get("purelib")
+        if purelib:
+            dirs.append(Path(purelib))
+    except Exception:
+        pass
+    try:
+        import site
+
+        dirs.extend(Path(p) for p in site.getsitepackages())
+        user_site = site.getusersitepackages()
+        if user_site:
+            dirs.append(Path(user_site))
+    except Exception:
+        pass
+    return dirs
+
+
+def _cuda_lib_dirs() -> list[Path]:
+    """Где искать cublas64_12.dll / cudnn, если их нет в системном PATH.
+
+    Классические источники: wheel-пакеты nvidia-cublas-cu12 / nvidia-cudnn-cu12
+    (site-packages/nvidia/<lib>/bin) и папка bin рядом с приложением.
+    """
+    dirs: list[Path] = []
+    try:
+        import importlib.util
+
+        for pkg in ("nvidia.cublas", "nvidia.cudnn"):
+            try:
+                spec = importlib.util.find_spec(pkg)
+            except (ImportError, ValueError):
+                spec = None
+            origin = getattr(spec, "origin", None) if spec is not None else None
+            if origin:
+                dirs.append(Path(origin).resolve().parent / "bin")
+    except Exception:
+        pass
+    for sp in _site_packages_dirs():
+        dirs.append(sp / "nvidia" / "cublas" / "bin")
+        dirs.append(sp / "nvidia" / "cudnn" / "bin")
+    try:
+        for base in (runtime.bundle_dir(), runtime.app_dir()):
+            dirs.append(base / "bin")
+    except Exception:
+        pass
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        key = str(d).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(d)
+    return unique
+
+
+def _ensure_cuda_dll_dirs() -> None:
+    """Один раз за процесс добавляет каталоги CUDA в DLL search path Windows.
+
+    os.add_dll_directory() возвращает handle: если его потерять, каталог
+    перестанет учитываться, поэтому handle'ы живут в модульном списке.
+    """
+    global _DLL_DIRS_READY
+    if _DLL_DIRS_READY or os.name != "nt":
+        return
+    _DLL_DIRS_READY = True
+    for directory in _cuda_lib_dirs():
+        try:
+            if directory.is_dir():
+                _DLL_DIR_HANDLES.append(os.add_dll_directory(str(directory)))
+        except (OSError, AttributeError):
+            continue
+
+
 def _cuda_runtime_problem() -> str | None:
     """Pre-flight проверка CUDA-библиотек до загрузки модели и декодирования.
 
@@ -648,6 +733,8 @@ def _cuda_runtime_problem() -> str | None:
         return None
     import ctypes
 
+    # pip-пакеты nvidia-* кладут DLL вне PATH: без add_dll_directory их не видно.
+    _ensure_cuda_dll_dirs()
     for lib in _CUDA_RUNTIME_LIBS:
         try:
             ctypes.WinDLL(lib)

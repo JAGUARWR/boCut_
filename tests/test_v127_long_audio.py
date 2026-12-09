@@ -85,6 +85,47 @@ class TestCudaPreflight(unittest.TestCase):
         self.assertEqual(calls, ["cuda"])
 
 
+class TestCudaDllDirectoryRegistration(unittest.TestCase):
+    """DLL из pip-пакетов nvidia-* лежат вне PATH: их каталоги надо регистрировать."""
+
+    def test_cublas_in_nvidia_bin_is_found_after_add_dll_directory(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            nvidia_bin = Path(td) / "nvidia" / "cublas" / "bin"
+            nvidia_bin.mkdir(parents=True)
+            (nvidia_bin / "cublas64_12.dll").write_bytes(b"MZ")
+
+            registered: list[str] = []
+
+            class _Handle:
+                def close(self) -> None:
+                    pass
+
+            def fake_add_dll_directory(path):
+                registered.append(str(Path(path)))
+                return _Handle()
+
+            def fake_windll(name):
+                # «Загружается» только если каталог уже в DLL search path.
+                if str(nvidia_bin) in registered:
+                    return object()
+                raise OSError(f"{name} is not found")
+
+            with (
+                mock.patch.object(transcriber, "_cuda_lib_dirs", return_value=[nvidia_bin]),
+                mock.patch.object(transcriber, "_DLL_DIRS_READY", False),
+                mock.patch.object(transcriber, "_DLL_DIR_HANDLES", []),
+                mock.patch("os.add_dll_directory", side_effect=fake_add_dll_directory, create=True),
+                mock.patch("ctypes.WinDLL", side_effect=fake_windll),
+            ):
+                self.assertIsNone(transcriber._cuda_runtime_problem(), "DLL должна найтись в nvidia/cublas/bin")
+                self.assertEqual(registered, [str(nvidia_bin)])
+                # Второй вызов не регистрирует каталог повторно (один раз за процесс).
+                self.assertIsNone(transcriber._cuda_runtime_problem())
+                self.assertEqual(len(registered), 1)
+
+
 class TestLongAudioChunking(unittest.TestCase):
     def _run(self, duration: float, language: str | None = None):
         model = _FakeModel()
