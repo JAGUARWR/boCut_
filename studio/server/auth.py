@@ -38,10 +38,19 @@ def is_valid_local_host(host_header: str | None) -> bool:
 
 
 def is_cookie_media_route(method: str, path: str) -> bool:
-    """Разрешает авторизацию по HttpOnly-cookie только для безопасных GET/HEAD медиа-потоков."""
+    """Разрешает авторизацию по HttpOnly-cookie только для безопасных GET/HEAD медиа-потоков.
+
+    /api/retentions/<file> включён: <video src=...> в живом превью 9:16 не может
+    отправить X-API-Token, поэтому файл залипалки читается по cookie (сам маршрут
+    и дальше защищён middleware с постоянной сверкой токена).
+    """
     if method.upper() not in ("GET", "HEAD"):
         return False
-    return path.startswith("/api/media/") or path.startswith("/api/retention/preview/")
+    return (
+        path.startswith("/api/media/")
+        or path.startswith("/api/retention/preview/")
+        or path.startswith("/api/retentions/")
+    )
 
 
 def build_allowed_origins(server_port: int | None = None) -> list[str]:
