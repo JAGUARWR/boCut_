@@ -155,11 +155,15 @@ jobs:
       - name: Copy Visual C++ runtime DLLs next to exe
         shell: pwsh
         run: |
+          # Фолбэк для машин без установленного VC++ Redist (аудит M-6):
+          # все три DLL обязаны лежать рядом с exe, иначе приложение не стартует.
           foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
             $src = Join-Path "$env:WINDIR\System32" $dll
-            if (Test-Path $src) {
-              Copy-Item $src 'dist\boCut Studio\' -Force
-            }
+            if (-not (Test-Path $src)) { throw "Required VC++ runtime DLL not found on runner: $src" }
+            Copy-Item $src 'dist\boCut Studio\' -Force
+            $dst = Join-Path 'dist\boCut Studio' $dll
+            if (-not (Test-Path $dst)) { throw "Failed to bundle VC++ runtime DLL: $dst" }
+            Write-Host "Bundled $dll ($((Get-Item $dst).Length) bytes)"
           }
 
       - name: Verify bundled binaries and offline models
