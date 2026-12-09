@@ -61,10 +61,17 @@ jobs:
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             # Публичные аннотации: имена упавших тестов видны без gh-авторизации
-            # через /check-runs/<id>/annotations.
-            $names = Select-String -Path tests.log -Pattern '^(FAIL|ERROR): (\S+)' |
-              ForEach-Object { $_.Matches[0].Groups[2].Value } | Select-Object -Unique
-            foreach ($n in $names) { Write-Host "::error title=Unittest::$n" }
+            # через /check-runs/<id>/annotations. В сообщение кладём и текст
+            # assertion, иначе по имени теста причину не видно.
+            $lines = Get-Content tests.log
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match '^(FAIL|ERROR): (\S+)') {
+                $name = $Matches[2]
+                $end = [Math]::Min($i + 9, $lines.Count - 1)
+                $msg = ($lines[($i + 1)..$end] | Where-Object { $_ -match '\S' } | Select-Object -First 5) -join ' | '
+                Write-Host "::error title=Unittest $name::$msg"
+              }
+            }
             $sum = (Select-String -Path tests.log -Pattern '^(Ran \d+ tests|FAILED .*)' |
               ForEach-Object { $_.Line }) -join ' | '
             Write-Host "::error title=Unittest summary::$sum"
