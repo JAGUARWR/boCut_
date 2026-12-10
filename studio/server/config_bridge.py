@@ -52,6 +52,7 @@ def default_studio_config() -> dict:
         "part_badge_number": None,          # None = наследует part_start_number (переопределение на клип)
         "sub_style": "Караоке",             # Караоке | Фразы | Выкл
         "sub_model": "small",
+        "whisper_backend": "auto",          # auto | faster_whisper | whisper_cpp_vulkan
         "sub_lang": None,                   # None | ru | en
         "sub_font": "Montserrat ExtraBold",
         "sub_size": 96,
@@ -201,7 +202,7 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
                 cfg[k] = v
     if overrides:
         for k, v in overrides.items():
-            if v is not None:
+            if v is not None or k == "subtitle_y_pct":
                 cfg[k] = v
     return _normalize_config_types(cfg)
 
@@ -388,6 +389,14 @@ def build_job_config(
         except (TypeError, ValueError):
             max_clips = None
 
+    raw_wb = (
+        str(overrides.get("whisper_backend") or "").strip()
+        if overrides and overrides.get("whisper_backend")
+        else (str(os.environ.get("WHISPER_BACKEND") or "").strip() or str(cfg.get("whisper_backend") or "").strip())
+    ).lower()
+    if raw_wb not in ("auto", "faster_whisper", "whisper_cpp_vulkan"):
+        raw_wb = "auto"
+
     return JobConfig(
         src=src,
         mode=str(cfg.get("mode") or "local"),
@@ -459,6 +468,7 @@ def build_job_config(
         whisper_device=w_device,
         whisper_compute=w_compute,
         whisper_threads=w_threads,
+        whisper_backend=raw_wb,
         ram_warning=ram_warning,
         retention_preset=retention_preset,
         retention_video=ret_video,
@@ -537,6 +547,7 @@ _PLAIN_KEYS = (
     "ONBOARDING_DONE",
     "CUSTOM_PROXY",
     "WHISPER_MODEL",
+    "WHISPER_BACKEND",
 )
 
 
@@ -565,6 +576,8 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
         out["SOURCE_CACHE_TTL_DAYS"] = "7"
     if not out.get("WHISPER_MODEL"):
         out["WHISPER_MODEL"] = "auto"
+    if not out.get("WHISPER_BACKEND"):
+        out["WHISPER_BACKEND"] = "auto"
 
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):
@@ -601,6 +614,9 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
 
     if updates:
         env_file.update_env_file(updates, env_path=env_path)
+        for env_k in ("WHISPER_BACKEND", "WHISPER_MODEL", "PERFORMANCE_MODE"):
+            if env_k in updates:
+                os.environ[env_k] = updates[env_k]
         if "ZERNIO_API_KEY" in updates:
             from core import publisher
             with publisher._cache_lock:

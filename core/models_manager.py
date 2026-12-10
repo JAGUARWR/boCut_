@@ -558,3 +558,177 @@ def delete_model(model_key: str) -> bool:
             removed = True
     _download_errors.pop(model_key, None)
     return removed
+
+
+GGML_REPO_ID = "ggerganov/whisper.cpp"
+GGML_WHISPER_FILES: dict[str, tuple[str, int]] = {
+    "tiny": ("ggml-tiny.bin", 75),
+    "base": ("ggml-base.bin", 142),
+    "small": ("ggml-small.bin", 466),
+    "medium": ("ggml-medium.bin", 1460),
+    "large-v3": ("ggml-large-v3.bin", 2950),
+    "large-v3-turbo": ("ggml-large-v3-turbo.bin", 1550),
+}
+
+
+def ggml_models_dir() -> Path:
+    """Каталог GGML-весов whisper.cpp внутри пользовательского кэша моделей."""
+    base = paths.models_dir() if callable(getattr(paths, "models_dir", None)) else Path(paths.MODELS_CACHE_DIR)
+    return Path(base) / "whisper-ggml"
+
+
+def _normalize_ggml_name(model_name: str) -> str:
+    norm = (model_name or "small").strip().lower()
+    if norm in ("turbo", "large-v3-turbo"):
+        return "large-v3-turbo"
+    if norm in ("large", "large-v3"):
+        return "large-v3"
+    if norm in GGML_WHISPER_FILES:
+        return norm
+    return "small"
+
+
+def resolve_ggml_model_path(model_name: str) -> Path | None:
+    """Ищет скачанную GGML-модель на диске (основной каталог и ASCII-кэш)."""
+    key = _normalize_ggml_name(model_name)
+    filename, _approx = GGML_WHISPER_FILES[key]
+    for d in (ggml_models_dir(), models_base_dir() / "whisper-ggml"):
+        cand = d / filename
+        try:
+            if cand.is_file() and cand.stat().st_size > 10_000_000:
+                return cand
+        except OSError:
+            pass
+    return None
+
+
+def _stream_download_ggml(
+    url: str,
+    tmp_path: Path,
+    *,
+    proxy: str | None,
+    cancel_event=None,
+    on_chunk: Callable[[int, int | None], None] | None = None,
+) -> None:
+    import httpx
+
+    kwargs: dict[str, Any] = {
+        "timeout": 120.0,
+        "follow_redirects": True,
+        "headers": {"User-Agent": "boCut-Studio/1.0", "Accept": "*/*"},
+    }
+    if proxy:
+        kwargs["proxy"] = proxy
+    try:
+        client = httpx.Client(**kwargs)
+    except Exception as exc:
+        if proxy and ("socks" in str(exc).lower() or "scheme" in str(exc).lower()):
+            kwargs.pop("proxy", None)
+            client = httpx.Client(**kwargs)
+        else:
+            raise
+
+    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    received = 0
+    with client:
+        with client.stream("GET", url) as resp:
+            resp.raise_for_status()
+            total_hdr = resp.headers.get("Content-Length")
+            total = int(total_hdr) if total_hdr and str(total_hdr).isdigit() else None
+            with tmp_path.open("wb") as fh:
+                for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("Скачивание GGML-модели отменено")
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    received += len(chunk)
+                    if on_chunk is not None:
+                        on_chunk(received, total)
+
+
+def ensure_ggml_model(
+    model_name: str,
+    *,
+    on_progress: Callable[[float, float, float, str], None] | None = None,
+    cancel_event=None,
+    log_fn: Callable[[str], None] | None = None,
+) -> Path:
+    """Гарантирует наличие GGML-модели `whisper.cpp` (потоковая загрузка через httpx)."""
+    key = _normalize_ggml_name(model_name)
+    filename, approx_mb = GGML_WHISPER_FILES[key]
+    existing = resolve_ggml_model_path(key)
+    if existing is not None:
+        return existing
+
+    lock = _get_lock(f"ggml_{key}")
+    with lock:
+        existing = resolve_ggml_model_path(key)
+        if existing is not None:
+            return existing
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Скачивание GGML-модели отменено")
+
+        target_dir = ggml_models_dir()
+        if not runtime.is_ascii_path(target_dir):
+            target_dir = models_base_dir() / "whisper-ggml"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dst_path = target_dir / filename
+        tmp_path = dst_path.with_name(f"{filename}.{threading.get_ident()}.tmp")
+        proxy = network.resolve_active_proxy(probe_local=True)
+        if log_fn:
+            log_fn(f"Скачивание GGML-модели '{key}' (~{approx_mb} МБ) для Vulkan…")
+
+        endpoints = ("https://huggingface.co", "https://hf-mirror.com")
+        last_exc: Exception | None = None
+        try:
+            with _hf_env_lock:
+                # Держим общий HF lock на время выбора зеркала/чтения прокси-окружения,
+                # сама потоковая загрузка идёт напрямую через httpx.
+                pass
+
+            last_emit = [0.0]
+            for base_url in endpoints:
+                url = f"{base_url}/{GGML_REPO_ID}/resolve/main/{filename}"
+
+                def _on_chunk(rec: int, total: int | None, _le=last_emit) -> None:
+                    now = time.monotonic()
+                    tot_b = total or (approx_mb * 1024 * 1024)
+                    pct = min(100.0, max(0.0, (rec / max(1, tot_b)) * 100.0))
+                    if now - _le[0] < 0.25 and pct < 100.0:
+                        return
+                    _le[0] = now
+                    dl_mb = rec / (1024 * 1024)
+                    tot_mb = tot_b / (1024 * 1024)
+                    stage = f"GGML {key}: {dl_mb:.0f} / {tot_mb:.0f} МБ"
+                    if on_progress is not None:
+                        on_progress(pct, dl_mb, tot_mb, stage)
+
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                    _stream_download_ggml(
+                        url,
+                        tmp_path,
+                        proxy=proxy,
+                        cancel_event=cancel_event,
+                        on_chunk=_on_chunk,
+                    )
+                    if not tmp_path.is_file() or tmp_path.stat().st_size < 10_000_000:
+                        raise RuntimeError(f"Файл {filename} неполный после скачивания")
+                    tmp_path.replace(dst_path)
+                    if on_progress is not None:
+                        mb = dst_path.stat().st_size / (1024 * 1024)
+                        on_progress(100.0, mb, mb, "Готово")
+                    if log_fn:
+                        log_fn(f"GGML-модель '{key}' готова ({dst_path.name}).")
+                    return dst_path
+                except Exception as exc:
+                    last_exc = exc
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise
+                    tmp_path.unlink(missing_ok=True)
+                    continue
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        raise RuntimeError(f"Не удалось скачать GGML-модель {filename}: {last_exc}") from last_exc

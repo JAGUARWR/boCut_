@@ -102,6 +102,7 @@ export default function App() {
   const [playerClipId, setPlayerClipId] = useState<string | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardMode, setWizardMode] = useState<"create" | "rerender">("create");
+  const [activePresetId, setActivePresetId] = useState<string>("");
   const [previewDrawerOpen, setPreviewDrawerOpen] = useState(false);
   const [testRendering, setTestRendering] = useState(false);
   const [testRenderError, setTestRenderError] = useState("");
@@ -356,6 +357,7 @@ export default function App() {
 
   const handleQuickStartPreset = (preset: Preset) => {
     const merged = { ...FALLBACK_CONFIG, ...preset.config };
+    setActivePresetId(preset.id);
     setConfig(merged);
     if (!source.trim()) {
       setErrorMsg("Пресет применён. Вставьте ссылку или выберите файл для запуска.");
@@ -831,6 +833,9 @@ export default function App() {
           source={wizardMode === "rerender" ? (activeProject?.title || source) : source}
           initialConfig={wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config}
           assets={assets}
+          presets={presets}
+          activePresetId={activePresetId}
+          onSelectPresetId={setActivePresetId}
           onClose={() => setWizardOpen(false)}
           onOpenWebcamPicker={() => {
             void handleOpenWebcamPicker();
@@ -839,6 +844,7 @@ export default function App() {
           onSavePreset={async (name, cfgToSave) => {
             const res = await api.savePreset(name, cfgToSave);
             setPresets(res.presets);
+            return res.preset;
           }}
           onLaunch={async (cfgToLaunch) => {
             const cleanCfg: StudioConfig =

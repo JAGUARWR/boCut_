@@ -1998,6 +1998,7 @@ class JobManager:
                 "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
                 "banner_pause_video", "banner_pause_at_sec", "banner_duck",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
+                "subtitle_y_pct",
                 "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
                 "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
                 "hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
@@ -2289,7 +2290,11 @@ class JobManager:
             if not has_local:
                 raise FileNotFoundError(f"Исходный локальный файл не найден на диске: {src_raw or proj.get('source_media_path')}")
 
-        clean_ov = {k: v for k, v in (overrides or {}).items() if v is not None}
+        clean_ov = {
+            k: v
+            for k, v in (overrides or {}).items()
+            if v is not None or k == "subtitle_y_pct"
+        }
         if clean_ov:
             merged_cfg = dict(proj.get("config") or {})
             merged_cfg.update(clean_ov)

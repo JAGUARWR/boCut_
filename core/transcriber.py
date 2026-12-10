@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -984,6 +987,476 @@ def _extract_whisper_wav(src: Path, progress=None) -> Path | None:
     return None
 
 
+def normalize_whisper_backend(raw: str | None) -> str:
+    val = (raw or "auto").strip().lower()
+    if val in ("whisper_cpp_vulkan", "vulkan", "whisper_cpp"):
+        return "whisper_cpp_vulkan"
+    if val in ("faster_whisper", "faster-whisper", "cpu", "cuda"):
+        return "faster_whisper"
+    return "auto"
+
+
+def _resolve_whisper_backend(whisper_backend: str | None, device: str) -> str:
+    """Выбирает движок речи: faster_whisper или whisper_cpp_vulkan."""
+    from core import cuda_installer, vulkan_whisper_installer
+
+    pref = normalize_whisper_backend(
+        whisper_backend if whisper_backend is not None else os.environ.get("WHISPER_BACKEND")
+    )
+    if pref == "faster_whisper":
+        return "faster_whisper"
+    if pref == "whisper_cpp_vulkan":
+        return "whisper_cpp_vulkan"
+    # auto: NVIDIA остаётся на faster-whisper CUDA; на AMD/Intel Vulkan
+    # включается ТОЛЬКО если бинарник уже установлен пользователем.
+    if device == "cuda" or cuda_installer.has_nvidia_gpu():
+        return "faster_whisper"
+    if vulkan_whisper_installer.find_vulkan_binary() is not None:
+        return "whisper_cpp_vulkan"
+    return "faster_whisper"
+
+
+def _parse_whisper_ts_sec(raw: str | None) -> float:
+    s = (raw or "").strip().replace(",", ".")
+    if not s:
+        return 0.0
+    parts = s.split(":")
+    try:
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        if len(parts) == 2:
+            return int(parts[0]) * 60 + float(parts[1])
+        return float(s)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _is_whisper_special_token(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return True
+    if (s.startswith("[_") and s.endswith("]")) or (s.startswith("<|") and s.endswith("|>")):
+        return True
+    return False
+
+
+def parse_whisper_cpp_json(payload: dict, *, offset: float = 0.0) -> tuple[list[Word], str, float]:
+    """Парсит -ojf JSON от whisper-cli.exe в список Word (склеивая субтокены и кириллицу)."""
+    words: list[Word] = []
+    result = payload.get("result") or {}
+    lang = str(result.get("language") or payload.get("language") or "").strip()
+    segments = payload.get("transcription") or []
+
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        seg_offsets = seg.get("offsets") or {}
+        seg_ts = seg.get("timestamps") or {}
+        seg_start = (
+            float(seg_offsets["from"]) / 1000.0
+            if "from" in seg_offsets
+            else _parse_whisper_ts_sec(seg_ts.get("from"))
+        )
+        seg_end = (
+            float(seg_offsets["to"]) / 1000.0
+            if "to" in seg_offsets
+            else _parse_whisper_ts_sec(seg_ts.get("to"))
+        )
+        seg_start = max(0.0, seg_start)
+        seg_end = max(seg_start + 0.02, seg_end)
+
+        tokens = seg.get("tokens") or []
+        seg_words: list[Word] = []
+        cur_text = ""
+        cur_start: float | None = None
+        cur_end = 0.0
+
+        def _flush(
+            target: list[Word],
+            text_val: str,
+            start_val: float | None,
+            end_val: float,
+        ) -> None:
+            cleaned = text_val.strip()
+            if cleaned and start_val is not None:
+                s_val = max(0.0, offset + start_val)
+                e_val = max(s_val + 0.02, offset + end_val)
+                target.append(Word(s_val, e_val, cleaned))
+
+        for tok in tokens:
+            if not isinstance(tok, dict):
+                continue
+            raw_txt = str(tok.get("text") or "")
+            if _is_whisper_special_token(raw_txt):
+                continue
+            tok_offsets = tok.get("offsets") or {}
+            tok_ts = tok.get("timestamps") or {}
+            t0 = (
+                float(tok_offsets["from"]) / 1000.0
+                if "from" in tok_offsets
+                else _parse_whisper_ts_sec(tok_ts.get("from"))
+            )
+            t1 = (
+                float(tok_offsets["to"]) / 1000.0
+                if "to" in tok_offsets
+                else _parse_whisper_ts_sec(tok_ts.get("to"))
+            )
+            t0 = max(seg_start, t0)
+            t1 = max(t0 + 0.02, t1)
+
+            starts_new = raw_txt[0].isspace() or cur_start is None
+            piece = raw_txt.strip() if starts_new else raw_txt
+            if starts_new:
+                if not piece:
+                    continue
+                _flush(seg_words, cur_text, cur_start, cur_end)
+                cur_text = piece
+                cur_start = t0
+                cur_end = t1
+            else:
+                cur_text += piece
+                cur_end = max(cur_end, t1)
+
+        _flush(seg_words, cur_text, cur_start, cur_end)
+
+        if not seg_words:
+            fallback_tokens = [p for p in str(seg.get("text") or "").split() if not _is_whisper_special_token(p)]
+            if fallback_tokens:
+                step = (seg_end - seg_start) / len(fallback_tokens)
+                for idx, tok_text in enumerate(fallback_tokens):
+                    s_val = offset + seg_start + idx * step
+                    e_val = max(s_val + 0.02, offset + seg_start + (idx + 1) * step)
+                    seg_words.append(Word(s_val, e_val, tok_text))
+
+        words.extend(seg_words)
+
+    return words, (lang or "auto"), 1.0 if lang else 0.0
+
+
+def _extract_wav_segment(
+    ffmpeg_bin: str,
+    src: Path,
+    start: float,
+    dur: float,
+    dst_wav: Path,
+    *,
+    cancel_event=None,
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
+) -> bool:
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("Транскрибация отменена пользователем")
+    dst_wav.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg_bin, "-y", "-nostdin", "-v", "error",
+        "-ss", f"{max(0.0, start):.3f}",
+        "-t", f"{max(0.05, dur):.3f}",
+        "-i", str(src),
+        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+        str(dst_wav),
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **runtime.subprocess_hidden_kwargs(),
+    )
+    if register_process is not None:
+        try:
+            register_process(proc)
+        except Exception:
+            pass
+    try:
+        deadline = time.monotonic() + max(180.0, dur)
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                runtime.kill_process_tree(proc)
+                raise CancelledError("Транскрибация отменена пользователем")
+            if time.monotonic() >= deadline:
+                runtime.kill_process_tree(proc)
+                return False
+            time.sleep(0.1)
+        return proc.returncode == 0 and dst_wav.is_file() and dst_wav.stat().st_size > 1024
+    finally:
+        if proc.poll() is None:
+            runtime.kill_process_tree(proc)
+        if unregister_process is not None:
+            try:
+                unregister_process(proc)
+            except Exception:
+                pass
+        if proc.stderr is not None:
+            try:
+                proc.stderr.close()
+            except OSError:
+                pass
+
+
+def _run_whisper_cli_chunk(
+    exe: Path,
+    ggml_path: Path,
+    wav_path: Path,
+    out_prefix: Path,
+    *,
+    language: str | None = None,
+    offset: float = 0.0,
+    chunk_dur: float = 0.0,
+    total_dur: float = 0.0,
+    started_at: float | None = None,
+    model_label: str = "small",
+    progress: Callable[[str, float], None] | None = None,
+    cancel_event=None,
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
+) -> tuple[list[Word], str, float]:
+    exe_arg = runtime.win_short_path(str(exe)) if not runtime.is_ascii_path(exe) else str(exe)
+    mdl_arg = runtime.win_short_path(str(ggml_path)) if not runtime.is_ascii_path(ggml_path) else str(ggml_path)
+    wav_arg = runtime.win_short_path(str(wav_path)) if not runtime.is_ascii_path(wav_path) else str(wav_path)
+    pref_arg = runtime.win_short_path(str(out_prefix.parent)) + os.sep + out_prefix.name if not runtime.is_ascii_path(out_prefix.parent) else str(out_prefix)
+
+    cmd = [
+        exe_arg,
+        "-m", mdl_arg,
+        "-f", wav_arg,
+        "-ojf",
+        "-of", pref_arg,
+        "-pp",
+        "-l", (language or "auto"),
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(exe.parent),
+        **runtime.subprocess_hidden_kwargs(),
+    )
+    if register_process is not None:
+        try:
+            register_process(proc)
+        except Exception:
+            pass
+    logs_tail: list[str] = []
+    t0 = started_at if started_at is not None else time.monotonic()
+
+    def _reader() -> None:
+        if proc.stdout is None:
+            return
+        try:
+            for line in proc.stdout:
+                txt = line.rstrip()
+                if txt:
+                    logs_tail.append(txt)
+                    if len(logs_tail) > 40:
+                        del logs_tail[:-40]
+                m = re.search(r"progress\s*=\s*(\d+)%", txt)
+                if m and progress is not None:
+                    local_pct = max(0.0, min(1.0, int(m.group(1)) / 100.0))
+                    if total_dur > 0 and chunk_dur > 0:
+                        done_sec = min(total_dur, offset + local_pct * chunk_dur)
+                        frac = min(1.0, done_sec / total_dur)
+                        elapsed = max(0.2, time.monotonic() - t0)
+                        speed_x = done_sec / elapsed
+                        eta = max(0.0, (total_dur - done_sec) / max(0.05, speed_x))
+                        progress(
+                            f"Речь Vulkan ({model_label}): {_fmt_mmss(done_sec)} / {_fmt_mmss(total_dur)} "
+                            f"({frac:.0%}) · {speed_x:.1f}× realtime · ETA {_fmt_mmss(eta)}",
+                            frac,
+                        )
+                    else:
+                        progress(f"Речь Vulkan ({model_label}): {local_pct:.0%}", local_pct)
+        except Exception:
+            pass
+
+    reader_th = threading.Thread(target=_reader, daemon=True)
+    reader_th.start()
+    timeout_s = max(600.0, chunk_dur * 4.0 if chunk_dur > 0 else 1800.0)
+    deadline = time.monotonic() + timeout_s
+    try:
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                runtime.kill_process_tree(proc)
+                reader_th.join(timeout=2.0)
+                raise CancelledError("Транскрибация отменена пользователем")
+            if time.monotonic() >= deadline:
+                runtime.kill_process_tree(proc)
+                reader_th.join(timeout=2.0)
+                raise RuntimeError(f"whisper-cli.exe превысил таймаут ({timeout_s:.0f} с)")
+            time.sleep(0.1)
+        reader_th.join(timeout=5.0)
+        rc = proc.returncode
+        json_path = out_prefix.with_name(f"{out_prefix.name}.json")
+        if rc != 0:
+            tail = " | ".join(logs_tail[-5:])[-280:]
+            raise RuntimeError(f"whisper-cli.exe завершился с кодом {rc}: {tail}")
+        if not json_path.is_file():
+            raise RuntimeError("whisper-cli.exe не создал JSON с результатами")
+        raw_payload = json.loads(json_path.read_text(encoding="utf-8", errors="replace"))
+        words, lang, prob = parse_whisper_cpp_json(raw_payload, offset=offset)
+        return words, lang, prob
+    finally:
+        if proc.poll() is None:
+            runtime.kill_process_tree(proc)
+        if unregister_process is not None:
+            try:
+                unregister_process(proc)
+            except Exception:
+                pass
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+
+def _transcribe_with_whisper_cpp_vulkan(
+    src: Path,
+    model_size: str,
+    *,
+    language: str | None = None,
+    duration: float = 0.0,
+    log: Callable[[str], None] | None = None,
+    cancel_event=None,
+    progress: Callable[[str, float], None] | None = None,
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
+) -> tuple[list[Word], object]:
+    from types import SimpleNamespace
+    from core import models_manager, vulkan_whisper_installer
+
+    log = log or (lambda _m: None)
+    exe = vulkan_whisper_installer.find_vulkan_binary()
+    if exe is None:
+        raise RuntimeError("whisper-cli.exe (Vulkan) не установлен")
+
+    eff_model = resolve_whisper_model(model_size, cuda_available=True)
+    if progress:
+        progress(f"Подготовка GGML-модели ({eff_model}) для Vulkan…", 0.01)
+
+    def _on_dl_prog(pct: float, dl_mb: float, tot_mb: float, stage: str) -> None:
+        if progress:
+            progress(f"{stage} ({pct:.0f}%)", min(0.05, pct / 2000.0))
+
+    ggml_path = models_manager.ensure_ggml_model(
+        eff_model,
+        on_progress=_on_dl_prog,
+        cancel_event=cancel_event,
+        log_fn=log,
+    )
+
+    media_dur = float(duration or 0.0)
+    if media_dur <= 0:
+        media_dur = _probe_media_duration(src)
+    use_chunks = media_dur > WHISPER_CHUNK_THRESHOLD_SEC
+
+    work_dir = Path(tempfile.mkdtemp(prefix=".vulkan_tr_", dir=str(Path(paths.TEMP_DIR))))
+    ffmpeg_bin = _ffmpeg_bin()
+    started_at = time.monotonic()
+    try:
+        log(f"Транскрибация речи (whisper.cpp · Vulkan GPU · {eff_model})…")
+        if progress:
+            progress(f"Запуск Vulkan GPU ({eff_model})…", 0.02)
+
+        if not use_chunks:
+            wav_file: Path
+            if src.suffix.lower() == ".wav" and src.is_file():
+                wav_file = src
+            else:
+                if not ffmpeg_bin:
+                    raise RuntimeError("ffmpeg недоступен для подготовки WAV для Vulkan")
+                wav_file = work_dir / "audio_full.wav"
+                ok = _extract_wav_segment(
+                    ffmpeg_bin, src, 0.0, max(1.0, media_dur or 36000.0), wav_file,
+                    cancel_event=cancel_event,
+                    register_process=register_process,
+                    unregister_process=unregister_process,
+                )
+                if not ok:
+                    raise RuntimeError("Не удалось извлечь 16 кГц WAV для Vulkan")
+            words, lang, prob = _run_whisper_cli_chunk(
+                exe,
+                ggml_path,
+                wav_file,
+                work_dir / "out_full",
+                language=language,
+                offset=0.0,
+                chunk_dur=media_dur,
+                total_dur=media_dur,
+                started_at=started_at,
+                model_label=eff_model,
+                progress=progress,
+                cancel_event=cancel_event,
+                register_process=register_process,
+                unregister_process=unregister_process,
+            )
+            return words, SimpleNamespace(language=lang or (language or "ru"), language_probability=prob)
+
+        if not ffmpeg_bin:
+            raise RuntimeError("ffmpeg недоступен для нарезки чанков Vulkan")
+        step = max(1.0, WHISPER_CHUNK_SEC - WHISPER_CHUNK_OVERLAP_SEC)
+        chunk_count = max(1, int((media_dur + step - 0.001) // step))
+        log(f"Vulkan чанкинг длинного аудио: {chunk_count} чанков по {WHISPER_CHUNK_SEC / 60:.0f} мин")
+        all_words: list[Word] = []
+        detected_lang = language or ""
+        lang_prob = 0.0
+        prev_end = 0.0
+        chunk_start = 0.0
+        index = 0
+        while chunk_start < media_dur - 0.05:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Транскрибация отменена пользователем")
+            dur = min(WHISPER_CHUNK_SEC, media_dur - chunk_start)
+            chunk_wav = work_dir / f"chunk_{index:03d}.wav"
+            out_pref = work_dir / f"out_{index:03d}"
+            chunk_json = out_pref.with_name(f"{out_pref.name}.json")
+            try:
+                if not _extract_wav_segment(
+                    ffmpeg_bin, src, chunk_start, dur, chunk_wav,
+                    cancel_event=cancel_event,
+                    register_process=register_process,
+                    unregister_process=unregister_process,
+                ):
+                    raise RuntimeError(f"Не удалось извлечь WAV чанка {index + 1}")
+                chunk_words, c_lang, c_prob = _run_whisper_cli_chunk(
+                    exe,
+                    ggml_path,
+                    chunk_wav,
+                    out_pref,
+                    language=detected_lang or language,
+                    offset=chunk_start,
+                    chunk_dur=dur,
+                    total_dur=media_dur,
+                    started_at=started_at,
+                    model_label=eff_model,
+                    progress=progress,
+                    cancel_event=cancel_event,
+                    register_process=register_process,
+                    unregister_process=unregister_process,
+                )
+            finally:
+                chunk_wav.unlink(missing_ok=True)
+                chunk_json.unlink(missing_ok=True)
+
+            if not detected_lang and c_lang and c_lang != "auto":
+                detected_lang = c_lang
+                lang_prob = c_prob
+            if index > 0:
+                chunk_words = _dedupe_chunk_boundary(all_words, chunk_words, prev_end)
+            all_words.extend(chunk_words)
+            prev_end = chunk_start + dur
+            log(f"Vulkan чанк {index + 1}/{chunk_count} готов: до {_fmt_mmss(prev_end)}")
+            index += 1
+            chunk_start += step
+        return all_words, SimpleNamespace(language=detected_lang or "ru", language_probability=lang_prob)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def transcribe_words(
     video_path,
     model_size: str = "small",
@@ -995,6 +1468,9 @@ def transcribe_words(
     device: str = "cpu",
     compute_type: str = "int8",
     cpu_threads: int = 0,
+    whisper_backend: str | None = None,
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
 ) -> list[Word]:
     global _CUDA_AUTO_INSTALL_TRIED
     from faster_whisper import WhisperModel
@@ -1002,6 +1478,31 @@ def transcribe_words(
     log = log or (lambda _msg: None)
     model = None
     using_mock = model_size in _MODELS
+    chosen_backend = "faster_whisper" if using_mock else _resolve_whisper_backend(whisper_backend, device)
+    if chosen_backend == "whisper_cpp_vulkan":
+        try:
+            vk_words, vk_info = _transcribe_with_whisper_cpp_vulkan(
+                Path(video_path),
+                model_size,
+                language=language,
+                duration=duration,
+                log=log,
+                cancel_event=cancel_event,
+                progress=progress,
+                register_process=register_process,
+                unregister_process=unregister_process,
+            )
+            vk_words = merge_broken_tokens(vk_words)
+            log(f"Транскрибация готова (Vulkan): {len(vk_words)} слов, язык: {vk_info.language}")
+            if progress:
+                progress(f"Речь распознана (Vulkan): {len(vk_words)} слов ({vk_info.language})", 1.0)
+            return vk_words
+        except CancelledError:
+            raise
+        except Exception as exc:
+            log(f"⚠️ Vulkan whisper.cpp недоступен ({exc}) — откатываюсь на faster-whisper (CPU int8)…")
+            device = "cpu"
+            compute_type = "int8"
     if not using_mock and device == "cuda":
         # Pre-flight: ctranslate2 падает на первом transcribe() с "Library
         # cublas64_12.dll is not found", но только после полного декодирования

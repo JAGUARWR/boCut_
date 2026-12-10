@@ -24,6 +24,7 @@ import type {
   Streamer,
   StudioConfig,
   StudioSettings,
+  VulkanStatus,
   ZernioAccount,
 } from "./types";
 
@@ -503,6 +504,8 @@ export const api = {
   repairStatus: () => req<RepairStatus>("/api/system/repair/status"),
   cudaStatus: () => req<CudaStatus>("/api/cuda/status"),
   cudaInstall: () => req<CudaStatus>("/api/cuda/install", { method: "POST" }),
+  vulkanStatus: () => req<VulkanStatus>("/api/vulkan/status"),
+  vulkanInstall: () => req<VulkanStatus>("/api/vulkan/install", { method: "POST" }),
   getModels: () => req<ModelsListResponse>("/api/models"),
   downloadModel: (key: string) =>
     req<{ model: ModelsListResponse["models"][number] }>(`/api/models/${encodeURIComponent(key)}/download`, {

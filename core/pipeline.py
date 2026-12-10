@@ -93,6 +93,7 @@ class JobConfig:
     whisper_device: str = "cpu"
     whisper_compute: str = "int8"
     whisper_threads: int = 0
+    whisper_backend: str = "auto"
     ram_warning: str = ""
     retention_preset: str | None = None
     retention_video: str = ""
@@ -339,6 +340,9 @@ def run_job(
                     device=config.whisper_device,
                     compute_type=config.whisper_compute,
                     cpu_threads=config.whisper_threads,
+                    whisper_backend=getattr(config, "whisper_backend", "auto"),
+                    register_process=register_process,
+                    unregister_process=unregister_process,
                 )
                 events = phrases_to_events(group_words(words))
                 tpath = job_temp / "transcript.json"

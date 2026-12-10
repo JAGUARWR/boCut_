@@ -18,6 +18,7 @@ import type { AssetsInfo, Clip, ClipWord, StudioConfig } from "../types";
 import { isProfaneRu } from "../utils/profanity";
 import { normalizeStudioConfig } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
+import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 
@@ -173,8 +174,7 @@ export const ClipEditorModal: React.FC<Props> = ({
     };
     v.addEventListener("loadedmetadata", onLoaded);
     return () => v.removeEventListener("loadedmetadata", onLoaded);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePlayerUrl, fragOffset]);
+  }, [activePlayerUrl, fragOffset, loading]);
 
   const handleTimeUpdate = () => {
     const v = videoRef.current;
@@ -253,6 +253,23 @@ export const ClipEditorModal: React.FC<Props> = ({
     const blockStart = Math.floor(activeIdx / 4) * 4;
     return activeWords.slice(blockStart, blockStart + 4);
   }, [words, startSec, endSec, playTimeProj]);
+
+  const liveSubtitleWords = useMemo(() => {
+    if (!visiblePhrase.length) return null;
+    return visiblePhrase.map((w) => ({
+      word: w.word,
+      censored: Boolean(w.censored),
+      active: playTimeProj >= w.start - 0.05 && playTimeProj <= w.end + 0.1,
+    }));
+  }, [visiblePhrase, playTimeProj]);
+
+  const previewConfig = useMemo(() => {
+    const merged = normalizeStudioConfig({ ...safeGlobal, ...overrides });
+    if ("subtitle_y_pct" in overrides) {
+      merged.subtitle_y_pct = overrides.subtitle_y_pct ?? null;
+    }
+    return merged;
+  }, [safeGlobal, overrides]);
 
   const commitInlineEdit = () => {
     if (editingWordIdx === null) return;
@@ -402,50 +419,29 @@ export const ClipEditorModal: React.FC<Props> = ({
           </div>
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
-            {/* Top 2 Columns: Player + Overrides */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              {/* Video Preview */}
-              <div className="lg:col-span-6 space-y-2">
-                <div className="relative aspect-video rounded-xl overflow-hidden bg-[#07080C] border border-white/[0.07] flex items-center justify-center">
-                  {activePlayerUrl ? (
-                    <video
-                      ref={videoRef}
-                      src={activePlayerUrl}
-                      onTimeUpdate={handleTimeUpdate}
-                      onEnded={() => setPlaying(false)}
-                      className="w-full h-full object-contain"
-                    />
-                  ) : (
-                    <span className="text-xs text-slate-500">Видео недоступно для предпросмотра</span>
-                  )}
-
-                  {/* Live Subtitle Preview */}
-                  {visiblePhrase.length > 0 && (
-                    <div className="pointer-events-none absolute bottom-3 inset-x-4 flex justify-center">
-                      <div className="px-3 py-1 rounded-lg bg-black/75 text-center text-sm font-extrabold uppercase tracking-wide shadow-lg flex flex-wrap justify-center gap-1.5">
-                        {visiblePhrase.map((w, idx) => {
-                          const isNow = playTimeProj >= w.start - 0.05 && playTimeProj <= w.end + 0.1;
-                          return (
-                            <span
-                              key={`${w.start}_${idx}`}
-                              className={
-                                w.censored
-                                  ? "text-[#E57373]"
-                                  : isNow
-                                  ? "text-[#D4D4D8]"
-                                  : "text-white"
-                              }
-                            >
-                              {w.censored ? "***" : w.word}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+            {/* Top 2 Columns: 9:16 Live Preview + Overrides */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* Vertical 9:16 Video Preview */}
+              <div className="lg:col-span-5 flex flex-col items-center space-y-2.5 bg-[#09090B] border border-white/[0.07] rounded-xl p-3">
+                <div className="w-full flex items-center justify-between text-[11px] text-[#9CA3AF]">
+                  <span className="font-medium text-[#E4E4E7]">Предпросмотр 9:16</span>
+                  <span>Субтитры и слои можно двигать</span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 text-xs">
+                <ClipLivePreview
+                  config={previewConfig}
+                  assets={assets ?? null}
+                  previewRetention={previewRetention || undefined}
+                  videoUrl={activePlayerUrl}
+                  videoRef={videoRef}
+                  onVideoTimeUpdate={handleTimeUpdate}
+                  onVideoEnded={() => setPlaying(false)}
+                  isReadyClipVideo={Boolean(!useSourceVideo && videoUrl)}
+                  liveSubtitleWords={liveSubtitleWords}
+                  onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                />
+
+                <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -456,7 +452,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                       {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                       {playing ? "Пауза" : "Воспроизвести"}
                     </button>
-                    <span className="font-mono text-[11px] text-slate-300">
+                    <span className="font-mono text-[11px] text-slate-300 tabular-nums">
                       {fmtMmSsDec(Math.max(0, playTimeProj - startSec))} / {durationSec.toFixed(1)} с
                     </span>
                   </div>
@@ -470,14 +466,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                       }}
                       className="text-[11px] text-slate-400 hover:text-slate-200 underline"
                     >
-                      {useSourceVideo ? "Смотреть готовый клип" : "Смотреть исходник (с запасом ±10 с)"}
+                      {useSourceVideo ? "Смотреть готовый клип" : "Смотреть исходник (±10 с)"}
                     </button>
                   )}
                 </div>
               </div>
 
               {/* Right Column: Timing + Quick Overrides */}
-              <div className="lg:col-span-6 space-y-3 bg-[#09090B] border border-white/[0.07] rounded-xl p-3.5">
+              <div className="lg:col-span-7 space-y-3 bg-[#09090B] border border-white/[0.07] rounded-xl p-3.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-white">Границы клипа и параметры</span>
                   <span
@@ -639,79 +635,77 @@ export const ClipEditorModal: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {String(overrides.crop_mode ?? globalConfig.crop_mode) === "full_retention" && (() => {
-                  const effRetVideos = overrides.retention_videos ?? globalConfig.retention_videos;
-                  const effRetVideo = String(overrides.retention_video ?? globalConfig.retention_video ?? "random");
-                  const effRetPreset = String(overrides.retention_preset ?? globalConfig.retention_preset ?? "");
-                  const effPct = Math.max(35, Math.min(65, Math.round(Number(overrides.retention_height_pct ?? globalConfig.retention_height_pct ?? 50))));
+                {previewConfig.sub_style !== "Выкл" && (() => {
+                  const subYVal = previewConfig.subtitle_y_pct ?? null;
+                  return (
+                    <div className="p-2.5 rounded-xl bg-[#111113] border border-white/[0.07] space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-400">Позиция субтитров (Y)</span>
+                        <span className="text-[#F3F4F6] tabular-nums">
+                          {subYVal == null ? "Авто" : `${Math.round(subYVal)}%`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {([
+                          ["Авто", null],
+                          ["Сверху", 22],
+                          ["Центр", 50],
+                          ["Снизу", 78],
+                        ] as const).map(([label, value]) => (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => setOverrides((prev) => ({ ...prev, subtitle_y_pct: value }))}
+                            className={`px-2 py-0.5 rounded-lg border text-[11px] transition-colors ${
+                              subYVal === value
+                                ? "bg-[#18181B] border-white/[0.18] text-[#F3F4F6]"
+                                : "bg-[#09090B] border-white/[0.06] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={92}
+                        step={1}
+                        value={subYVal ?? 78}
+                        onChange={(e) =>
+                          setOverrides((prev) => ({ ...prev, subtitle_y_pct: Number(e.target.value) }))
+                        }
+                        className="w-full accent-[#F3F4F6]"
+                      />
+                    </div>
+                  );
+                })()}
+
+                {String(overrides.crop_mode ?? safeGlobal.crop_mode) === "full_retention" && (() => {
+                  const effRetVideos = overrides.retention_videos ?? safeGlobal.retention_videos;
+                  const effRetVideo = String(overrides.retention_video ?? safeGlobal.retention_video ?? "random");
+                  const effRetPreset = String(overrides.retention_preset ?? safeGlobal.retention_preset ?? "");
+                  const effPct = Math.max(35, Math.min(65, Math.round(Number(overrides.retention_height_pct ?? safeGlobal.retention_height_pct ?? 50))));
                   const activePreview =
                     previewRetention ||
                     (Array.isArray(effRetVideos) && effRetVideos.length > 0 ? String(effRetVideos[0] || "") : "") ||
                     effRetPreset ||
                     (effRetVideo !== "random" ? effRetVideo : "");
                   const presets = assets?.retention_presets || [];
-                  const isPresetPreview = presets.some((rp) => rp.id === activePreview);
-                  const customItem = (assets?.retentions || []).find((rt) => rt.name === activePreview);
-                  const retVer = assets?.retention_preview_version || "1";
                   return (
-                    <div className="space-y-2">
-                      <RetentionVideoControls
-                        compact
-                        retentionVideo={effRetVideo}
-                        retentionVideos={effRetVideos}
-                        retentionHeightPct={effPct}
-                        retentions={assets?.retentions || []}
-                        presets={presets}
-                        previewKey={activePreview}
-                        onPreviewChange={setPreviewRetention}
-                        cropMode={String(overrides.crop_mode ?? globalConfig.crop_mode ?? "blur")}
-                        onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
-                        onRetentionsUpdated={onRetentionsUpdated}
-                      />
-                      {activePreview && (
-                        <div className="p-2 rounded-xl bg-[#09090B] border border-white/[0.08] flex items-center gap-3">
-                          <div className="w-[72px] aspect-[9/16] rounded-lg overflow-hidden bg-[#12151C] border border-white/[0.1] flex flex-col shrink-0">
-                            <div
-                              style={{ height: `${100 - effPct}%` }}
-                              className="border-b border-white/10 flex items-center justify-center text-[8px] text-[#9CA3AF]"
-                            >
-                              {100 - effPct}%
-                            </div>
-                            <div
-                              style={{ height: `${effPct}%` }}
-                              className="bg-[#0A0C10] flex items-center justify-center overflow-hidden"
-                            >
-                              {isPresetPreview ? (
-                                <img
-                                  key={activePreview}
-                                  src={`/api/retention/preview/${encodeURIComponent(activePreview)}?size=hd&v=${retVer}`}
-                                  alt={activePreview}
-                                  className="w-full h-full object-contain"
-                                />
-                              ) : (
-                                <video
-                                  key={customItem?.url || activePreview}
-                                  src={customItem?.url || `/api/retentions/${encodeURIComponent(activePreview)}`}
-                                  muted
-                                  loop
-                                  autoPlay
-                                  playsInline
-                                  className="w-full h-full object-contain"
-                                />
-                              )}
-                            </div>
-                          </div>
-                          <div className="min-w-0 text-[11px] text-[#9CA3AF]">
-                            <div className="text-[#F3F4F6] font-medium truncate">
-                              Превью: {presets.find((p) => p.id === activePreview)?.name || activePreview}
-                            </div>
-                            <div className="text-[10px] text-[#6B7280] mt-0.5">
-                              Высота залипалки {effPct}% (только предпросмотр)
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                    <RetentionVideoControls
+                      compact
+                      retentionVideo={effRetVideo}
+                      retentionVideos={effRetVideos}
+                      retentionHeightPct={effPct}
+                      retentions={assets?.retentions || []}
+                      presets={presets}
+                      previewKey={activePreview}
+                      onPreviewChange={setPreviewRetention}
+                      cropMode={String(overrides.crop_mode ?? safeGlobal.crop_mode ?? "blur")}
+                      onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                      onRetentionsUpdated={onRetentionsUpdated}
+                    />
                   );
                 })()}
 

@@ -431,6 +431,7 @@ def create_app(
             "encoder": active_encoder,
             "encoder_badge": encoder_badge,
             "hardware": hw_dict,
+            "whisper_backend": (os.environ.get("WHISPER_BACKEND") or "auto").strip().lower() or "auto",
             "js_runtime": js_runtime,
             "ytdlp_version": ytdlp_ver,
             "zernio_ok": zernio_ok,
@@ -1899,6 +1900,35 @@ def create_app(
 
         threading.Thread(target=_worker, name="cuda-install", daemon=True).start()
         return {"ok": True, "started": True, **cuda_status()}
+
+    @app.get("/api/vulkan/status")
+    def vulkan_status() -> dict:
+        """Состояние ускорения AMD / Intel GPU (whisper.cpp Vulkan)."""
+        from core import vulkan_whisper_installer
+
+        st = vulkan_whisper_installer.get_vulkan_whisper_status()
+        st["whisper_backend"] = (os.environ.get("WHISPER_BACKEND") or "auto").strip().lower() or "auto"
+        return st
+
+    @app.post("/api/vulkan/install")
+    def vulkan_install() -> dict:
+        """Запускает скачивание и установку whisper.cpp (Vulkan) в фоне."""
+        from core import vulkan_whisper_installer
+
+        st = vulkan_whisper_installer.get_vulkan_whisper_status()
+        if st.get("installed"):
+            return {"ok": True, "already_ready": True, **st}
+        if st.get("installing"):
+            return {"ok": True, "already_running": True, **st}
+
+        def _worker() -> None:
+            try:
+                vulkan_whisper_installer.install_vulkan_whisper(force=False)
+            except Exception:
+                log.exception("Сбой установки Vulkan whisper.cpp")
+
+        threading.Thread(target=_worker, name="vulkan-install", daemon=True).start()
+        return {"ok": True, "started": True, **vulkan_status()}
 
     @app.get("/api/models")
     def list_local_models() -> dict:

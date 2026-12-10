@@ -589,8 +589,21 @@ def resolve_execution_plan(
             workers = 1 if (cores <= 4 or low_ram) else 2
 
     speech_label = "GPU CUDA" if w_device == "cuda" else "CPU+RAM"
+    if w_device != "cuda" and "h264_nvenc" not in hw.encoders:
+        try:
+            from core import transcriber, vulkan_whisper_installer
+
+            pref = transcriber.normalize_whisper_backend(os.environ.get("WHISPER_BACKEND"))
+            if pref != "faster_whisper" and vulkan_whisper_installer.find_vulkan_binary() is not None:
+                speech_label = "GPU (Vulkan)"
+        except Exception:
+            pass
     enc_badge = ENCODER_BADGES.get(encoder, encoder)
-    summary = f"Речь: {speech_label} ({w_compute}) · Видео: {enc_badge}"
+    summary = (
+        f"Речь: {speech_label} · Видео: {enc_badge}"
+        if speech_label == "GPU (Vulkan)"
+        else f"Речь: {speech_label} ({w_compute}) · Видео: {enc_badge}"
+    )
 
     return ExecutionPlan(
         mode=norm_mode,

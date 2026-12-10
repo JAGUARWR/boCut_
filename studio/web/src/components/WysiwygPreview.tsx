@@ -390,7 +390,9 @@ export const WysiwygPreview: React.FC<Props> = ({
                     fontSize: `${subFontPx}px`,
                     fontFamily: config.sub_font,
                   }}
-                  className="absolute left-1/2 -translate-x-1/2 -translate-y-full w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+                  className={`absolute left-1/2 -translate-x-1/2 ${
+                    config.subtitle_y_pct != null ? "-translate-y-1/2" : "-translate-y-full"
+                  } w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]`}
                 >
                   {config.sub_style === "Караоке" ? (
                     <span>

@@ -60,6 +60,7 @@ export interface StudioConfig {
   part_badge_number?: number;
   sub_style: "Караоке" | "Фразы" | "Выкл";
   sub_model: string;
+  whisper_backend?: "auto" | "faster_whisper" | "whisper_cpp_vulkan";
   sub_lang: string | null;
   sub_font: string;
   sub_size: number;
@@ -333,6 +334,7 @@ export interface HealthInfo {
   encoder: string;
   encoder_badge?: string;
   hardware?: HardwareInfo | null;
+  whisper_backend?: "auto" | "faster_whisper" | "whisper_cpp_vulkan" | string;
   js_runtime: string | null;
   ytdlp_version: string;
   zernio_ok: boolean;
@@ -432,6 +434,24 @@ export interface CudaStatus {
   already_ready?: boolean;
 }
 
+export interface VulkanStatus {
+  installed: boolean;
+  installing: boolean;
+  progress_pct: number;
+  stage: string;
+  error: string;
+  binary_path: string;
+  install_dir: string;
+  gpu_name: string;
+  has_nvidia_gpu: boolean;
+  supported: boolean;
+  whisper_backend?: "auto" | "faster_whisper" | "whisper_cpp_vulkan" | string;
+  ok?: boolean;
+  started?: boolean;
+  already_running?: boolean;
+  already_ready?: boolean;
+}
+
 export interface StudioSettings {
   LLM_PROVIDER?: "qwen" | "gemini" | "custom";
   LLM_API_KEY: string;
@@ -465,6 +485,7 @@ export interface StudioSettings {
   YTDLP_AUTO_VOD_MINUTES?: string;
   CUSTOM_PROXY?: string;
   WHISPER_MODEL?: "auto" | "small" | "medium" | "large-v3-turbo";
+  WHISPER_BACKEND?: "auto" | "faster_whisper" | "whisper_cpp_vulkan";
   SOURCE_CACHE_MAX_GB?: string;
   SOURCE_CACHE_TTL_DAYS?: string;
   PERFORMANCE_MODE: "auto" | "balanced" | "quiet" | "max";

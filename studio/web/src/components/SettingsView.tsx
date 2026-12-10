@@ -4,6 +4,7 @@ import { api, nativePickFile, nativePickFolder } from "../api";
 import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, RepairStatus, StudioSettings, ZernioAccount } from "../types";
 import { HelpTip } from "./HelpTip";
 import { CudaCard } from "./CudaCard";
+import { VulkanCard } from "./VulkanCard";
 
 interface Props {
   health: HealthInfo | null;
@@ -1352,8 +1353,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           )}
         </section>
 
-        {/* Ускорение речи на GPU (NVIDIA CUDA) */}
+        {/* Ускорение речи на GPU (NVIDIA CUDA / AMD-Intel Vulkan) */}
         <CudaCard />
+        <VulkanCard
+          onChanged={async () => {
+            await onHealthRefresh(true);
+            await load();
+          }}
+        />
 
         {/* Диагностика и починка */}
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">

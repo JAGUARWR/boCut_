@@ -10,6 +10,12 @@ interface Props {
   sampleHookText?: string;
   previewRetention?: string;
   onChange?: (patch: Partial<StudioConfig>) => void;
+  videoUrl?: string | null;
+  videoRef?: React.RefObject<HTMLVideoElement>;
+  onVideoTimeUpdate?: () => void;
+  onVideoEnded?: () => void;
+  isReadyClipVideo?: boolean;
+  liveSubtitleWords?: { word: string; active?: boolean; censored?: boolean }[] | null;
 }
 
 const ACCENT_HEX: Record<string, string> = {
@@ -21,7 +27,20 @@ const ACCENT_HEX: Record<string, string> = {
   "Красный": "#F87171",
 };
 
-export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = false, sampleHookText, previewRetention, onChange }) => {
+export const ClipLivePreview: React.FC<Props> = ({
+  config,
+  assets,
+  compact = false,
+  sampleHookText,
+  previewRetention,
+  onChange,
+  videoUrl,
+  videoRef,
+  onVideoTimeUpdate,
+  onVideoEnded,
+  isReadyClipVideo = false,
+  liveSubtitleWords,
+}) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [draggingBadge, setDraggingBadge] = useState(false);
   const [draggingBanner, setDraggingBanner] = useState(false);
@@ -429,21 +448,43 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
       >
         {/* Основной кадр */}
         <div className="absolute inset-0 flex flex-col">
-          {isFullRetention ? (
+          {videoUrl && isReadyClipVideo ? (
+            <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden">
+              <video
+                ref={videoRef}
+                src={videoUrl}
+                onTimeUpdate={onVideoTimeUpdate}
+                onEnded={onVideoEnded}
+                className="w-full h-full object-contain"
+              />
+            </div>
+          ) : isFullRetention ? (
             <>
               <div
                 style={{ height: `${100 - retHeightPct}%` }}
                 className="relative bg-[#12151C] flex items-center justify-center overflow-hidden border-b border-white/10"
               >
-                <div className="absolute inset-0 bg-[#1B1F2A]/60" />
-                <div className="relative w-full h-full flex items-center justify-center p-2">
-                  <div className="w-full aspect-video max-h-full bg-[#1E2430] border border-white/10 rounded flex flex-col items-center justify-center px-2">
-                    <span className="text-[11px] font-medium text-[#E5E7EB]">
-                      {config.source_mode === "movies" ? "Фильм целиком" : "Видео целиком"}
-                    </span>
-                    <span className="text-[10px] text-[#9CA3AF] mt-0.5">Без обрезки ({100 - retHeightPct}%)</span>
-                  </div>
-                </div>
+                {videoUrl ? (
+                  <video
+                    ref={videoRef}
+                    src={videoUrl}
+                    onTimeUpdate={onVideoTimeUpdate}
+                    onEnded={onVideoEnded}
+                    className="relative w-full h-full object-contain bg-[#12151C]"
+                  />
+                ) : (
+                  <>
+                    <div className="absolute inset-0 bg-[#1B1F2A]/60" />
+                    <div className="relative w-full h-full flex items-center justify-center p-2">
+                      <div className="w-full aspect-video max-h-full bg-[#1E2430] border border-white/10 rounded flex flex-col items-center justify-center px-2">
+                        <span className="text-[11px] font-medium text-[#E5E7EB]">
+                          {config.source_mode === "movies" ? "Фильм целиком" : "Видео целиком"}
+                        </span>
+                        <span className="text-[10px] text-[#9CA3AF] mt-0.5">Без обрезки ({100 - retHeightPct}%)</span>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
               <div
                 style={{ height: `${retHeightPct}%` }}
@@ -493,7 +534,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                 style={{ height: `${Math.max(20, Math.min(60, config.cam_pct || 35))}%` }}
                 className={`${
                   config.cam_top ? "order-1" : "order-2"
-                } relative bg-[#1D222D] flex items-center justify-center border-white/10 ${
+                } relative bg-[#1D222D] flex items-center justify-center border-white/10 overflow-hidden ${
                   config.cam_top ? "border-b" : "border-t"
                 }`}
               >
@@ -507,12 +548,22 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
               <div
                 className={`${
                   config.cam_top ? "order-2" : "order-1"
-                } flex-1 relative bg-[#14171F] flex items-center justify-center`}
+                } flex-1 relative bg-[#14171F] flex items-center justify-center overflow-hidden`}
               >
-                <div className="text-center px-3">
-                  <div className="text-[11px] font-medium text-[#D1D5DB]">Экран / Игра</div>
-                  <div className="text-[10px] text-[#6B7280] mt-0.5">Основной кадр</div>
-                </div>
+                {videoUrl ? (
+                  <video
+                    ref={videoRef}
+                    src={videoUrl}
+                    onTimeUpdate={onVideoTimeUpdate}
+                    onEnded={onVideoEnded}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="text-center px-3">
+                    <div className="text-[11px] font-medium text-[#D1D5DB]">Экран / Игра</div>
+                    <div className="text-[10px] text-[#6B7280] mt-0.5">Основной кадр</div>
+                  </div>
+                )}
               </div>
             </>
           ) : hasRetention ? (() => {
@@ -522,22 +573,32 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
             <>
               <div
                 style={{ height: `${topPct}%` }}
-                className="relative bg-[#161922] flex items-center justify-center border-b border-white/10"
+                className="relative bg-[#161922] flex items-center justify-center border-b border-white/10 overflow-hidden"
               >
-                <div className="text-center px-3">
-                  <div className="text-[11px] font-medium text-[#D1D5DB]">
-                    {isSplitCam
-                      ? "Вебка"
-                      : config.source_mode === "movies"
-                      ? "Фильм (без чёрных полос)"
-                      : config.crop_mode === "auto"
-                      ? "Умный кроп (лицо)"
-                      : config.crop_mode === "blur"
-                      ? "16:9 на размытом фоне"
-                      : "Основное видео"}
+                {videoUrl ? (
+                  <video
+                    ref={videoRef}
+                    src={videoUrl}
+                    onTimeUpdate={onVideoTimeUpdate}
+                    onEnded={onVideoEnded}
+                    className={`w-full h-full ${config.crop_mode === "blur" ? "object-contain" : "object-cover"}`}
+                  />
+                ) : (
+                  <div className="text-center px-3">
+                    <div className="text-[11px] font-medium text-[#D1D5DB]">
+                      {isSplitCam
+                        ? "Вебка"
+                        : config.source_mode === "movies"
+                        ? "Фильм (без чёрных полос)"
+                        : config.crop_mode === "auto"
+                        ? "Умный кроп (лицо)"
+                        : config.crop_mode === "blur"
+                        ? "16:9 на размытом фоне"
+                        : "Основное видео"}
+                    </div>
+                    <div className="text-[10px] text-[#6B7280] mt-0.5">Верхняя зона ({topPct}%)</div>
                   </div>
-                  <div className="text-[10px] text-[#6B7280] mt-0.5">Верхняя зона ({topPct}%)</div>
-                </div>
+                )}
               </div>
               <div
                 style={{ height: `${botPct}%` }}
@@ -563,26 +624,46 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
             </>
             );
           })() : config.crop_mode === "blur" ? (
-            <div className="flex-1 relative bg-[#12151C] flex items-center justify-center">
+            <div className="flex-1 relative bg-[#12151C] flex items-center justify-center overflow-hidden">
               <div className="absolute inset-0 bg-[#1B1F2A]/60" />
-              <div className="relative w-full aspect-video bg-[#1E2430] border-y border-white/10 flex flex-col items-center justify-center px-3">
-                <span className="text-[11px] font-medium text-[#E5E7EB]">
-                  {config.source_mode === "movies" ? "Фильм 16:9" : "Видео 16:9"}
-                </span>
-                <span className="text-[10px] text-[#9CA3AF] mt-0.5">Размытый фон сверху и снизу</span>
-              </div>
+              {videoUrl ? (
+                <video
+                  ref={videoRef}
+                  src={videoUrl}
+                  onTimeUpdate={onVideoTimeUpdate}
+                  onEnded={onVideoEnded}
+                  className="relative w-full h-full object-contain"
+                />
+              ) : (
+                <div className="relative w-full aspect-video bg-[#1E2430] border-y border-white/10 flex flex-col items-center justify-center px-3">
+                  <span className="text-[11px] font-medium text-[#E5E7EB]">
+                    {config.source_mode === "movies" ? "Фильм 16:9" : "Видео 16:9"}
+                  </span>
+                  <span className="text-[10px] text-[#9CA3AF] mt-0.5">Размытый фон сверху и снизу</span>
+                </div>
+              )}
             </div>
           ) : (
-            <div className="flex-1 relative bg-[#171B24] flex items-center justify-center">
-              <div className="text-center px-4">
-                <div className="w-16 h-16 mx-auto rounded-full border border-dashed border-white/25 flex items-center justify-center mb-2">
-                  <span className="text-[10px] text-[#A1A1AA]">9:16</span>
+            <div className="flex-1 relative bg-[#171B24] flex items-center justify-center overflow-hidden">
+              {videoUrl ? (
+                <video
+                  ref={videoRef}
+                  src={videoUrl}
+                  onTimeUpdate={onVideoTimeUpdate}
+                  onEnded={onVideoEnded}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="text-center px-4">
+                  <div className="w-16 h-16 mx-auto rounded-full border border-dashed border-white/25 flex items-center justify-center mb-2">
+                    <span className="text-[10px] text-[#A1A1AA]">9:16</span>
+                  </div>
+                  <div className="text-[11px] font-medium text-[#E5E7EB]">
+                    {config.crop_mode === "auto" ? "Умный кроп (трекинг лица)" : "Центральный кроп"}
+                  </div>
+                  <div className="text-[10px] text-[#6B7280] mt-0.5">Полный вертикальный кадр</div>
                 </div>
-                <div className="text-[11px] font-medium text-[#E5E7EB]">
-                  {config.crop_mode === "auto" ? "Умный кроп (трекинг лица)" : "Центральный кроп"}
-                </div>
-                <div className="text-[10px] text-[#6B7280] mt-0.5">Полный вертикальный кадр</div>
-              </div>
+              )}
             </div>
           )}
         </div>
@@ -784,7 +865,33 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
               onChange ? (draggingSubs ? "cursor-grabbing" : "cursor-grab") : "pointer-events-none"
             }`}
           >
-            {config.sub_style === "Караоке" ? (
+            {liveSubtitleWords && liveSubtitleWords.length > 0 ? (
+              config.sub_style === "Караоке" ? (
+                <span className="inline-flex flex-wrap justify-center gap-1 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">
+                  {liveSubtitleWords.map((lw, wi) => {
+                    const txt = lw.censored ? "***" : (config.sub_caps ? lw.word.toUpperCase() : lw.word);
+                    return (
+                      <span
+                        key={`${lw.word}_${wi}`}
+                        style={!lw.censored && lw.active ? { color: accentHex } : undefined}
+                        className={lw.censored ? "text-[#E57373]" : lw.active ? "" : "text-white"}
+                      >
+                        {txt}
+                      </span>
+                    );
+                  })}
+                </span>
+              ) : (
+                <span
+                  className="inline-block px-2 py-0.5 rounded bg-black/70 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+                  style={{ borderBottom: `2px solid ${accentHex}` }}
+                >
+                  {liveSubtitleWords
+                    .map((lw) => (lw.censored ? "***" : lw.word))
+                    .join(" ")}
+                </span>
+              )
+            ) : config.sub_style === "Караоке" ? (
               <span className="inline-flex flex-wrap justify-center gap-1 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">
                 <span className="text-white">{sampleWords[0]}</span>
                 <span style={{ color: accentHex }}>{sampleWords[1]}</span>
