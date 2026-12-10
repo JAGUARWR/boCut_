@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -11,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from core import network, paths, runtime
+
+# Лок на HF_*/PROXY-переменные и выбор зеркала (общий с network).
+_hf_env_lock = network.HF_ENV_LOCK
 
 log = logging.getLogger("core.models_manager")
 

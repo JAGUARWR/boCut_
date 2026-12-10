@@ -8,7 +8,7 @@ interface Props {
   fallback: StudioConfig;
   banners: BannerAsset[];
   onChange: (patch: Partial<StudioConfig>) => void;
-  onUploadBanner?: (file: File) => Promise<void>;
+  onUploadBanner?: (file: File) => Promise<string | void>;
   compact?: boolean;
 }
 

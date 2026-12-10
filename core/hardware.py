@@ -286,8 +286,7 @@ def _lookup_windows_registry_vram_gb(gpu_name: str) -> float:
                                 continue
                         if raw_bytes > 0:
                             gb = round(float(raw_bytes) / (1024 ** 3), 2)
-                            if gb > best_gb:
-                                best_gb = gb
+                            best_gb = max(best_gb, gb)
                 except OSError:
                     continue
     except OSError:

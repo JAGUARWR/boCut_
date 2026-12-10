@@ -421,10 +421,12 @@ def build_filter_complex(
 
     if eff_mode == "full_retention" and retention_video is not None:
         top_h, bot_h = full_retention_heights(retention_height_pct)
+        q_top_h = max(2, (top_h // 4) // 2 * 2)
         parts.append(f"{vsrc}split=2[fr_bgsrc][fr_fgsrc]")
         parts.append(
-            f"[fr_bgsrc]scale=1080:{top_h}:force_original_aspect_ratio=increase,"
-            f"crop=1080:{top_h},boxblur=20:5,setsar=1[fr_bg]"
+            f"[fr_bgsrc]scale=270:{q_top_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+            f"crop=270:{q_top_h},boxblur=5:2,"
+            f"scale=1080:{top_h}:flags=fast_bilinear,setsar=1[fr_bg]"
         )
         parts.append(
             f"[fr_fgsrc]scale=1080:{top_h}:force_original_aspect_ratio=decrease:"
@@ -457,12 +459,12 @@ def build_filter_complex(
             cx, cy, cw, ch = split.region
             parts.append(
                 f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-                f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop=1080:{h_top},setsar=1[top_ret]"
             )
         else:
             parts.append(
-                f"{vsrc}scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"{vsrc}scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop=1080:{h_top},setsar=1[top_ret]"
             )
         parts.append(

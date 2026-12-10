@@ -1261,7 +1261,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     </button>
                   )}
                 </div>
-<<<<<<< HEAD
                 {m.bundled ? (
                   <span className="shrink-0 px-2.5 py-1 rounded-md bg-[#18181B] border border-white/[0.07] text-[11px] text-[#D4D4D8]">
                     Встроена (готова)
@@ -1301,9 +1300,9 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
                   >
                     {busy && <Loader2 className="w-3 h-3 animate-spin" />}
-                    {busy ? "Загрузка…" : "Скачать сейчас"}
+                    {isDownloading && pct > 0 ? `Загрузка ${pct}%` : busy ? "Загрузка…" : "Скачать сейчас"}
                   </button>
-=======
+                )}
                 {isDownloading && (
                   <div className="h-[3px] w-full rounded-full bg-[#27272A] overflow-hidden">
                     <div
@@ -1311,7 +1310,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                       style={{ width: `${pct}%` }}
                     />
                   </div>
->>>>>>> 80d5b14 (feat(ui,hardware): live progress for system check, model downloads and repair + fix >4GB Windows VRAM)
                 )}
               </div>
             );

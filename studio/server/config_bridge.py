@@ -408,7 +408,11 @@ def build_job_config(
         banner=build_banner_settings(cfg),
         out_dir=out_dir,
         subs_enabled=subs_enabled,
-        sub_model=str(os.environ.get("WHISPER_MODEL") or cfg.get("sub_model") or "auto"),
+        sub_model=(
+            str(cfg.get("sub_model") or "").strip()
+            or str(os.environ.get("WHISPER_MODEL") or "").strip()
+            or "auto"
+        ),
         sub_lang=cfg.get("sub_lang") or None,
         ai_count=max(
             1,

@@ -316,6 +316,37 @@ class JobManager:
         t.start()
         return t
 
+    def _kill_stale_slot_targets_locked(self, token_key: tuple[str, int]) -> None:
+        """Отменяет и завершает процессы зависшего слота до запуска нового воркера."""
+        pid = token_key[0]
+        pending_keys = set(self._pending_queue)
+        evs: list[threading.Event] = []
+        renderers: list[Renderer] = []
+        procs: list[Any] = []
+
+        for key, ev in self._cancel_events.items():
+            if key in pending_keys:
+                continue
+            if key == token_key or key[0] == pid or self._run_tokens.get(key[0]) != key[1]:
+                evs.append(ev)
+                self._interrupt_requested.add(key)
+        for key, r in list(self._renderers.items()):
+            if key in pending_keys:
+                continue
+            if key == token_key or key[0] == pid or self._run_tokens.get(key[0]) != key[1]:
+                renderers.append(r)
+        for key in list(self._active_procs.keys()):
+            if key in pending_keys:
+                continue
+            if key == token_key or key[0] == pid or self._run_tokens.get(key[0]) != key[1]:
+                procs.extend(self._active_procs.pop(key, ()))
+        if str(pid).startswith(("rr:", "sr:")):
+            t_evs, t_rends, t_procs = self._collect_project_targets_locked(pid, mark_interrupted=True)
+            evs.extend(t_evs)
+            renderers.extend(t_rends)
+            procs.extend(t_procs)
+        self._kill_targets(evs, renderers, procs)
+
     def _reap_phantom_slot_locked(self) -> bool:
         """Сбрасывает «призрачный» слот воркера (аудит зависания очереди).
 
@@ -343,17 +374,17 @@ class JobManager:
             "[queue] phantom slot reset pid=%s token=%s (worker_dead=%s stale=%s status=%s)",
             pid, token, worker_dead, stale, status or "-",
         )
+        need_worker = worker_dead or (
+            stale and (token_key in self._interrupt_requested) and bool(self._pending_queue)
+        )
+        if need_worker:
+            # Сначала гасим процессы/рендеры зависшего слота, иначе после
+            # рестарта воркера два FFmpeg будут писать в один файл.
+            self._kill_stale_slot_targets_locked(token_key)
         self._active_project_id = None
         self._active_token = None
         self._cond.notify_all()
-        if worker_dead:
-            self._worker = self._start_worker_thread()
-            return True
-        # Воркер жив, но занят старым запуском. Если мы уже попросили его
-        # остановиться (cancel/force-start), поднимаем второй поток, чтобы
-        # очередь не ждала зависшую задачу.
-        if stale and (token_key in self._interrupt_requested) and self._pending_queue:
-            log.warning("[queue] starting replacement worker to drain queue")
+        if need_worker:
             self._worker = self._start_worker_thread()
         return True
 
