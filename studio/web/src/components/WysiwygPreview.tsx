@@ -220,7 +220,9 @@ export const WysiwygPreview: React.FC<Props> = ({
               className="w-full h-full object-cover"
             />
           ) : showRetention ? (() => {
-            const topPct = !isFullRetention && config.crop_mode === "split"
+            const splitHasWebcam =
+              config.crop_mode === "split" && Boolean(config.webcam_locked);
+            const topPct = !isFullRetention && splitHasWebcam
               ? Math.max(20, Math.min(60, config.cam_pct || 35))
               : 100 - retHeightPct;
             const botPct = 100 - topPct;
@@ -234,7 +236,7 @@ export const WysiwygPreview: React.FC<Props> = ({
               >
                 {isFullRetention
                   ? `Видео целиком (${topPct}%)`
-                  : config.crop_mode === "split"
+                  : splitHasWebcam
                     ? `Вебка (${topPct}%)`
                     : `Основной кадр (${topPct}%)`}
               </div>

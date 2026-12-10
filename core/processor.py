@@ -55,6 +55,9 @@ class SplitSettings:
     cam_pct: int = 35          # доля вебки по высоте кадра, 25-50
     separator: bool = False    # линия-разделитель на стыке зон
     sep_color: str = "white"
+    # True = область реально выбрана/найдена. Дефолтный region (правый нижний
+    # угол) нельзя использовать как кроп: иначе верхняя зона уезжает в HUD.
+    region_locked: bool = True
 
 
 def split_heights(cam_pct: int) -> tuple[int, int]:
@@ -478,12 +481,20 @@ def build_filter_complex(
         )
         parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
     elif retention_video is not None:
-        if crop_mode == "split" and split is not None:
-            h_top, h_bot = split_heights(split.cam_pct)
+        # Кроп по cam_box допустим только для реально выбранной/найденной
+        # вебки. Иначе дефолтный region (правый нижний угол) утащил бы
+        # верхнюю зону в HUD, как это было в v1.3.0.
+        cam_split = (
+            split
+            if (crop_mode == "split" and split is not None and split.region_locked)
+            else None
+        )
+        if cam_split is not None:
+            h_top, h_bot = split_heights(cam_split.cam_pct)
         else:
             h_top, h_bot = full_retention_heights(retention_height_pct)
-        if crop_mode == "split" and split is not None:
-            cx, cy, cw, ch = split.region
+        if cam_split is not None:
+            cx, cy, cw, ch = cam_split.region
             parts.append(
                 f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
                 f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
@@ -499,10 +510,10 @@ def build_filter_complex(
             f"pad=1080:{h_bot}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[bot_ret]"
         )
         chain = "[top_ret][bot_ret]vstack=inputs=2"
-        if split is not None and split.separator:
-            chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
+        if cam_split is not None and cam_split.separator:
+            chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={cam_split.sep_color}:t=fill"
         parts.append(chain + "[base]")
-    elif crop_mode == "split" and split is not None:
+    elif crop_mode == "split" and split is not None and split.region_locked:
         cx, cy, cw, ch = split.region
         h_cam, h_scr = split_heights(split.cam_pct)
         parts.append(f"{vsrc}split=2[v_cam][v_scr]")
@@ -1225,7 +1236,7 @@ def render_clips(
         video=retention_video,
     )
     max_seg_dur = max((s.duration for s in segments), default=30.0)
-    if crop_mode == "split" and split is not None:
+    if crop_mode == "split" and split is not None and split.region_locked:
         _, zone_h = split_heights(split.cam_pct)
     else:
         _, zone_h = full_retention_heights(int(retention_height_pct))

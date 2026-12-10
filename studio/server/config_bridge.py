@@ -308,6 +308,7 @@ def build_split_settings(cfg: dict) -> SplitSettings | None:
         cam_pct=max(25, min(50, int(cfg.get("cam_pct", 35)))),
         separator=bool(cfg.get("separator", False)),
         sep_color=str(cfg.get("sep_color") or "white"),
+        region_locked=bool(cfg.get("webcam_locked")),
     )
 
 

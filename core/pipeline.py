@@ -689,6 +689,7 @@ def run_job(
                 cam_pct=config.split.cam_pct,
                 separator=config.split.separator,
                 sep_color=config.split.sep_color,
+                region_locked=True,
             )
         else:
             probe_src = clip_sources[0] if clip_sources else video_path
@@ -709,6 +710,7 @@ def run_job(
                             cam_pct=config.split.cam_pct,
                             separator=config.split.separator,
                             sep_color=config.split.sep_color,
+                            region_locked=True,
                         )
                         _emit_cp(webcam_region=[round(float(v), 4) for v in reg])
                         log(

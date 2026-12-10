@@ -250,5 +250,133 @@ class TestProcessorRetentionGate(unittest.TestCase):
         self.assertEqual(chosen.name, "mine.mp4")
 
 
+class TestRetentionPreviewMatchesRender(unittest.TestCase):
+    """Рассинхрон 9:16 превью и FFmpeg: верхняя зона не должна уезжать в cam_box."""
+
+    def test_full_retention_65_top_is_full_frame_not_cam_box(self) -> None:
+        top_h, _bot_h = processor.full_retention_heights(65)
+        graph = processor.build_filter_complex(
+            "full_retention",
+            None,
+            retention_video="ret.mp4",
+            retention_height_pct=65,
+        )
+        self.assertNotIn("crop=iw*", graph)
+        self.assertIn(
+            f"[fr_fgsrc]scale=1080:{top_h}:force_original_aspect_ratio=decrease",
+            graph,
+        )
+        self.assertIn("[fr_bg][fr_fg]overlay", graph)
+
+    def test_split_without_locked_webcam_renders_full_frame_top(self) -> None:
+        split = processor.SplitSettings(
+            region=(0.69, 0.66, 0.30, 0.33),
+            cam_pct=35,
+            region_locked=False,
+        )
+        top_h, bot_h = processor.full_retention_heights(65)
+        graph = processor.build_filter_complex(
+            "split",
+            None,
+            split=split,
+            retention_video="ret.mp4",
+            retention_height_pct=65,
+        )
+        self.assertNotIn("crop=iw*", graph)
+        self.assertIn(
+            f"scale=1080:{top_h}:force_original_aspect_ratio=increase:flags=bicubic",
+            graph,
+        )
+        self.assertIn(f"pad=1080:{bot_h}", graph)
+
+    def test_split_with_locked_webcam_crops_cam_box(self) -> None:
+        split = processor.SplitSettings(
+            region=(0.7, 0.66, 0.3, 0.33),
+            cam_pct=35,
+            region_locked=True,
+        )
+        graph = processor.build_filter_complex(
+            "split",
+            None,
+            split=split,
+            retention_video="ret.mp4",
+            retention_height_pct=65,
+        )
+        self.assertIn("crop=iw*0.3:ih*0.33:iw*0.7:ih*0.66", graph)
+        h_top, _ = processor.split_heights(35)
+        self.assertIn(
+            f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic",
+            graph,
+        )
+
+    def test_build_split_settings_marks_region_locked(self) -> None:
+        from studio.server.config_bridge import build_split_settings
+
+        locked = build_split_settings({"crop_mode": "split", "webcam_locked": True})
+        unlocked = build_split_settings({"crop_mode": "split", "webcam_locked": False})
+        self.assertIsNotNone(locked)
+        self.assertIsNotNone(unlocked)
+        self.assertTrue(locked.region_locked)
+        self.assertFalse(unlocked.region_locked)
+
+    def test_split_without_webcam_and_without_retention_is_full_frame(self) -> None:
+        split = processor.SplitSettings(
+            region=(0.69, 0.66, 0.30, 0.33),
+            cam_pct=35,
+            region_locked=False,
+        )
+        graph = processor.build_filter_complex("split", None, split=split)
+        self.assertNotIn("crop=iw*", graph)
+        self.assertIn(
+            "scale=1080:1920:force_original_aspect_ratio=increase",
+            graph,
+        )
+
+    def test_job_config_split_without_webcam_has_no_cam_crop(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            job = _job(
+                tmp,
+                {
+                    "crop_mode": "split",
+                    "retention_preset": "ring_escape",
+                    "retention_height_pct": 65,
+                    "webcam_locked": False,
+                },
+            )
+            self.assertIsNotNone(job.split)
+            self.assertFalse(job.split.region_locked)
+            graph = processor.build_filter_complex(
+                job.crop_mode,
+                None,
+                split=job.split,
+                retention_video="ret.mp4",
+                retention_height_pct=job.retention_height_pct,
+            )
+        self.assertNotIn("crop=iw*", graph)
+
+    def test_job_config_full_retention_with_locked_webcam_still_full_frame(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            job = _job(
+                tmp,
+                {
+                    "crop_mode": "full_retention",
+                    "retention_preset": "ring_escape",
+                    "retention_height_pct": 65,
+                    "webcam_locked": True,
+                },
+            )
+            self.assertIsNone(job.split)
+            graph = processor.build_filter_complex(
+                job.crop_mode,
+                None,
+                split=job.split,
+                retention_video="ret.mp4",
+                retention_height_pct=job.retention_height_pct,
+            )
+        self.assertNotIn("crop=iw*", graph)
+
+
 if __name__ == "__main__":
     unittest.main()
