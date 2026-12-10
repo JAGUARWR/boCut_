@@ -1,7 +1,9 @@
-﻿import React, { useEffect, useState } from "react";
+﻿import React, { useEffect, useRef, useState } from "react";
 import {
   BookmarkPlus,
   Check,
+  ChevronDown,
+  ChevronUp,
   Database,
   Film,
   Layers,
@@ -15,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { AssetsInfo, RetentionVideoItem, StudioConfig } from "../types";
+import type { AssetsInfo, Preset, RetentionVideoItem, StudioConfig } from "../types";
 import { normalizeStudioConfig, safeNum } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
@@ -29,10 +31,13 @@ interface Props {
   source: string;
   initialConfig: StudioConfig;
   assets: AssetsInfo | null;
+  presets?: Preset[];
+  activePresetId?: string;
+  onSelectPresetId?: (presetId: string) => void;
   onClose: () => void;
   onOpenWebcamPicker: () => void;
-  onUploadBanner: (file: File) => Promise<void>;
-  onSavePreset: (name: string, config: StudioConfig) => Promise<void>;
+  onUploadBanner: (file: File) => Promise<string | void>;
+  onSavePreset: (name: string, config: StudioConfig) => Promise<Preset | void>;
   onLaunch: (config: StudioConfig) => Promise<void>;
 }
 
@@ -52,6 +57,9 @@ export const SetupWizardModal: React.FC<Props> = ({
   source,
   initialConfig,
   assets,
+  presets = [],
+  activePresetId = "",
+  onSelectPresetId,
   onClose,
   onOpenWebcamPicker,
   onUploadBanner,
@@ -71,6 +79,10 @@ export const SetupWizardModal: React.FC<Props> = ({
   const [presetSavedMsg, setPresetSavedMsg] = useState("");
   const [sampleHookText, setSampleHookText] = useState("Почему этот момент все пересматривают?");
   const [localRetentions, setLocalRetentions] = useState<RetentionVideoItem[] | null>(null);
+  const [previewRetention, setPreviewRetention] = useState<string>("");
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [localActivePresetId, setLocalActivePresetId] = useState<string>("");
+  const presetMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -87,8 +99,31 @@ export const SetupWizardModal: React.FC<Props> = ({
     setSavingPreset(false);
     setPresetName("");
     setLocalRetentions(null);
+    setPreviewRetention("");
+    setPresetMenuOpen(false);
+    setLocalActivePresetId(activePresetId || "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  useEffect(() => {
+    if (!presetMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (presetMenuRef.current && !presetMenuRef.current.contains(e.target as Node)) {
+        setPresetMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPresetMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [presetMenuOpen]);
 
   useEffect(() => {
     if (!open || !initialConfig?.webcam_locked) return;
@@ -154,13 +189,30 @@ export const SetupWizardModal: React.FC<Props> = ({
     const clean = presetName.trim();
     if (!clean) return;
     try {
-      await onSavePreset(clean, draft);
+      const saved = await onSavePreset(clean, draft);
+      if (saved && saved.id) {
+        setLocalActivePresetId(saved.id);
+        onSelectPresetId?.(saved.id);
+      }
       setSavingPreset(false);
       setPresetName("");
       setPresetSavedMsg(`Пресет «${clean}» сохранён`);
     } catch (e) {
       setLaunchError(e instanceof Error ? e.message : String(e));
     }
+  };
+
+  const handleApplyPreset = (preset: Preset) => {
+    const next = normalizeStudioConfig({ ...draft, ...preset.config });
+    setDraft(
+      next.source_mode === "movies"
+        ? next
+        : { ...next, part_badge_enabled: false, movie_part_badge: false }
+    );
+    setPreviewRetention("");
+    setLocalActivePresetId(preset.id);
+    onSelectPresetId?.(preset.id);
+    setPresetMenuOpen(false);
   };
 
   const handleLaunch = async () => {
@@ -184,6 +236,12 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   const retentionList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
   const retentionVer = assets?.retention_preview_version || "1";
+  const activePreviewRetention =
+    previewRetention ||
+    (Array.isArray(draft.retention_videos) && draft.retention_videos.length > 0
+      ? String(draft.retention_videos[0] || "")
+      : "") ||
+    String(draft.retention_preset || "");
   const retentionsList = Array.isArray(localRetentions)
     ? localRetentions
     : Array.isArray(assets?.retentions)
@@ -344,6 +402,8 @@ export const SetupWizardModal: React.FC<Props> = ({
                       retentionHeightPct={draft.retention_height_pct ?? 50}
                       retentions={retentionsList}
                       presets={assets?.retention_presets || []}
+                      previewKey={activePreviewRetention}
+                      onPreviewChange={setPreviewRetention}
                       cropMode={draft.crop_mode}
                       onChange={patch}
                       onRetentionsUpdated={setLocalRetentions}
@@ -593,10 +653,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                           onChange={(e) => patch({ sub_model: e.target.value })}
                           className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6]"
                         >
-                          <option value="tiny">tiny (быстрее)</option>
-                          <option value="base">base</option>
-                          <option value="small">small (рекомендуется)</option>
-                          <option value="medium">medium (точнее)</option>
+                          <option value="auto">auto (рекомендуется)</option>
+                          <option value="small">small (быстрее)</option>
+                          <option value="medium">medium</option>
+                          <option value="large-v3-turbo">large-v3-turbo (точнее)</option>
                         </select>
                       </div>
 
@@ -761,17 +821,39 @@ export const SetupWizardModal: React.FC<Props> = ({
                               : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
                           }`}
                         >
-                          <div className="h-12 rounded-lg overflow-hidden bg-[#09090B] mb-1.5">
+                          <div className="h-12 rounded-lg overflow-hidden bg-[#0A0C10] mb-1.5 flex items-center justify-center">
                             <img
                               src={`/api/retention/preview/${encodeURIComponent(rp.id)}?v=${retentionVer}`}
                               alt={rp.name}
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-contain"
                             />
                           </div>
                           <div className="text-[11px] font-medium truncate text-[#F3F4F6]">{rp.name}</div>
                         </button>
                       ))}
                     </div>
+                    {(Boolean(draft.retention_preset) ||
+                      (Array.isArray(draft.retention_videos) && draft.retention_videos.length > 0) ||
+                      draft.crop_mode === "full_retention") && (() => {
+                      const pct = Math.max(35, Math.min(65, Math.round(safeNum(draft.retention_height_pct, 50))));
+                      return (
+                        <div className="mt-3 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-[#9CA3AF]">
+                            <span>Высота залипалки</span>
+                            <span className="tabular-nums text-[#F3F4F6]">{pct}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={35}
+                            max={65}
+                            step={1}
+                            value={pct}
+                            onChange={(e) => patch({ retention_height_pct: Number(e.target.value) })}
+                            className="w-full accent-[#F3F4F6]"
+                          />
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <BannerControls
@@ -1092,13 +1174,19 @@ export const SetupWizardModal: React.FC<Props> = ({
           {/* Right: Live 9:16 Preview */}
           <div className="p-6 bg-[#09090B] flex flex-col items-center justify-center">
             <div className="text-xs font-medium text-[#9CA3AF] mb-3">Предпросмотр макета 9:16</div>
-            <ClipLivePreview config={draft} assets={effectiveAssets} sampleHookText={sampleHookText} onChange={patch} />
+            <ClipLivePreview
+              config={draft}
+              assets={effectiveAssets}
+              sampleHookText={sampleHookText}
+              previewRetention={previewRetention || undefined}
+              onChange={patch}
+            />
           </div>
         </div>
 
         {/* Footer */}
         <div className="px-6 py-4 border-t border-white/[0.08] bg-[#111113] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {savingPreset ? (
               <div className="flex items-center gap-2">
                 <input
@@ -1135,6 +1223,85 @@ export const SetupWizardModal: React.FC<Props> = ({
                 Сохранить как пресет
               </button>
             )}
+
+            {presets.length > 0 && (() => {
+              const activePreset = presets.find((p) => p.id === localActivePresetId);
+              const userPresets = presets.filter((p) => !p.builtin);
+              const builtinPresets = presets.filter((p) => p.builtin);
+              return (
+                <div ref={presetMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setPresetMenuOpen((v) => !v)}
+                    className="px-3 py-2 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.12] text-xs text-[#E4E4E7] inline-flex items-center gap-1.5 max-w-[200px] transition-colors"
+                    title="Выбрать сохранённый или базовый пресет"
+                  >
+                    <span className="truncate">{activePreset ? activePreset.name : "Выбрать пресет"}</span>
+                    {presetMenuOpen ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0 text-[#9CA3AF]" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[#9CA3AF]" />
+                    )}
+                  </button>
+
+                  {presetMenuOpen && (
+                    <div className="absolute bottom-full left-0 mb-2 z-50 w-64 max-h-64 overflow-y-auto rounded-xl bg-[#141418] border border-white/[0.14] shadow-2xl p-1.5 space-y-1">
+                      {userPresets.length > 0 && (
+                        <>
+                          <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider text-[#71717A]">
+                            Мои пресеты
+                          </div>
+                          {userPresets.map((p) => {
+                            const selected = p.id === localActivePresetId;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => handleApplyPreset(p)}
+                                className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                  selected
+                                    ? "bg-[#222228] text-white font-medium"
+                                    : "text-[#D4D4D8] hover:bg-white/[0.06]"
+                                }`}
+                              >
+                                <span className="truncate">{p.name}</span>
+                                {selected && <Check className="w-3.5 h-3.5 shrink-0 text-[#FAFAFA]" />}
+                              </button>
+                            );
+                          })}
+                        </>
+                      )}
+                      {builtinPresets.length > 0 && (
+                        <>
+                          <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider text-[#71717A]">
+                            Базовые пресеты
+                          </div>
+                          {builtinPresets.map((p) => {
+                            const selected = p.id === localActivePresetId;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => handleApplyPreset(p)}
+                                className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                  selected
+                                    ? "bg-[#222228] text-white font-medium"
+                                    : "text-[#D4D4D8] hover:bg-white/[0.06]"
+                                }`}
+                              >
+                                <span className="truncate">{p.name}</span>
+                                {selected && <Check className="w-3.5 h-3.5 shrink-0 text-[#FAFAFA]" />}
+                              </button>
+                            );
+                          })}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {presetSavedMsg && (
               <span className="text-xs text-[#4CC38A]">{presetSavedMsg}</span>
             )}

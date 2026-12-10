@@ -24,7 +24,7 @@ export const CudaCard: React.FC = () => {
     try {
       const res = await api.cudaStatus();
       setStatus(res);
-      if (res.error) setErr(res.error);
+      setErr(res.error || "");
       return res;
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Не удалось получить статус CUDA");
@@ -36,7 +36,7 @@ export const CudaCard: React.FC = () => {
     stopPolling();
     timer.current = window.setInterval(() => {
       void load().then((res) => {
-        if (res && !res.installing && !res.error) {
+        if (res && !res.installing) {
           stopPolling();
           setBusy(false);
         }

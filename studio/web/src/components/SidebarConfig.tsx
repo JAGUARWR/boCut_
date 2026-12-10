@@ -1,9 +1,9 @@
 ﻿import React from "react";
-import { ExternalLink, Film, FolderKanban, Heart, Radio, Scissors, Settings } from "lucide-react";
+import { Download, ExternalLink, Film, FolderKanban, Heart, Radio, Scissors, Settings } from "lucide-react";
 import { api } from "../api";
 import type { HealthInfo } from "../types";
 
-export type NavTab = "studio" | "projects" | "streamers" | "settings";
+export type NavTab = "studio" | "downloader" | "projects" | "streamers" | "settings";
 
 interface Props {
   tab: NavTab;
@@ -13,6 +13,7 @@ interface Props {
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
   { id: "studio", label: "Студия", icon: <Film className="w-4 h-4 stroke-[1.5]" /> },
+  { id: "downloader", label: "Загрузчик", icon: <Download className="w-4 h-4 stroke-[1.5]" /> },
   { id: "projects", label: "Проекты", icon: <FolderKanban className="w-4 h-4 stroke-[1.5]" /> },
   { id: "streamers", label: "Стримеры", icon: <Radio className="w-4 h-4 stroke-[1.5]" /> },
   { id: "settings", label: "Настройки", icon: <Settings className="w-4 h-4 stroke-[1.5]" /> },
@@ -34,7 +35,7 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health }) => 
             boCut Studio
           </div>
           <div className="text-[11px] text-[#71717A] mt-1 tabular-nums leading-none">
-            v{health?.app_version || "1.2.8"}
+            v{health?.app_version || "1.3.0"}
           </div>
         </div>
       </div>

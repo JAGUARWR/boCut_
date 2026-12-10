@@ -46,8 +46,12 @@ class TestV124FullRetention(unittest.TestCase):
                 )
                 self.assertIn("vstack=inputs=2", g)
                 self.assertIn("force_original_aspect_ratio=decrease", g)
-                self.assertIn("boxblur=20:5", g)
-                self.assertIn("scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960", g)
+                self.assertIn("boxblur=5:2", g)
+                self.assertIn("scale=270:240:force_original_aspect_ratio=increase:flags=fast_bilinear", g)
+                self.assertIn(
+                    "scale=1080:960:force_original_aspect_ratio=decrease,pad=1080:960:(ow-iw)/2:(oh-ih)/2:color=#0a0c10",
+                    g,
+                )
                 self.assertEqual(g.count("[vout]"), 1)
                 if has_banner:
                     self.assertIn("[2:v]format=rgba", g)

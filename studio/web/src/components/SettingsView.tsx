@@ -1,13 +1,14 @@
-﻿import React, { useEffect, useState } from "react";
+﻿import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CheckCircle2, ChevronDown, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
 import { api, nativePickFile, nativePickFolder } from "../api";
-import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, StudioSettings, ZernioAccount } from "../types";
+import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, RepairStatus, StudioSettings, ZernioAccount } from "../types";
 import { HelpTip } from "./HelpTip";
 import { CudaCard } from "./CudaCard";
+import { VulkanCard } from "./VulkanCard";
 
 interface Props {
   health: HealthInfo | null;
-  onHealthRefresh: (refreshHw?: boolean) => Promise<void>;
+  onHealthRefresh: (refreshHw?: boolean) => Promise<HealthInfo | null | void>;
 }
 
 const PERF_MODES: Array<{
@@ -43,10 +44,34 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [proxyTestMsg, setProxyTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [diagCopying, setDiagCopying] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
+  const [sysChecking, setSysChecking] = useState(false);
+  const [sysCheckProgress, setSysCheckProgress] = useState<{ pct: number; stage: string } | null>(null);
+  const [sysCheckResult, setSysCheckResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [repairBusy, setRepairBusy] = useState(false);
+  const [repairStatus, setRepairStatus] = useState<RepairStatus | null>(null);
   const [repairResult, setRepairResult] = useState<RepairResult | null>(null);
   const [modelsInfo, setModelsInfo] = useState<ModelsListResponse | null>(null);
   const [modelBusyKey, setModelBusyKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const savedTimerRef = useRef<number | null>(null);
+  const sysCheckTimerRef = useRef<number | null>(null);
+  const repairPollRef = useRef<number | null>(null);
+
+  const stopRepairPolling = useCallback(() => {
+    if (repairPollRef.current !== null) {
+      window.clearInterval(repairPollRef.current);
+      repairPollRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      if (sysCheckTimerRef.current !== null) window.clearTimeout(sysCheckTimerRef.current);
+      stopRepairPolling();
+    };
+  }, [stopRepairPolling]);
 
   const handleCopyBotHandle = (handle: string) => {
     try {
@@ -55,8 +80,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
       /* ignore clipboard fallback */
     }
     setCopiedBotHandle(handle);
-    setTimeout(() => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
       setCopiedBotHandle((cur) => (cur === handle ? null : cur));
+      copyTimerRef.current = null;
     }, 1500);
   };
 
@@ -75,17 +102,56 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
     }
   };
 
+  const hasDownloadingModels = Boolean(
+    modelBusyKey !== null || modelsInfo?.models.some((m) => m.status === "downloading")
+  );
+
   useEffect(() => {
-    if (!modelsInfo?.models.some((m) => m.status === "downloading")) return;
+    if (!hasDownloadingModels) return;
     const t = window.setInterval(() => {
       api.getModels().then((m) => setModelsInfo(m)).catch(() => {});
-    }, 1500);
+    }, 800);
     return () => window.clearInterval(t);
-  }, [modelsInfo]);
+  }, [hasDownloadingModels]);
+
+  const startRepairPolling = useCallback(() => {
+    stopRepairPolling();
+    repairPollRef.current = window.setInterval(() => {
+      void api
+        .repairStatus()
+        .then(async (st) => {
+          setRepairStatus(st);
+          setRepairResult({ ok: Boolean(st.ok), steps: st.steps || [] });
+          if (!st.running) {
+            stopRepairPolling();
+            setRepairBusy(false);
+            if (st.error) {
+              setErrMsg(st.error);
+            } else {
+              await onHealthRefresh(true);
+            }
+          }
+        })
+        .catch(() => {
+          /* ignore transient poll error */
+        });
+    }, 450);
+  }, [onHealthRefresh, stopRepairPolling]);
 
   useEffect(() => {
     load();
-  }, []);
+    void api
+      .repairStatus()
+      .then((st) => {
+        if (st.running) {
+          setRepairStatus(st);
+          setRepairResult({ ok: Boolean(st.ok), steps: st.steps || [] });
+          setRepairBusy(true);
+          startRepairPolling();
+        }
+      })
+      .catch(() => {});
+  }, [startRepairPolling]);
 
   if (!form) {
     return (
@@ -109,7 +175,11 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
       setForm(res.settings);
       await onHealthRefresh(false);
       setSavedMsg("Ключ очищен");
-      setTimeout(() => setSavedMsg(""), 3000);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => {
+        setSavedMsg("");
+        savedTimerRef.current = null;
+      }, 3000);
     } catch (e) {
       setErrMsg((e as Error).message);
     } finally {
@@ -141,7 +211,11 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
       setForm(res.settings);
       await onHealthRefresh(false);
       setSavedMsg("Настройки сохранены в .env");
-      setTimeout(() => setSavedMsg(""), 3500);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => {
+        setSavedMsg("");
+        savedTimerRef.current = null;
+      }, 3500);
     } catch (e) {
       setErrMsg((e as Error).message);
     } finally {
@@ -198,17 +272,82 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
     }
   };
 
+  const handleCheckSystem = async () => {
+    if (sysChecking) return;
+    if (sysCheckTimerRef.current !== null) {
+      window.clearTimeout(sysCheckTimerRef.current);
+      sysCheckTimerRef.current = null;
+    }
+    setSysChecking(true);
+    setSysCheckResult(null);
+    setSysCheckProgress({ pct: 25, stage: "Проверка FFmpeg, кодеров и железа…" });
+    try {
+      const fresh = (await onHealthRefresh(true)) || null;
+      setSysCheckProgress({ pct: 80, stage: "Обновление статуса…" });
+      const [mods, st] = await Promise.all([
+        api.getModels().catch(() => null),
+        api.getCacheStats().catch(() => null),
+      ]);
+      if (mods) setModelsInfo(mods);
+      if (st) setCacheStats(st);
+      setSysCheckProgress({ pct: 100, stage: "Готово" });
+      const effective = fresh || health;
+      if (fresh) {
+        const hhmm = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+        const ffLabel = fresh.ffmpeg_ok ? "FFmpeg OK" : "FFmpeg не найден";
+        const encLabel = fresh.encoder_badge || (fresh.nvenc ? "NVENC" : "CPU");
+        setSysCheckResult({
+          ok: Boolean(fresh.ffmpeg_ok),
+          text: `Система проверена · ${ffLabel} · ${encLabel} · ${hhmm}`,
+        });
+      } else if (effective) {
+        setSysCheckResult({
+          ok: false,
+          text: "Не удалось перепроверить систему — проверьте связь с сервером студии",
+        });
+      } else {
+        setSysCheckResult({ ok: false, text: "Не удалось получить статус системы" });
+      }
+      sysCheckTimerRef.current = window.setTimeout(() => {
+        setSysCheckResult(null);
+        sysCheckTimerRef.current = null;
+      }, 5000);
+    } catch (e) {
+      setSysCheckResult({
+        ok: false,
+        text: (e as Error).message || "Ошибка проверки системы",
+      });
+      sysCheckTimerRef.current = window.setTimeout(() => {
+        setSysCheckResult(null);
+        sysCheckTimerRef.current = null;
+      }, 6000);
+    } finally {
+      setSysChecking(false);
+      setSysCheckProgress(null);
+    }
+  };
+
   const handleRepairSystem = async () => {
     setRepairBusy(true);
     setErrMsg("");
     setRepairResult(null);
+    setRepairStatus(null);
     try {
-      const res = await api.repairSystem();
-      setRepairResult(res);
-      await onHealthRefresh(true);
+      const st = await api.repairStart();
+      setRepairStatus(st);
+      setRepairResult({ ok: Boolean(st.ok), steps: st.steps || [] });
+      if (st.running) {
+        startRepairPolling();
+      } else {
+        setRepairBusy(false);
+        if (st.error) {
+          setErrMsg(st.error);
+        } else {
+          await onHealthRefresh(true);
+        }
+      }
     } catch (e) {
       setErrMsg((e as Error).message);
-    } finally {
       setRepairBusy(false);
     }
   };
@@ -314,13 +453,42 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           </div>
           <button
             type="button"
-            onClick={() => onHealthRefresh(true)}
-            className="px-3 py-1.5 rounded-xl bg-[#111113] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5"
+            disabled={sysChecking}
+            onClick={() => void handleCheckSystem()}
+            className="px-3 py-1.5 rounded-xl bg-[#111113] hover:bg-[#18181B] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5 transition disabled:opacity-60"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Проверить систему
+            <RefreshCw className={`w-3.5 h-3.5 ${sysChecking ? "animate-spin" : ""}`} />
+            {sysChecking ? "Проверка системы…" : "Проверить систему"}
           </button>
         </div>
+
+        {(sysCheckProgress || sysCheckResult) && (
+          <div className="rounded-xl border border-white/[0.07] bg-[#111113] px-3.5 py-2.5 space-y-1.5">
+            {sysCheckProgress ? (
+              <>
+                <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
+                  <span className="truncate">{sysCheckProgress.stage}</span>
+                  <span className="tabular-nums text-[#F4F4F5]">{sysCheckProgress.pct}%</span>
+                </div>
+                <div className="h-[3px] w-full rounded-full bg-[#27272A] overflow-hidden">
+                  <div
+                    className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+                    style={{ width: `${sysCheckProgress.pct}%` }}
+                  />
+                </div>
+              </>
+            ) : sysCheckResult ? (
+              <div className={`text-xs flex items-center gap-1.5 ${sysCheckResult.ok ? "text-[#D4D4D8]" : "text-[#E57373]"}`}>
+                {sysCheckResult.ok ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{sysCheckResult.text}</span>
+              </div>
+            ) : null}
+          </div>
+        )}
 
         {/* Status Grid */}
         {health && (
@@ -337,7 +505,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             ].map((s) => (
               <div key={s.label} className="rounded-xl border border-white/[0.07] bg-[#111113] p-3">
                 <div className="text-[11px] text-slate-400">{s.label}</div>
-                <div className={`text-xs font-semibold mt-0.5 ${s.ok ? "text-[#D4D4D8]" : "text-[#D4D4D8]"}`}>
+                <div className={`text-xs font-semibold mt-0.5 ${s.ok ? "text-[#D4D4D8]" : "text-[#E57373]"}`}>
                   {s.val}
                 </div>
               </div>
@@ -381,7 +549,11 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 <div className="text-[10px] uppercase tracking-wider text-slate-500">Видеокарта</div>
                 <div className="text-slate-200 font-medium truncate">
                   {hw.gpu_name
-                    ? `${hw.gpu_name} (${hw.gpu_vram_free_gb.toFixed(1)}/${hw.gpu_vram_total_gb.toFixed(1)} ГБ VRAM)`
+                    ? hw.gpu_vram_total_gb > 0
+                      ? hw.gpu_vram_free_gb > 0
+                        ? `${hw.gpu_name} (${hw.gpu_vram_free_gb.toFixed(1)}/${hw.gpu_vram_total_gb.toFixed(1)} ГБ VRAM)`
+                        : `${hw.gpu_name} (${hw.gpu_vram_total_gb.toFixed(1)} ГБ VRAM)`
+                      : hw.gpu_name
                     : "Встроенная графика / только CPU"}
                 </div>
               </div>
@@ -446,11 +618,9 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             </h2>
             <span
               className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
-                zernioAccounts.length > 0
+                zernioAccounts.length > 0 || health?.zernio_ok
                   ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
-                  : health?.zernio_ok
-                  ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
-                  : "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
+                  : "bg-[#18181B] border-[#E57373]/35 text-[#E57373]"
               }`}
             >
               {zernioAccounts.length > 0
@@ -723,16 +893,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  disabled={ytLoading}
-                  onClick={handleUpdateYtdlp}
-                  className="px-3 py-1.5 rounded-xl bg-[#1C2130] hover:bg-[#222226] border border-white/[0.07] text-xs text-slate-200 disabled:opacity-50"
-                >
-                  {ytLoading ? "Обновление…" : "🔄 Обновить загрузчик (yt-dlp)"}
-                </button>
-              </div>
             </div>
           </details>
         </section>
@@ -853,8 +1013,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             type="button"
             disabled={botBusy}
             onClick={handleToggleBot}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 ${
-              health?.bot_running ? "bg-red-700 hover:bg-red-600" : "bg-[#1C2130] hover:bg-[#FAFAFA] text-[#09090B] border border-white/[0.07]"
+            className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
+              health?.bot_running
+                ? "bg-red-700 hover:bg-red-600 text-white"
+                : "bg-[#1C2130] hover:bg-[#272D40] text-[#F4F4F5] border border-white/[0.12]"
             }`}
           >
             {health?.bot_running ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -989,7 +1151,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           <div>
             <h2 className="text-sm font-semibold text-white">Локальные модели</h2>
             <p className="text-xs text-[#A1A1AA]">
-              Модели не вшиваются в установщик и скачиваются один раз в локальный кэш при первом использовании.
+              Модель эмбеддингов E5 уже встроена в приложение, а модели Whisper скачиваются один раз в локальный кэш при первом использовании.
             </p>
           </div>
           <div className="space-y-1.5">
@@ -1017,67 +1179,95 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           </div>
 
           {modelsInfo?.models.map((m) => {
-            const busy = modelBusyKey === m.key || m.status === "downloading";
+            const isDownloading = m.status === "downloading";
+            const busy = modelBusyKey === m.key || isDownloading;
+            const pct = Math.max(0, Math.min(100, Math.round(m.progress_pct ?? 0)));
+            const dlMb = m.downloaded_mb ?? 0;
+            const totMb = m.total_mb ?? 0;
             const statusText = m.bundled
               ? `Встроена (готова · ${(m.size_bytes / (1024 * 1024)).toFixed(0)} МБ)`
               : m.status === "installed"
               ? `Готова (${(m.size_bytes / (1024 * 1024)).toFixed(0)} МБ)`
-              : m.status === "downloading"
-              ? "Скачивается…"
+              : isDownloading
+              ? totMb > 0 && dlMb > 0
+                ? `Скачивается… ${pct}% (${dlMb.toFixed(0)} / ${totMb.toFixed(0)} МБ)`
+                : pct > 0
+                ? `Скачивается… ${pct}%`
+                : m.stage || "Подготовка загрузки…"
               : "Скачается при первом запуске";
             return (
               <div
                 key={m.key}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[#09090B] border border-white/[0.07] px-3 py-2.5"
+                className="rounded-xl bg-[#09090B] border border-white/[0.07] px-3 py-2.5 space-y-2"
               >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[#FAFAFA] truncate">
-                    {m.name} (~{m.approx_mb} МБ)
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[#FAFAFA] truncate">
+                      {m.name} (~{m.approx_mb} МБ)
+                    </div>
+                    <div className="text-[11px] text-[#71717A] tabular-nums">{statusText}</div>
+                    {m.error && <div className="text-[11px] text-[#E57373] truncate">{m.error}</div>}
                   </div>
-                  <div className="text-[11px] text-[#71717A]">{statusText}</div>
-                  {m.error && <div className="text-[11px] text-[#E57373] truncate">{m.error}</div>}
+                  {m.bundled ? (
+                    <span className="shrink-0 px-2.5 py-1 rounded-md bg-[#18181B] border border-white/[0.07] text-[11px] text-[#D4D4D8]">
+                      Встроена (готова)
+                    </span>
+                  ) : m.status === "installed" ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setModelBusyKey(m.key);
+                        setErrMsg("");
+                        try {
+                          await api.deleteModel(m.key);
+                          const next = await api.getModels();
+                          setModelsInfo(next);
+                        } catch (e) {
+                          setErrMsg((e as Error).message || "Не удалось удалить модель");
+                        } finally {
+                          setModelBusyKey(null);
+                        }
+                      }}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 disabled:opacity-50"
+                    >
+                      Удалить
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setModelBusyKey(m.key);
+                        setErrMsg("");
+                        try {
+                          await api.downloadModel(m.key);
+                          const next = await api.getModels();
+                          setModelsInfo(next);
+                        } catch (e) {
+                          setErrMsg((e as Error).message || "Не удалось скачать модель");
+                        } finally {
+                          setModelBusyKey(null);
+                        }
+                      }}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {busy && <Loader2 className="w-3 h-3 animate-spin" />}
+                      {isDownloading && pct > 0
+                        ? `Загрузка ${pct}%`
+                        : busy
+                        ? "Загрузка…"
+                        : "Скачать сейчас"}
+                    </button>
+                  )}
                 </div>
-                {m.bundled ? (
-                  <span className="shrink-0 px-2.5 py-1 rounded-md bg-[#18181B] border border-white/[0.07] text-[11px] text-[#D4D4D8]">
-                    Встроена (готова)
-                  </span>
-                ) : m.status === "installed" ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      setModelBusyKey(m.key);
-                      try {
-                        await api.deleteModel(m.key);
-                        const next = await api.getModels();
-                        setModelsInfo(next);
-                      } finally {
-                        setModelBusyKey(null);
-                      }
-                    }}
-                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 disabled:opacity-50"
-                  >
-                    Удалить
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      setModelBusyKey(m.key);
-                      try {
-                        await api.downloadModel(m.key);
-                        const next = await api.getModels();
-                        setModelsInfo(next);
-                      } finally {
-                        setModelBusyKey(null);
-                      }
-                    }}
-                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    {busy && <Loader2 className="w-3 h-3 animate-spin" />}
-                    {busy ? "Загрузка…" : "Скачать сейчас"}
-                  </button>
+                {isDownloading && (
+                  <div className="h-[3px] w-full rounded-full bg-[#27272A] overflow-hidden">
+                    <div
+                      className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
                 )}
               </div>
             );
@@ -1119,8 +1309,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           )}
         </section>
 
-        {/* Ускорение речи на GPU (NVIDIA CUDA) */}
+        {/* Ускорение речи на GPU (NVIDIA CUDA / AMD-Intel Vulkan) */}
         <CudaCard />
+        <VulkanCard
+          onChanged={async () => {
+            await onHealthRefresh(true);
+            await load();
+          }}
+        />
 
         {/* Диагностика и починка */}
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
@@ -1141,9 +1337,30 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               {repairBusy ? "Выполняю…" : "Починить"}
             </button>
           </div>
-          {repairResult && (
+          {(repairBusy || repairStatus?.running || repairResult) && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 space-y-2">
-              {repairResult.steps.map((step) => (
+              {(repairBusy || repairStatus?.running) && repairStatus && (
+                <div className="space-y-1.5 pb-1">
+                  <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
+                    <span className="truncate">
+                      Шаг {repairStatus.current_step_index} из {repairStatus.total_steps} ·{" "}
+                      {repairStatus.current_step_label || "Выполняется…"}
+                    </span>
+                    <span className="tabular-nums text-[#F4F4F5]">
+                      {Math.max(0, Math.min(100, Math.round(repairStatus.progress_pct ?? 0)))}%
+                    </span>
+                  </div>
+                  <div className="h-[3px] w-full rounded-full bg-[#27272A] overflow-hidden">
+                    <div
+                      className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+                      style={{
+                        width: `${Math.max(0, Math.min(100, Math.round(repairStatus.progress_pct ?? 0)))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+              {(repairResult?.steps || []).map((step) => (
                 <div key={step.id} className="flex items-start gap-2 text-xs">
                   {step.ok ? (
                     <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#D4D4D8]" />

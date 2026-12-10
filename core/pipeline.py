@@ -93,6 +93,7 @@ class JobConfig:
     whisper_device: str = "cpu"
     whisper_compute: str = "int8"
     whisper_threads: int = 0
+    whisper_backend: str = "auto"
     ram_warning: str = ""
     retention_preset: str | None = None
     retention_video: str = ""
@@ -339,6 +340,9 @@ def run_job(
                     device=config.whisper_device,
                     compute_type=config.whisper_compute,
                     cpu_threads=config.whisper_threads,
+                    whisper_backend=getattr(config, "whisper_backend", "auto"),
+                    register_process=register_process,
+                    unregister_process=unregister_process,
                 )
                 events = phrases_to_events(group_words(words))
                 tpath = job_temp / "transcript.json"
@@ -562,9 +566,6 @@ def run_job(
     if config.subs_enabled and words:
         subs_dir = job_temp / "subs"
 
-        def fix_texts(texts: list[str]) -> list[str]:
-            return texts
-
         def _seg_words_and_end(seg_idx: int, seg) -> tuple[list[Word], float]:
             if (
                 config.banner is not None
@@ -611,13 +612,6 @@ def run_job(
             for i, s in enumerate(segments):
                 seg_words, eff_end = _seg_words_and_end(i, s)
                 cues = build_karaoke_cues(seg_words, s.start, eff_end)
-                if config.ai_subs_mode != "Выкл" and cues:
-                    texts = [" ".join(w["word"] for w in c["words"]) for c in cues]
-                    for c, fixed in zip(cues, fix_texts(texts)):
-                        # тайминги \k сохраняем только при том же числе слов
-                        if len(fixed.split()) == len(c["words"]):
-                            for w, tok in zip(c["words"], fixed.split()):
-                                w["word"] = tok
                 badge_i = (badges[i] if i < len(badges) else "") or None
                 subtitle_paths.append(write_ass_karaoke(
                     cues, subs_dir / f"sub_{i + 1:03d}.ass",
@@ -630,9 +624,6 @@ def run_job(
             phrases_font = config.sub_font or "Arial"
             if phrases_font == "Montserrat ExtraBold":
                 fonts_dir = runtime.fonts_dir()
-            if config.ai_subs_mode != "Выкл" and events:
-                texts = fix_texts([t for _, _, t in events])
-                events = [(s, e, t) for (s, e, _), t in zip(events, texts)]
             subtitle_paths = []
             for i, s in enumerate(segments):
                 seg_words, eff_end = _seg_words_and_end(i, s)

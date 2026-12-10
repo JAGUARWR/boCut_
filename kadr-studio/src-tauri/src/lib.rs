@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
-use tauri::{AppHandle, Emitter, Manager};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use uuid::Uuid;
 
 mod process;
@@ -18,6 +19,15 @@ struct AppState {
     media_tools_config: PathBuf,
     media_tools_dir: Mutex<Option<PathBuf>>,
     write_lock: Mutex<()>,
+    ffmpeg_installing: AtomicBool,
+}
+
+struct InstallFlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for InstallFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -305,7 +315,8 @@ fn probe_media_with(
     ffprobe: &Path,
     source: &Path,
 ) -> Result<(f64, Vec<AudioTrack>, Option<u32>), String> {
-    let result = process::hidden_command(ffprobe)
+    let mut command = process::hidden_command(ffprobe);
+    command
         .args([
             "-v",
             "error",
@@ -314,9 +325,8 @@ fn probe_media_with(
             "-of",
             "json",
         ])
-        .arg(source)
-        .output()
-        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+        .arg(source);
+    let result = process::run_tracked_output(command, "Не удалось запустить ffprobe")?;
     if !result.status.success() {
         return Err(String::from_utf8_lossy(&result.stderr).trim().to_string());
     }
@@ -326,55 +336,74 @@ fn probe_media_with(
 }
 
 #[tauri::command]
-fn list_projects(state: tauri::State<'_, AppState>) -> Result<Vec<Project>, String> {
+fn list_projects(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<Project>, String> {
     let _guard = lock_projects(&state)?;
     read_projects(&state)
 }
 
 #[tauri::command]
-fn create_project(
+async fn create_project(
     title: String,
     source: String,
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Project, String> {
-    let source_path = PathBuf::from(source.trim())
-        .canonicalize()
-        .map_err(|error| format!("Не удалось открыть видео: {error}"))?;
-    if !source_path.is_file() {
-        return Err("Выбранный путь не является файлом".to_string());
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let source_path = PathBuf::from(source.trim())
+            .canonicalize()
+            .map_err(|error| format!("Не удалось открыть видео: {error}"))?;
+        if !source_path.is_file() {
+            return Err("Выбранный путь не является файлом".to_string());
+        }
+        app.asset_protocol_scope()
+            .allow_file(&source_path)
+            .map_err(|error| format!("Не удалось разрешить предпросмотр исходника: {error}"))?;
+        let (duration, audio_tracks, default_audio_track) = probe_media(&source_path, &state)?;
+        let _guard = lock_projects(&state)?;
+        let mut projects = read_projects(&state)?;
+        let project = Project {
+            id: Uuid::new_v4().to_string(),
+            title: if title.trim().is_empty() {
+                source_path
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("Новый проект")
+                    .to_string()
+            } else {
+                title.trim().to_string()
+            },
+            source: source_path.to_string_lossy().to_string(),
+            duration,
+            audio_tracks,
+            default_audio_track,
+            created_at: Utc::now(),
+            clips: Vec::new(),
+        };
+        projects.insert(0, project.clone());
+        save_projects(&state, &projects)?;
+        Ok(project)
+    })
+    .await
+    .map_err(|error| format!("Импорт видео прерван: {error}"))?
+}
+
+fn resolve_project_clips_dir(data_dir: &Path, project_id: &str) -> Result<PathBuf, String> {
+    let trimmed = project_id.trim();
+    if Uuid::parse_str(trimmed).is_err() {
+        return Err("Некорректный идентификатор проекта".to_string());
     }
-    app.asset_protocol_scope()
-        .allow_file(&source_path)
-        .map_err(|error| format!("Не удалось разрешить предпросмотр исходника: {error}"))?;
-    let (duration, audio_tracks, default_audio_track) = probe_media(&source_path, &state)?;
-    let _guard = lock_projects(&state)?;
-    let mut projects = read_projects(&state)?;
-    let project = Project {
-        id: Uuid::new_v4().to_string(),
-        title: if title.trim().is_empty() {
-            source_path
-                .file_stem()
-                .and_then(|value| value.to_str())
-                .unwrap_or("Новый проект")
-                .to_string()
-        } else {
-            title.trim().to_string()
-        },
-        source: source_path.to_string_lossy().to_string(),
-        duration,
-        audio_tracks,
-        default_audio_track,
-        created_at: Utc::now(),
-        clips: Vec::new(),
-    };
-    projects.insert(0, project.clone());
-    save_projects(&state, &projects)?;
-    Ok(project)
+    let clips_root = data_dir.join("clips");
+    let candidate = clips_root.join(trimmed);
+    if !candidate.starts_with(&clips_root) {
+        return Err("Небезопасный путь папки клипов проекта".to_string());
+    }
+    Ok(candidate)
 }
 
 #[tauri::command]
-fn delete_project(project_id: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+fn delete_project(project_id: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    let clips_dir = resolve_project_clips_dir(&state.data_dir, &project_id).ok();
     let _guard = lock_projects(&state)?;
     let mut projects = read_projects(&state)?;
     let before = projects.len();
@@ -382,14 +411,42 @@ fn delete_project(project_id: String, state: tauri::State<'_, AppState>) -> Resu
     if projects.len() == before {
         return Err("Проект не найден".to_string());
     }
-    save_projects(&state, &projects)
+    let pending_dir = clips_dir.as_ref().and_then(|dir| {
+        if dir.is_dir() {
+            Some(dir.with_file_name(format!("{}.pending-delete", project_id.trim())))
+        } else {
+            None
+        }
+    });
+    if let (Some(dir), Some(pending)) = (&clips_dir, &pending_dir) {
+        if pending.exists() {
+            let _ = fs::remove_dir_all(pending);
+        }
+        fs::rename(dir, pending)
+            .map_err(|error| format!("Не удалось подготовить удаление папки клипов: {error}"))?;
+    }
+    if let Err(error) = save_projects(&state, &projects) {
+        if let (Some(dir), Some(pending)) = (&clips_dir, &pending_dir) {
+            if pending.exists() {
+                let _ = fs::rename(pending, dir);
+            }
+        }
+        return Err(error);
+    }
+    if let Some(pending) = pending_dir {
+        if pending.exists() {
+            fs::remove_dir_all(&pending)
+                .map_err(|error| format!("Проект удалён, но папка клипов не очищена: {error}"))?;
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
 fn delete_clip(
     project_id: String,
     clip_id: String,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let _guard = lock_projects(&state)?;
     let mut projects = read_projects(&state)?;
@@ -433,63 +490,68 @@ fn delete_clip(
 }
 
 #[tauri::command]
-fn plan_segments(
+async fn plan_segments(
     project_id: String,
     mode: String,
     target_len: f64,
     timecodes: Option<String>,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Vec<segments::Segment>, String> {
-    let project = {
-        let _guard = lock_projects(&state)?;
-        read_projects(&state)?
-            .into_iter()
-            .find(|project| project.id == project_id)
-            .ok_or_else(|| "Проект не найден".to_string())?
-    };
-    let mut planned = match mode.as_str() {
-        "equal" => segments::equal_segments(project.duration, target_len)?,
-        "pauses" => {
-            let media_tools_dir = state
-                .media_tools_dir
-                .lock()
-                .map_err(|_| "Настройки FFmpeg заблокированы".to_string())?;
-            let ffmpeg = binary_path("ffmpeg", media_tools_dir.as_deref()).ok_or_else(|| {
-                "Укажите папку FFmpeg в настройках или установите FFmpeg.".to_string()
-            })?;
-            drop(media_tools_dir);
-            segments::loudness_segments(
-                &ffmpeg,
-                Path::new(&project.source),
-                project.duration,
-                target_len,
-            )?
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = {
+            let _guard = lock_projects(&state)?;
+            read_projects(&state)?
+                .into_iter()
+                .find(|project| project.id == project_id)
+                .ok_or_else(|| "Проект не найден".to_string())?
+        };
+        let mut planned = match mode.as_str() {
+            "equal" => segments::equal_segments(project.duration, target_len)?,
+            "pauses" => {
+                let media_tools_dir = state
+                    .media_tools_dir
+                    .lock()
+                    .map_err(|_| "Настройки FFmpeg заблокированы".to_string())?;
+                let ffmpeg = binary_path("ffmpeg", media_tools_dir.as_deref()).ok_or_else(|| {
+                    "Укажите папку FFmpeg в настройках или установите FFmpeg.".to_string()
+                })?;
+                drop(media_tools_dir);
+                segments::loudness_segments(
+                    &ffmpeg,
+                    Path::new(&project.source),
+                    project.duration,
+                    target_len,
+                )?
+            }
+            "timecodes" => segments::parse_timecodes(timecodes.as_deref().unwrap_or_default())?,
+            _ => return Err("Неизвестный способ разметки отрезков".to_string()),
+        };
+        if planned.len() > 200 {
+            return Err(
+                "План содержит больше 200 клипов. Увеличьте целевую длину и попробуйте снова."
+                    .to_string(),
+            );
         }
-        "timecodes" => segments::parse_timecodes(timecodes.as_deref().unwrap_or_default())?,
-        _ => return Err("Неизвестный способ разметки отрезков".to_string()),
-    };
-    if planned.len() > 200 {
-        return Err(
-            "План содержит больше 200 клипов. Увеличьте целевую длину и попробуйте снова."
-                .to_string(),
-        );
-    }
-    for segment in &mut planned {
-        if !segment.start.is_finite()
-            || !segment.end.is_finite()
-            || segment.start < 0.0
-            || segment.end <= segment.start
-            || segment.start >= project.duration
-            || segment.end > project.duration + 0.5
-        {
-            return Err(format!(
-                "Отрезок {}–{} выходит за пределы исходного видео",
-                segment.start, segment.end
-            ));
+        for segment in &mut planned {
+            if !segment.start.is_finite()
+                || !segment.end.is_finite()
+                || segment.start < 0.0
+                || segment.end <= segment.start
+                || segment.start >= project.duration
+                || segment.end > project.duration + 0.5
+            {
+                return Err(format!(
+                    "Отрезок {}–{} выходит за пределы исходного видео",
+                    segment.start, segment.end
+                ));
+            }
+            segment.end = segment.end.min(project.duration);
         }
-        segment.end = segment.end.min(project.duration);
-    }
-    Ok(planned)
+        Ok(planned)
+    })
+    .await
+    .map_err(|error| format!("Разметка отрезков прервана: {error}"))?
 }
 
 fn render_video(
@@ -524,14 +586,14 @@ fn render_video(
     if crop_mode == "blur" {
         command.args([
             "-filter_complex",
-            "[0:v]split=2[bgsrc][fgsrc];[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=20,setsar=1[bg];[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[vout]",
+            "[0:v]split=2[bgsrc][fgsrc];[bgsrc]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=5,scale=1080:1920:flags=bicubic,setsar=1[bg];[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[vout]",
             "-map",
             "[vout]",
         ]);
     } else {
         command.args(["-vf", &video_filter]);
     }
-    let result = command
+    command
         .args([
             "-c:v",
             "libx264",
@@ -544,9 +606,8 @@ fn render_video(
             "-movflags",
             "+faststart",
         ])
-        .arg(output_path)
-        .output()
-        .map_err(|error| format!("Не удалось запустить ffmpeg: {error}"))?;
+        .arg(output_path);
+    let result = process::run_tracked_output(command, "Не удалось запустить ffmpeg")?;
     if !result.status.success() {
         let _ = fs::remove_file(output_path);
         return Err(String::from_utf8_lossy(&result.stderr).trim().to_string());
@@ -555,88 +616,93 @@ fn render_video(
 }
 
 #[tauri::command]
-fn render_clip(
+async fn render_clip(
     project_id: String,
     start: f64,
     end: f64,
     audio_index: Option<u32>,
     crop_mode: String,
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Clip, String> {
-    if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
-        return Err("Укажите корректные границы отрезка".to_string());
-    }
-    let project = {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+            return Err("Укажите корректные границы отрезка".to_string());
+        }
+        let project = {
+            let _guard = lock_projects(&state)?;
+            read_projects(&state)?
+                .into_iter()
+                .find(|project| project.id == project_id)
+                .ok_or_else(|| "Проект не найден".to_string())?
+        };
+        if end > project.duration {
+            return Err("Конец отрезка превышает длительность видео".to_string());
+        }
+        let media_tools_dir = state
+            .media_tools_dir
+            .lock()
+            .map_err(|_| "Настройки FFmpeg заблокированы".to_string())?;
+        let ffmpeg = binary_path("ffmpeg", media_tools_dir.as_deref())
+            .ok_or_else(|| "Укажите папку FFmpeg в настройках или установите FFmpeg.".to_string())?;
+        drop(media_tools_dir);
+        let output_dir = resolve_project_clips_dir(&state.data_dir, &project.id)?;
+        fs::create_dir_all(&output_dir)
+            .map_err(|error| format!("Не удалось создать папку клипов: {error}"))?;
+        let clip_id = Uuid::new_v4().to_string();
+        let output_path = output_dir.join(format!("{clip_id}.mp4"));
+        let selected_audio = audio_index.or(project.default_audio_track);
+        if selected_audio.is_some_and(|index| index as usize >= project.audio_tracks.len()) {
+            return Err("Выбранная аудиодорожка не найдена".to_string());
+        }
+        render_video(
+            &ffmpeg,
+            Path::new(&project.source),
+            &output_path,
+            start,
+            end,
+            selected_audio,
+            &crop_mode,
+        )?;
+        app.asset_protocol_scope()
+            .allow_file(output_path.clone())
+            .map_err(|error| {
+                let _ = fs::remove_file(&output_path);
+                format!("Не удалось разрешить предпросмотр клипа: {error}")
+            })?;
+        let clip = Clip {
+            id: clip_id,
+            path: output_path.to_string_lossy().to_string(),
+            start,
+            end,
+            created_at: Utc::now(),
+        };
         let _guard = lock_projects(&state)?;
-        read_projects(&state)?
-            .into_iter()
+        let mut projects = read_projects(&state)?;
+        let project = projects
+            .iter_mut()
             .find(|project| project.id == project_id)
-            .ok_or_else(|| "Проект не найден".to_string())?
-    };
-    if end > project.duration {
-        return Err("Конец отрезка превышает длительность видео".to_string());
-    }
-    let media_tools_dir = state
-        .media_tools_dir
-        .lock()
-        .map_err(|_| "Настройки FFmpeg заблокированы".to_string())?;
-    let ffmpeg = binary_path("ffmpeg", media_tools_dir.as_deref())
-        .ok_or_else(|| "Укажите папку FFmpeg в настройках или установите FFmpeg.".to_string())?;
-    drop(media_tools_dir);
-    let output_dir = state.data_dir.join("clips").join(&project.id);
-    fs::create_dir_all(&output_dir)
-        .map_err(|error| format!("Не удалось создать папку клипов: {error}"))?;
-    let clip_id = Uuid::new_v4().to_string();
-    let output_path = output_dir.join(format!("{clip_id}.mp4"));
-    let selected_audio = audio_index.or(project.default_audio_track);
-    if selected_audio.is_some_and(|index| index as usize >= project.audio_tracks.len()) {
-        return Err("Выбранная аудиодорожка не найдена".to_string());
-    }
-    render_video(
-        &ffmpeg,
-        Path::new(&project.source),
-        &output_path,
-        start,
-        end,
-        selected_audio,
-        &crop_mode,
-    )?;
-    app.asset_protocol_scope()
-        .allow_file(output_path.clone())
-        .map_err(|error| {
-            let _ = fs::remove_file(&output_path);
-            format!("Не удалось разрешить предпросмотр клипа: {error}")
-        })?;
-    let clip = Clip {
-        id: clip_id,
-        path: output_path.to_string_lossy().to_string(),
-        start,
-        end,
-        created_at: Utc::now(),
-    };
-    let _guard = lock_projects(&state)?;
-    let mut projects = read_projects(&state)?;
-    let project = projects
-        .iter_mut()
-        .find(|project| project.id == project_id)
-        .ok_or_else(|| {
-            let _ = fs::remove_file(&output_path);
-            "Проект удалён во время экспорта".to_string()
-        })?;
-    project.clips.insert(0, clip.clone());
-    save_projects(&state, &projects)?;
-    Ok(clip)
+            .ok_or_else(|| {
+                let _ = fs::remove_file(&output_path);
+                "Проект удалён во время экспорта".to_string()
+            })?;
+        project.clips.insert(0, clip.clone());
+        save_projects(&state, &projects)?;
+        Ok(clip)
+    })
+    .await
+    .map_err(|error| format!("Рендер клипа прерван: {error}"))?
 }
 
 #[tauri::command]
-fn get_data_directory(state: tauri::State<'_, AppState>) -> String {
+fn get_data_directory(state: tauri::State<'_, Arc<AppState>>) -> String {
     state.data_dir.to_string_lossy().to_string()
 }
 
 #[tauri::command]
 fn get_media_tool_state(
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<tools::MediaToolState, String> {
     let media_tools_dir = state
         .media_tools_dir
@@ -648,7 +714,7 @@ fn get_media_tool_state(
 #[tauri::command]
 fn set_media_tools_directory(
     directory: String,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<tools::MediaToolState, String> {
     let resolved = tools::resolve_tools_directory(Path::new(directory.trim()))?;
     fs::write(
@@ -667,10 +733,19 @@ fn set_media_tools_directory(
 #[tauri::command]
 async fn install_ffmpeg(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<tools::MediaToolState, String> {
-    let tools_dir = state.tools_dir.clone();
+    if state
+        .ffmpeg_installing
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Установка FFmpeg уже выполняется".to_string());
+    }
+    let state_arc = state.inner().clone();
+    let tools_dir = state_arc.tools_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = InstallFlagGuard(&state_arc.ffmpeg_installing);
         tools::install_ffmpeg(&tools_dir, |downloaded, total| {
             let _ = app.emit(
                 "ffmpeg-download-progress",
@@ -742,26 +817,18 @@ pub fn run() {
                 .ok()
                 .map(|value| PathBuf::from(value.trim()))
                 .and_then(|path| tools::resolve_tools_directory(&path).ok());
-            let suggested = std::env::var_os("USERPROFILE").and_then(|profile| {
-                let path = PathBuf::from(profile)
-                    .join("Desktop")
-                    .join("shk")
-                    .join("tools")
-                    .join("ffmpeg")
-                    .join("ffmpeg-9.0.2-full_build");
-                tools::resolve_tools_directory(&path).ok()
-            });
-            let media_tools_dir = configured.or(suggested);
+            let media_tools_dir = configured;
             if let Some(directory) = &media_tools_dir {
                 fs::write(&media_tools_config, directory.to_string_lossy().as_bytes())?;
             }
-            let state = AppState {
+            let state = Arc::new(AppState {
                 data_dir,
                 tools_dir,
                 media_tools_config,
                 media_tools_dir: Mutex::new(media_tools_dir),
                 write_lock: Mutex::new(()),
-            };
+                ffmpeg_installing: AtomicBool::new(false),
+            });
             let projects = read_projects(&state).map_err(std::io::Error::other)?;
             let clips_dir = state.data_dir.join("clips").canonicalize().ok();
             for project in projects {
@@ -782,6 +849,11 @@ pub fn run() {
             app.manage(state);
             Ok(())
         })
+        .on_window_event(|_window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                process::kill_all_active_processes();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             list_projects,
             create_project,
@@ -795,16 +867,33 @@ pub fn run() {
             install_ffmpeg,
             reveal_clip
         ])
-        .run(tauri::generate_context!())
-        .expect("KADR Studio failed to start");
+        .build(tauri::generate_context!())
+        .expect("KADR Studio failed to start")
+        .run(|_app_handle, event| {
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                process::kill_all_active_processes();
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         is_russian_audio, parse_probe_result, preferred_audio_track, probe_media_with,
-        render_video, AudioTrack, ProbeResult,
+        render_video, resolve_project_clips_dir, AudioTrack, ProbeResult,
     };
+
+    #[test]
+    fn resolve_project_clips_dir_rejects_traversal_and_accepts_uuid() {
+        let data_dir = PathBuf::from("data");
+        assert!(resolve_project_clips_dir(&data_dir, "../escape").is_err());
+        assert!(resolve_project_clips_dir(&data_dir, "a/b").is_err());
+        let id = Uuid::new_v4().to_string();
+        assert_eq!(
+            resolve_project_clips_dir(&data_dir, &id).unwrap(),
+            data_dir.join("clips").join(&id)
+        );
+    }
     use std::fs;
     use std::path::PathBuf;
     use uuid::Uuid;

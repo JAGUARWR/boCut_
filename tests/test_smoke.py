@@ -626,7 +626,7 @@ class TestReframe(unittest.TestCase):
                 "crop_w": 405, "crop_h": 720, "source": [1280, 720], "coverage": 1.0}
         graph = build_filter_complex("auto", None, crop_path=path)
         self.assertIn("crop=405:720:x='", graph)
-        self.assertIn("scale=1080:1920:flags=lanczos", graph)
+        self.assertIn("scale=1080:1920:flags=bicubic", graph)
 
 
 class TestDownloader(unittest.TestCase):
@@ -724,8 +724,8 @@ class TestSplitFilter(unittest.TestCase):
         graph = build_filter_complex("split", None, split=self.CFG)
         self.assertIn("[0:v]split=2[v_cam][v_scr]", graph)
         self.assertIn("crop=iw*0.3:ih*0.35:iw*0.7:ih*0.65", graph)
-        self.assertIn("scale=1080:672:force_original_aspect_ratio=increase:flags=lanczos", graph)
-        self.assertIn("scale=1080:1248:force_original_aspect_ratio=increase:flags=lanczos", graph)
+        self.assertIn("scale=1080:672:force_original_aspect_ratio=increase:flags=bicubic", graph)
+        self.assertIn("scale=1080:1248:force_original_aspect_ratio=increase:flags=bicubic", graph)
         self.assertIn("[cam][scr]vstack=inputs=2[base]", graph)
         self.assertNotIn("drawbox", graph)
 

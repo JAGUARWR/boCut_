@@ -2,7 +2,7 @@
   "schema_version": 1,
   "ytdlp": {
     "youtube_player_clients": ["android", "tv", "web"],
-    "twitch_m3u8_downloader": "ffmpeg",
+    "twitch_m3u8_downloader": "native",
     "extra_args": [],
     "force_ipv4_on_dns_error": true
   },

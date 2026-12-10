@@ -9,7 +9,7 @@ on:
       version:
         description: 'App version (e.g. 1.1.7)'
         required: false
-        default: '1.2.8'
+        default: '1.3.0'
 
 permissions:
   contents: write
@@ -159,6 +159,24 @@ jobs:
           & $ytOut --version
           if ($LASTEXITCODE -ne 0) { throw "yt-dlp.exe --version failed" }
 
+      - name: Download deno.exe
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $zipPath = Join-Path $env:TEMP 'deno-x86_64-pc-windows-msvc.zip'
+          $extractDir = Join-Path $env:TEMP 'deno-win64-extract'
+          $url = 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip'
+          curl.exe -L -f --retry 3 --retry-delay 5 -o $zipPath $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download deno archive" }
+          if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          New-Item -ItemType Directory -Force -Path 'packaging/bin' | Out-Null
+          $denoExe = Get-ChildItem -Path $extractDir -Recurse -Filter 'deno.exe' | Select-Object -First 1
+          if (-not $denoExe) { throw "deno.exe not found in archive" }
+          Copy-Item $denoExe.FullName 'packaging/bin/deno.exe' -Force
+          & 'packaging/bin/deno.exe' --version
+          if ($LASTEXITCODE -ne 0) { throw "deno.exe --version failed" }
+
       - name: Download offline base models (E5 ONNX + Whisper small)
         run: |
           python -c "
@@ -205,6 +223,7 @@ jobs:
             "$internal/bin/ffmpeg.exe",
             "$internal/bin/ffprobe.exe",
             "$internal/bin/yt-dlp.exe",
+            "$internal/bin/deno.exe",
             "$internal/models/e5_small_onnx/tokenizer.json",
             "$internal/models/whisper_small/model.bin"
           )) {

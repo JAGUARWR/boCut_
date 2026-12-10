@@ -184,6 +184,8 @@ def probe_banner_dimensions(ffprobe: str, path: str | Path) -> tuple[int, int]:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10.0,
         )
         raw = (proc.stdout or "").strip().splitlines()[0]

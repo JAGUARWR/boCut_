@@ -13,7 +13,12 @@ from typing import Any
 import httpx
 
 from core import downloader, paths
-from core.video_utils import target_video_kbps
+from core.video_utils import (
+    compress_video_for_telegram,
+)
+from core.video_utils import (
+    target_video_kbps as target_video_kbps,  # noqa: PLC0414 - публичный реэкспорт для тестов/бота
+)
 from studio.server.db import StudioDB
 from utils.system_check import check_system, run_hidden
 
@@ -80,21 +85,20 @@ def _prepare_upload_file(
         raise RuntimeError("FFmpeg не найден для сжатия клипа под лимит Telegram 49 МБ")
 
     dur = max(float(duration_sec or 0.0), 1.0)
-    kbps = target_video_kbps(dur)
     work_dir.mkdir(parents=True, exist_ok=True)
     out = work_dir / f"{mp4_path.stem}_tg_{secrets.token_hex(3)}.mp4"
-    cmd = [
-        sysinfo.ffmpeg, "-y", "-v", "error", "-i", str(mp4_path),
-        "-c:v", sysinfo.encoder or "libx264", "-b:v", f"{kbps}k",
-        "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k",
-        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
-        str(out),
-    ]
-    proc = run_hidden(cmd, capture_output=True, text=True, timeout=600)
-    if proc.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
-        err = (proc.stderr or "")[-300:]
-        raise RuntimeError(f"Не удалось сжать видео до 49 МБ: {err}")
-    return out, True
+    compressed = compress_video_for_telegram(
+        mp4_path,
+        out,
+        ffmpeg=sysinfo.ffmpeg,
+        duration_sec=dur,
+        encoder=sysinfo.encoder or "libx264",
+        audio_bitrate="96k",
+        min_bytes=1,
+        timeout=600.0,
+        run_fn=run_hidden,
+    )
+    return compressed, True
 
 
 def _tg_request_json(

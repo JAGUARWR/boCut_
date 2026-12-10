@@ -14,11 +14,30 @@ import shutil
 import string
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
-APP_VERSION = "1.2.8"
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+
+APP_VERSION = "1.3.0"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class CancelledError(RuntimeError):
+    pass
 
 
 def is_ascii_path(path: Path | str) -> bool:
@@ -570,6 +589,8 @@ def kill_process_tree(proc_or_pid) -> None:
                 ["taskkill", "/F", "/T", "/PID", str(int(pid))],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=4,
                 **subprocess_hidden_kwargs(),
             )
@@ -609,3 +630,107 @@ def get_nvidia_vram_mb() -> int:
         return max(vals) if vals else 0
     except Exception:
         return 0
+
+
+_RENDER_THREAD_LOCKS_GUARD = threading.Lock()
+_RENDER_THREAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_render_thread_lock(key: str) -> threading.Lock:
+    with _RENDER_THREAD_LOCKS_GUARD:
+        lock = _RENDER_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _RENDER_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def render_lock(
+    lock_dir: Path | str | None = None,
+    *,
+    cancel_event: Any = None,
+    poll_interval: float = 0.15,
+    timeout: float | None = None,
+    on_wait: Callable[[], None] | None = None,
+    lock_name: str = ".render.lock",
+):
+    """Межпроцессный и межпоточный файловый лок для координации тяжёлого рендера GUI ↔ бот."""
+    if lock_dir is None:
+        from core import paths
+        target_dir = Path(paths.STORAGE_ROOT)
+    else:
+        target_dir = Path(lock_dir)
+    target_dir = target_dir.expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = target_dir / lock_name
+
+    sleep_step = max(0.02, float(poll_interval))
+    deadline = (time.monotonic() + float(timeout)) if timeout is not None else None
+    waited = False
+
+    def _notify_wait() -> None:
+        nonlocal waited
+        if not waited:
+            waited = True
+            if on_wait is not None:
+                try:
+                    on_wait()
+                except Exception:
+                    pass
+
+    def _check_cancel_or_timeout() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("Задача отменена во время ожидания рендера")
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Рендер занят другой задачей — время ожидания истекло")
+
+    t_lock = _get_render_thread_lock(str(lock_path))
+    t_acquired = False
+    fd: int | None = None
+    f_locked = False
+    try:
+        while True:
+            _check_cancel_or_timeout()
+            if t_lock.acquire(blocking=False):
+                t_acquired = True
+                break
+            _notify_wait()
+            time.sleep(sleep_step)
+
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
+        if sys.platform == "win32" and msvcrt is not None and os.fstat(fd).st_size == 0:
+            os.write(fd, b"0")
+
+        while True:
+            _check_cancel_or_timeout()
+            try:
+                if sys.platform == "win32" and msvcrt is not None:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                elif fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                f_locked = True
+                break
+            except OSError:
+                _notify_wait()
+                time.sleep(sleep_step)
+
+        yield lock_path
+    finally:
+        if fd is not None:
+            if f_locked:
+                try:
+                    if sys.platform == "win32" and msvcrt is not None:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    elif fcntl is not None:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if t_acquired:
+            t_lock.release()

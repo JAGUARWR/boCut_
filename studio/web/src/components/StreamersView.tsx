@@ -206,7 +206,7 @@ export const StreamersView: React.FC<Props> = ({
         </div>
 
         {error && (
-          <div className="rounded-xl bg-[#18181B] border border-white/[0.07] px-4 py-2.5 text-xs text-[#D4D4D8] hover:text-[#E57373]">
+          <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-4 py-2.5 text-xs text-[#E57373]">
             {error}
           </div>
         )}
@@ -277,8 +277,10 @@ export const StreamersView: React.FC<Props> = ({
                 className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white"
               >
                 <option value="split">Сплит + Вебка</option>
+                <option value="auto">Умный кроп</option>
                 <option value="blur">Размытый фон</option>
                 <option value="center">Центр-кроп</option>
+                <option value="full_retention">Фулл + Залипалка</option>
               </select>
             </div>
             <div>

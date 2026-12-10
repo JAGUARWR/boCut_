@@ -8,7 +8,7 @@ interface Props {
   fallback: StudioConfig;
   banners: BannerAsset[];
   onChange: (patch: Partial<StudioConfig>) => void;
-  onUploadBanner?: (file: File) => Promise<void>;
+  onUploadBanner?: (file: File) => Promise<string | void>;
   compact?: boolean;
 }
 
@@ -69,9 +69,22 @@ export const BannerControls: React.FC<Props> = ({
               accept=".mp4,.mov,.webm,.png,.jpg,.jpeg,.gif"
               className="hidden"
               onChange={(e) => {
-                const file = e.target.files?.[0];
+                const inputEl = e.currentTarget;
+                const file = inputEl.files?.[0];
+                inputEl.value = "";
                 if (file) {
-                  void onUploadBanner(file).then(() => onChange({ banner_file: file.name }));
+                  void onUploadBanner(file)
+                    .then((uploadedName) => {
+                      onChange({
+                        banner_file:
+                          typeof uploadedName === "string" && uploadedName
+                            ? uploadedName
+                            : file.name,
+                      });
+                    })
+                    .catch(() => {
+                      /* ошибка загрузки не блокирует повторный выбор файла */
+                    });
                 }
               }}
             />

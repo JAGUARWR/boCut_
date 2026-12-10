@@ -60,6 +60,7 @@ export interface StudioConfig {
   part_badge_number?: number;
   sub_style: "Караоке" | "Фразы" | "Выкл";
   sub_model: string;
+  whisper_backend?: "auto" | "faster_whisper" | "whisper_cpp_vulkan";
   sub_lang: string | null;
   sub_font: string;
   sub_size: number;
@@ -333,6 +334,7 @@ export interface HealthInfo {
   encoder: string;
   encoder_badge?: string;
   hardware?: HardwareInfo | null;
+  whisper_backend?: "auto" | "faster_whisper" | "whisper_cpp_vulkan" | string;
   js_runtime: string | null;
   ytdlp_version: string;
   zernio_ok: boolean;
@@ -377,6 +379,10 @@ export interface LocalModelStatus {
   bundled?: boolean;
   size_bytes: number;
   error?: string;
+  progress_pct?: number;
+  downloaded_mb?: number;
+  total_mb?: number;
+  stage?: string;
 }
 
 export interface ModelsListResponse {
@@ -402,6 +408,17 @@ export interface RepairResult {
   steps: RepairStep[];
 }
 
+export interface RepairStatus {
+  running: boolean;
+  ok: boolean | null;
+  progress_pct: number;
+  current_step_index: number;
+  total_steps: number;
+  current_step_label: string;
+  steps: RepairStep[];
+  error?: string;
+}
+
 export interface CudaStatus {
   has_nvidia_gpu: boolean;
   cuda_ready: boolean;
@@ -415,6 +432,92 @@ export interface CudaStatus {
   started?: boolean;
   already_running?: boolean;
   already_ready?: boolean;
+}
+
+export interface DownloaderQualityOption {
+  id: string;
+  label: string;
+}
+
+export interface DownloaderProbeResult {
+  url: string;
+  title: string;
+  uploader: string;
+  duration: number;
+  thumbnail: string;
+  qualities: DownloaderQualityOption[];
+}
+
+export interface DownloaderTask {
+  id: string;
+  url: string;
+  title: string;
+  mode: "video" | "audio" | "thumbnail";
+  quality: string;
+  start_time: string;
+  end_time: string;
+  filename: string;
+  thumbnail: string;
+  status: "queued" | "running" | "done" | "error" | "cancelled";
+  progress_pct: number;
+  speed: string;
+  eta: string;
+  stage: string;
+  output_path: string;
+  error: string;
+  created_at: string;
+}
+
+export interface VulkanStatus {
+  installed: boolean;
+  installing: boolean;
+  progress_pct: number;
+  stage: string;
+  error: string;
+  binary_path: string;
+  install_dir: string;
+  gpu_name: string;
+  has_nvidia_gpu: boolean;
+  supported: boolean;
+  whisper_backend?: "auto" | "faster_whisper" | "whisper_cpp_vulkan" | string;
+  ok?: boolean;
+  started?: boolean;
+  already_running?: boolean;
+  already_ready?: boolean;
+}
+
+export interface DownloaderQualityOption {
+  id: string;
+  label: string;
+}
+
+export interface DownloaderProbeResult {
+  url: string;
+  title: string;
+  uploader: string;
+  duration: number;
+  thumbnail: string;
+  qualities: DownloaderQualityOption[];
+}
+
+export interface DownloaderTask {
+  id: string;
+  url: string;
+  title: string;
+  mode: "video" | "audio" | "thumbnail";
+  quality: string;
+  start_time: string;
+  end_time: string;
+  filename: string;
+  thumbnail: string;
+  status: "queued" | "running" | "done" | "error" | "cancelled";
+  progress_pct: number;
+  speed: string;
+  eta: string;
+  stage: string;
+  output_path: string;
+  error: string;
+  created_at: string;
 }
 
 export interface StudioSettings {
@@ -450,6 +553,7 @@ export interface StudioSettings {
   YTDLP_AUTO_VOD_MINUTES?: string;
   CUSTOM_PROXY?: string;
   WHISPER_MODEL?: "auto" | "small" | "medium" | "large-v3-turbo";
+  WHISPER_BACKEND?: "auto" | "faster_whisper" | "whisper_cpp_vulkan";
   SOURCE_CACHE_MAX_GB?: string;
   SOURCE_CACHE_TTL_DAYS?: string;
   PERFORMANCE_MODE: "auto" | "balanced" | "quiet" | "max";

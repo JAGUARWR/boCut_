@@ -269,5 +269,35 @@ class TestWhisperMirrorFallback(unittest.TestCase):
             self.assertIn("Hugging Face", str(ctx.exception))
 
 
+class TestPackagingAndSubprocessEncoding(unittest.TestCase):
+    def test_release_workflow_downloads_and_verifies_deno(self):
+        wf = (PROJECT_ROOT / ".github" / "workflows" / "release-win.yml").read_text(encoding="utf-8")
+        self.assertIn("deno-x86_64-pc-windows-msvc.zip", wf)
+        self.assertIn("packaging/bin/deno.exe", wf)
+        self.assertIn("$internal/bin/deno.exe", wf)
+
+    def test_bocut_spec_bundles_bot_and_aiogram(self):
+        spec = (PROJECT_ROOT / "packaging" / "bocut.spec").read_text(encoding="utf-8")
+        self.assertIn('"bot"', spec)
+        self.assertIn('"aiogram"', spec)
+        self.assertIn('"deno.exe"', spec)
+
+    def test_subprocess_text_defaults_to_utf8_replace(self):
+        from utils import system_check
+
+        with mock.patch("subprocess.run") as m_run:
+            m_run.return_value = mock.MagicMock(returncode=0, stdout="", stderr="")
+            system_check.run_hidden(["echo", "hi"], capture_output=True, text=True)
+        self.assertEqual(m_run.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertEqual(m_run.call_args.kwargs.get("errors"), "replace")
+
+        proc = mock.MagicMock()
+        proc.poll.return_value = None
+        proc.pid = 99999
+        with mock.patch.object(runtime.sys, "platform", "win32"), mock.patch("core.runtime.subprocess.run") as m_tk:
+            runtime.kill_process_tree(proc)
+        self.assertEqual(m_tk.call_args.kwargs.get("errors"), "replace")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

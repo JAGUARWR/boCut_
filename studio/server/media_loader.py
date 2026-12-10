@@ -1,0 +1,568 @@
+"""Автономный загрузчик медиа (видео, MP3 с обложкой, превью) для вкладки «Загрузчик».
+
+Работает поверх встроенных в boCut `yt-dlp`, `ffmpeg` и `network.resolve_active_proxy`.
+Изолирует временные `.part`/`.tmp` файлы в отдельной подпапке на задачу, чтобы
+отмена одной загрузки очищала её мусор без влияния на остальные.
+"""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from core import downloader, network, paths, runtime
+from utils.system_check import check_system
+
+VALID_MODES = frozenset({"video", "audio", "thumbnail"})
+STANDARD_HEIGHTS: tuple[int, ...] = (2160, 1440, 1080, 720, 480, 360)
+
+_TASKS_LOCK = threading.Lock()
+_TASKS: dict[str, dict[str, Any]] = {}
+_TASK_ORDER: list[str] = []
+_ACTIVE_PROCS: dict[str, subprocess.Popen] = {}
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_TEMP_ROOTS: dict[str, Path] = {}
+
+_PROGRESS_RE = re.compile(
+    r"\[download\]\s+(?P<pct>\d+(?:\.\d+)?)%"
+    r"(?:\s+of\s+~?\s*(?P<total>[\d.]+)(?P<tunit>[KMGTP]?i?B))?"
+    r"(?:.*?\bat\s+(?P<speed>[\d.]+)(?P<sunit>[KMGTP]?i?B/s))?"
+    r"(?:.*?\bETA\s+(?P<eta>[0-9:]+))?",
+    re.I,
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def validate_media_url(url: str) -> str:
+    clean = (url or "").strip()
+    if not clean or clean.startswith("-"):
+        raise ValueError("Введите корректную http(s) ссылку")
+    low = clean.lower()
+    if not (low.startswith("https://") or low.startswith("http://")):
+        raise ValueError("Ссылка должна начинаться с http:// или https://")
+    return clean
+
+
+def parse_timecode_sec(raw: str | None) -> float | None:
+    """Парсит таймкод вида SS, MM:SS или HH:MM:SS(.ms) в секунды."""
+    txt = (raw or "").strip()
+    if not txt:
+        return None
+    parts = txt.split(":")
+    try:
+        if len(parts) == 1:
+            val = float(txt)
+        elif len(parts) == 2:
+            val = int(parts[0]) * 60 + float(parts[1])
+        elif len(parts) == 3:
+            val = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        else:
+            raise ValueError
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"Неверный формат времени: '{txt}' (ожидается ЧЧ:ММ:СС или ММ:СС)") from exc
+    if val < 0:
+        raise ValueError("Время не может быть отрицательным")
+    return val
+
+
+def normalize_quality(quality: str | None) -> str:
+    raw = (quality or "max").strip().lower()
+    if raw in ("", "max", "best", "максимальное"):
+        return "max"
+    m = re.match(r"^(\d{3,4})p?$", raw)
+    if m:
+        h = int(m.group(1))
+        if h in STANDARD_HEIGHTS:
+            return f"{h}p"
+    return "max"
+
+
+def sanitize_output_stem(filename: str | None) -> str:
+    """Очищает пользовательское имя файла от путей/запрещённых символов, сохраняя кириллицу."""
+    raw = (filename or "").strip()
+    if not raw:
+        return ""
+    leaf = Path(raw.replace("\\", "/")).name
+    if "." in leaf:
+        stem_part = Path(leaf).stem
+    else:
+        stem_part = leaf
+    return paths.sanitize_windows_name(stem_part, max_len=100, fallback="")
+
+
+def _ffmpeg_location_arg() -> str | None:
+    try:
+        ff = check_system().ffmpeg
+        if ff:
+            return str(Path(ff).parent)
+    except Exception:
+        pass
+    ff = runtime.find_ffmpeg()
+    return str(Path(ff).parent) if ff else None
+
+
+def _base_ytdlp_cli_opts(proxy: str | None) -> dict[str, Any]:
+    opts = downloader.build_ytdlp_opts()
+    if proxy:
+        opts["proxy"] = proxy
+    ff_loc = _ffmpeg_location_arg()
+    if ff_loc:
+        opts["ffmpeg_location"] = ff_loc
+    return opts
+
+
+def _extract_qualities(info: dict[str, Any]) -> list[dict[str, str]]:
+    heights: set[int] = set()
+    for fmt in info.get("formats") or []:
+        if not isinstance(fmt, dict):
+            continue
+        vcodec = str(fmt.get("vcodec") or "").lower()
+        if vcodec == "none":
+            continue
+        h = fmt.get("height")
+        if isinstance(h, (int, float)) and h > 0:
+            heights.add(int(h))
+
+    max_h = max(heights) if heights else 2160
+    opts: list[dict[str, str]] = [{"id": "max", "label": "Максимальное"}]
+    available = [h for h in STANDARD_HEIGHTS if (not heights or h <= max_h)]
+    if not available:
+        available = list(STANDARD_HEIGHTS)
+    for h in available:
+        tag = f"{h}p"
+        suffix = " (4K)" if h == 2160 else (" (2K)" if h == 1440 else "")
+        opts.append({"id": tag, "label": f"{tag}{suffix}"})
+    return opts
+
+
+def probe_media(url: str) -> dict[str, Any]:
+    """Получает название, длительность, превью и доступные качества по URL через yt-dlp."""
+    clean_url = validate_media_url(url)
+    ytdlp_exe = downloader._require_ytdlp_exe()
+    proxy = network.resolve_active_proxy(probe_local=True)
+    opts = _base_ytdlp_cli_opts(proxy)
+    args = downloader._build_cli_args(opts, is_probe=True)
+    args += ["--dump-single-json", "--skip-download", "--", clean_url]
+
+    proc = subprocess.run(
+        [ytdlp_exe, *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=45.0,
+        env=downloader._cli_subprocess_env(),
+        **runtime.subprocess_hidden_kwargs(),
+    )
+    if proc.returncode != 0:
+        err_txt = downloader._clean_ytdlp_error((proc.stderr or proc.stdout or "").strip())
+        raise RuntimeError(err_txt or f"Не удалось получить данные о видео (код {proc.returncode})")
+
+    raw_json = (proc.stdout or "").strip().splitlines()
+    if not raw_json:
+        raise RuntimeError("yt-dlp не вернул метаданные ссылки")
+    payload = json.loads(raw_json[-1])
+
+    thumb = str(payload.get("thumbnail") or "").strip()
+    if not thumb and isinstance(payload.get("thumbnails"), list) and payload["thumbnails"]:
+        last_t = payload["thumbnails"][-1]
+        if isinstance(last_t, dict):
+            thumb = str(last_t.get("url") or "").strip()
+
+    return {
+        "url": clean_url,
+        "title": str(payload.get("title") or "Без названия").strip(),
+        "uploader": str(payload.get("uploader") or payload.get("channel") or "").strip(),
+        "duration": float(payload.get("duration") or 0.0),
+        "thumbnail": thumb,
+        "qualities": _extract_qualities(payload),
+    }
+
+
+def build_download_args(
+    url: str,
+    stage_dir: Path,
+    *,
+    mode: str = "video",
+    quality: str = "max",
+    start_time: str | None = None,
+    end_time: str | None = None,
+    filename: str | None = None,
+    proxy: str | None = None,
+) -> list[str]:
+    """Собирает CLI-аргументы `yt-dlp` для режимов video / audio (MP3) / thumbnail."""
+    clean_url = validate_media_url(url)
+    eff_mode = (mode or "video").strip().lower()
+    if eff_mode not in VALID_MODES:
+        raise ValueError(f"Неподдерживаемый режим скачивания: {mode}")
+    eff_quality = normalize_quality(quality)
+
+    start_sec = parse_timecode_sec(start_time)
+    end_sec = parse_timecode_sec(end_time)
+    if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+        raise ValueError("Время окончания должно быть больше времени начала")
+
+    safe_stem = sanitize_output_stem(filename)
+    out_tmpl = str(stage_dir / (f"{safe_stem}.%(ext)s" if safe_stem else "%(title).90s.%(ext)s"))
+
+    opts = _base_ytdlp_cli_opts(proxy)
+    opts["outtmpl"] = out_tmpl
+
+    if eff_mode == "video":
+        if eff_quality == "max":
+            opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        else:
+            max_h = int(eff_quality.rstrip("p"))
+            opts["format"] = (
+                f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]/"
+                f"bestvideo[height<={max_h}]+bestaudio/best[height<={max_h}]/best"
+            )
+        opts["merge_output_format"] = "mp4"
+    elif eff_mode == "audio":
+        opts["format"] = "bestaudio/best"
+
+    args = downloader._build_cli_args(opts, is_probe=False)
+    args += ["--newline", "--progress"]
+
+    if eff_mode == "audio":
+        args += [
+            "-x",
+            "--audio-format", "mp3",
+            "--audio-quality", "0",
+            "--embed-thumbnail",
+            "--add-metadata",
+        ]
+    elif eff_mode == "thumbnail":
+        args += [
+            "--write-thumbnail",
+            "--skip-download",
+            "--convert-thumbnails", "jpg",
+        ]
+
+    if eff_mode in ("video", "audio") and (start_sec is not None or end_sec is not None):
+        s_val = f"{start_sec:.3f}" if start_sec is not None else "0"
+        e_val = f"{end_sec:.3f}" if end_sec is not None else "inf"
+        args += ["--download-sections", f"*{s_val}-{e_val}", "--force-keyframes-at-cuts"]
+
+    if eff_mode in ("video", "audio"):
+        args += ["--print", "after_move:filepath"]
+
+    args += ["--", clean_url]
+    return args
+
+
+def _unique_dest_file(dest_dir: Path, src_file: Path) -> Path:
+    safe_stem = paths.sanitize_windows_name(src_file.stem, max_len=100, fallback="media")
+    ext = src_file.suffix or ".bin"
+    cand = dest_dir / f"{safe_stem}{ext}"
+    resolved_dir = dest_dir.resolve()
+    idx = 2
+    while cand.exists():
+        cand = dest_dir / f"{safe_stem} ({idx}){ext}"
+        idx += 1
+    resolved_cand = cand.resolve()
+    if not resolved_cand.is_relative_to(resolved_dir):
+        raise ValueError("Недопустимый путь сохранения")
+    return cand
+
+
+def _cleanup_stage_dir(stage_dir: Path | None) -> None:
+    if stage_dir is not None and stage_dir.exists():
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def _update_task(task_id: str, **patch: Any) -> None:
+    with _TASKS_LOCK:
+        t = _TASKS.get(task_id)
+        if t is not None:
+            t.update(patch)
+
+
+def list_tasks() -> list[dict[str, Any]]:
+    with _TASKS_LOCK:
+        return [dict(_TASKS[tid]) for tid in reversed(_TASK_ORDER) if tid in _TASKS]
+
+
+def get_task(task_id: str) -> dict[str, Any] | None:
+    with _TASKS_LOCK:
+        t = _TASKS.get(task_id)
+        return dict(t) if t is not None else None
+
+
+def cancel_task(task_id: str) -> dict[str, Any] | None:
+    with _TASKS_LOCK:
+        task = _TASKS.get(task_id)
+        if task is None:
+            return None
+        ev = _CANCEL_EVENTS.get(task_id)
+        if ev is not None:
+            ev.set()
+        proc = _ACTIVE_PROCS.get(task_id)
+        stage_dir = _TEMP_ROOTS.get(task_id)
+        if task.get("status") in ("queued", "running"):
+            task["status"] = "cancelled"
+            task["stage"] = "Отменено пользователем"
+            task["error"] = ""
+        snapshot = dict(task)
+
+    if proc is not None:
+        runtime.kill_process_tree(proc)
+    if stage_dir is not None:
+        _cleanup_stage_dir(stage_dir)
+    return snapshot
+
+
+def stop_all_downloads() -> None:
+    with _TASKS_LOCK:
+        tids = list(_TASK_ORDER)
+    for tid in tids:
+        cancel_task(tid)
+
+
+def _pick_final_media_file(stage_dir: Path, printed_lines: list[str], mode: str) -> Path | None:
+    for line in reversed(printed_lines):
+        cand = Path(line.strip())
+        if cand.is_file() and cand.suffix.lower() not in (".part", ".ytdl", ".tmp"):
+            return cand
+
+    ignored_exts = {".part", ".ytdl", ".tmp"}
+    if mode == "thumbnail":
+        allowed = (".jpg", ".jpeg", ".png", ".webp")
+        files = [
+            p for p in stage_dir.rglob("*")
+            if p.is_file() and p.suffix.lower() in allowed and p.suffix.lower() not in ignored_exts
+        ]
+    else:
+        files = [
+            p for p in stage_dir.rglob("*")
+            if p.is_file() and p.suffix.lower() not in ignored_exts
+        ]
+    if not files:
+        return None
+    files.sort(key=lambda p: p.stat().st_size, reverse=True)
+    return files[0]
+
+
+def _run_download_worker(task_id: str, payload: dict[str, Any], stage_dir: Path, dest_dir: Path) -> None:
+    cancel_ev = _CANCEL_EVENTS[task_id]
+    try:
+        _update_task(task_id, status="running", stage="Подключение к источнику…", progress_pct=1.0)
+        ytdlp_exe = downloader._require_ytdlp_exe()
+        proxy = network.resolve_active_proxy(probe_local=True)
+        args = build_download_args(
+            payload["url"],
+            stage_dir,
+            mode=payload["mode"],
+            quality=payload["quality"],
+            start_time=payload.get("start_time"),
+            end_time=payload.get("end_time"),
+            filename=payload.get("filename"),
+            proxy=proxy,
+        )
+
+        if cancel_ev.is_set():
+            _update_task(task_id, status="cancelled", stage="Отменено пользователем")
+            return
+
+        proc = subprocess.Popen(
+            [ytdlp_exe, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=False,
+            env=downloader._cli_subprocess_env(),
+            **runtime.subprocess_hidden_kwargs(),
+        )
+        with _TASKS_LOCK:
+            _ACTIVE_PROCS[task_id] = proc
+
+        output_lines: list[str] = []
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            if cancel_ev.is_set():
+                runtime.kill_process_tree(proc)
+                break
+            line = downloader.decode_subprocess_bytes(raw_line).strip()
+            if not line:
+                continue
+            output_lines.append(line)
+            m = _PROGRESS_RE.search(line)
+            if m:
+                pct = max(0.0, min(99.0, float(m.group("pct"))))
+                spd = f"{m.group('speed')}{m.group('sunit')}" if m.group("speed") and m.group("sunit") else ""
+                eta = str(m.group("eta") or "")
+                _update_task(
+                    task_id,
+                    progress_pct=round(pct, 1),
+                    speed=spd,
+                    eta=eta,
+                    stage="Скачивание…",
+                )
+            else:
+                low = line.lower()
+                if low.startswith("[extractaudio]"):
+                    _update_task(task_id, progress_pct=96.0, stage="Конвертация в MP3…")
+                elif low.startswith("[embedthumbnail]"):
+                    _update_task(task_id, progress_pct=98.0, stage="Вшивание обложки в MP3…")
+                elif low.startswith("[merger]"):
+                    _update_task(task_id, progress_pct=97.0, stage="Сборка MP4…")
+                elif low.startswith("[thumbnailsconvertor]"):
+                    _update_task(task_id, progress_pct=95.0, stage="Сохранение превью…")
+
+        rc = proc.wait()
+        if cancel_ev.is_set():
+            _update_task(task_id, status="cancelled", stage="Отменено пользователем", speed="", eta="")
+            return
+        if rc != 0:
+            err = downloader._clean_ytdlp_error("\n".join(output_lines[-10:])) or f"yt-dlp завершился с кодом {rc}"
+            _update_task(task_id, status="error", stage="Ошибка скачивания", error=err, speed="", eta="")
+            return
+
+        src_file = _pick_final_media_file(stage_dir, output_lines, payload["mode"])
+        if src_file is None or not src_file.is_file():
+            _update_task(
+                task_id,
+                status="error",
+                stage="Файл не найден",
+                error="yt-dlp завершился без итогового файла",
+                speed="",
+                eta="",
+            )
+            return
+
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        final_path = _unique_dest_file(dest_dir, src_file)
+        shutil.move(str(src_file), str(final_path))
+        _update_task(
+            task_id,
+            status="done",
+            progress_pct=100.0,
+            stage="Готово",
+            output_path=str(final_path),
+            title=payload.get("title") or final_path.stem,
+            speed="",
+            eta="",
+            error="",
+        )
+    except Exception as exc:
+        if cancel_ev.is_set():
+            _update_task(task_id, status="cancelled", stage="Отменено пользователем", speed="", eta="")
+        else:
+            _update_task(
+                task_id,
+                status="error",
+                stage="Ошибка",
+                error=str(exc) or exc.__class__.__name__,
+                speed="",
+                eta="",
+            )
+    finally:
+        with _TASKS_LOCK:
+            proc_ref = _ACTIVE_PROCS.pop(task_id, None)
+            _TEMP_ROOTS.pop(task_id, None)
+        if proc_ref is not None and proc_ref.stdout is not None:
+            try:
+                proc_ref.stdout.close()
+            except OSError:
+                pass
+        _cleanup_stage_dir(stage_dir)
+
+
+def start_download(
+    *,
+    url: str,
+    mode: str = "video",
+    quality: str = "max",
+    start_time: str | None = None,
+    end_time: str | None = None,
+    filename: str | None = None,
+    title: str | None = None,
+    thumbnail: str | None = None,
+) -> dict[str, Any]:
+    """Валидирует параметры и запускает фоновую задачу скачивания."""
+    clean_url = validate_media_url(url)
+    eff_mode = (mode or "video").strip().lower()
+    if eff_mode not in VALID_MODES:
+        raise ValueError(f"Неизвестный режим: {mode}")
+    eff_quality = normalize_quality(quality)
+
+    start_sec = parse_timecode_sec(start_time)
+    end_sec = parse_timecode_sec(end_time)
+    if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+        raise ValueError("Время окончания должно быть больше времени начала")
+
+    dest_dir = paths.downloads_dir()
+    task_id = f"dl_{secrets.token_hex(6)}"
+    stage_dir = dest_dir / f".tmp_{task_id}"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    task: dict[str, Any] = {
+        "id": task_id,
+        "url": clean_url,
+        "title": (title or "").strip() or clean_url,
+        "mode": eff_mode,
+        "quality": eff_quality if eff_mode == "video" else ("MP3" if eff_mode == "audio" else "JPG"),
+        "start_time": (start_time or "").strip(),
+        "end_time": (end_time or "").strip(),
+        "filename": sanitize_output_stem(filename),
+        "thumbnail": (thumbnail or "").strip(),
+        "status": "queued",
+        "progress_pct": 0.0,
+        "speed": "",
+        "eta": "",
+        "stage": "В очереди…",
+        "output_path": "",
+        "error": "",
+        "created_at": _now_iso(),
+    }
+    ev = threading.Event()
+    with _TASKS_LOCK:
+        _TASKS[task_id] = task
+        _TASK_ORDER.append(task_id)
+        if len(_TASK_ORDER) > 50:
+            old_id = _TASK_ORDER.pop(0)
+            if old_id not in _ACTIVE_PROCS:
+                _TASKS.pop(old_id, None)
+                _CANCEL_EVENTS.pop(old_id, None)
+        _CANCEL_EVENTS[task_id] = ev
+        _TEMP_ROOTS[task_id] = stage_dir
+
+    payload = {
+        "url": clean_url,
+        "mode": eff_mode,
+        "quality": eff_quality,
+        "start_time": start_time,
+        "end_time": end_time,
+        "filename": filename,
+        "title": title,
+    }
+    threading.Thread(
+        target=_run_download_worker,
+        args=(task_id, payload, stage_dir, dest_dir),
+        name=f"media-dl-{task_id}",
+        daemon=True,
+    ).start()
+    return dict(task)
+
+
+def open_downloads_folder(target_file: str | None = None) -> str:
+    """Открывает папку загрузок (или выделяет конкретный файл внутри неё)."""
+    dest_dir = paths.downloads_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    raw = (target_file or "").strip()
+    if raw:
+        cand = Path(raw)
+        try:
+            if cand.resolve().is_relative_to(dest_dir.resolve()) and cand.is_file():
+                return runtime.reveal_file_native(cand)
+        except OSError:
+            pass
+    return runtime.open_folder_native(dest_dir)

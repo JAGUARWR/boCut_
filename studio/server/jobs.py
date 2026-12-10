@@ -10,7 +10,6 @@ import threading
 import time
 import traceback
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,7 +31,7 @@ from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer, SplitSettings, render_clips, split_heights
 from studio.server.config_bridge import build_job_config, merge_studio_config
 from studio.server.db import StudioDB
-from utils.system_check import PROJECT_ROOT, check_system, run_hidden
+from utils.system_check import check_system, run_hidden
 
 log = logging.getLogger("studio.jobs")
 
@@ -99,7 +98,7 @@ def _make_thumb(ffmpeg: str, mp4_path: Path, thumb_path: Path, duration: float) 
             "-i", str(mp4_path), "-frames:v", "1", "-vf", "scale=360:-2",
             str(thumb_path),
         ],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
     )
     if proc.returncode == 0 and thumb_path.is_file() and thumb_path.stat().st_size > 0:
         return str(thumb_path)
@@ -153,8 +152,11 @@ def _build_clip_ass(
 
     fonts_dir: Path | None = None
     font = job_cfg.sub_font or ("Montserrat ExtraBold" if job_cfg.sub_style == "Караоке" else "Arial")
-    if font == "Montserrat ExtraBold":
-        fonts_dir = PROJECT_ROOT / "assets" / "fonts"
+    hook_font = str(getattr(job_cfg, "hook_font_name", "") or "").strip().lower()
+    if str(font).strip().lower().startswith("montserrat") or (
+        job_cfg.hook_enabled and hook_font.startswith("montserrat")
+    ):
+        fonts_dir = runtime.fonts_dir()
 
     words = [
         transcriber.Word(
@@ -283,7 +285,6 @@ class JobManager:
 
     def __init__(self, db: StudioDB) -> None:
         self.db = db
-        self._light_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-light")
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._pending_queue: list[tuple[str, int]] = []
@@ -316,6 +317,41 @@ class JobManager:
         t.start()
         return t
 
+    def is_busy(self) -> bool:
+        with self._cond:
+            return self._active_project_id is not None or bool(self._pending_queue)
+
+    def _kill_stale_slot_targets_locked(self, token_key: tuple[str, int]) -> None:
+        """Отменяет и завершает процессы зависшего слота до запуска нового воркера."""
+        pid = token_key[0]
+        pending_keys = set(self._pending_queue)
+        evs: list[threading.Event] = []
+        renderers: list[Renderer] = []
+        procs: list[Any] = []
+
+        for key, ev in self._cancel_events.items():
+            if key in pending_keys:
+                continue
+            if key == token_key or key[0] == pid or self._run_tokens.get(key[0]) != key[1]:
+                evs.append(ev)
+                self._interrupt_requested.add(key)
+        for key, r in list(self._renderers.items()):
+            if key in pending_keys:
+                continue
+            if key == token_key or key[0] == pid or self._run_tokens.get(key[0]) != key[1]:
+                renderers.append(r)
+        for key in list(self._active_procs.keys()):
+            if key in pending_keys:
+                continue
+            if key == token_key or key[0] == pid or self._run_tokens.get(key[0]) != key[1]:
+                procs.extend(self._active_procs.pop(key, ()))
+        if str(pid).startswith(("rr:", "sr:")):
+            t_evs, t_rends, t_procs = self._collect_project_targets_locked(pid, mark_interrupted=True)
+            evs.extend(t_evs)
+            renderers.extend(t_rends)
+            procs.extend(t_procs)
+        self._kill_targets(evs, renderers, procs)
+
     def _reap_phantom_slot_locked(self) -> bool:
         """Сбрасывает «призрачный» слот воркера (аудит зависания очереди).
 
@@ -343,6 +379,11 @@ class JobManager:
             "[queue] phantom slot reset pid=%s token=%s (worker_dead=%s stale=%s status=%s)",
             pid, token, worker_dead, stale, status or "-",
         )
+        need_worker = worker_dead or (
+            stale and (token_key in self._interrupt_requested) and bool(self._pending_queue)
+        )
+        if need_worker or worker_dead:
+            self._kill_stale_slot_targets_locked(token_key)
         self._active_project_id = None
         self._active_token = None
         self._cond.notify_all()
@@ -350,8 +391,8 @@ class JobManager:
             self._worker = self._start_worker_thread()
             return True
         # Воркер жив, но занят старым запуском. Если мы уже попросили его
-        # остановиться (cancel/force-start), поднимаем второй поток, чтобы
-        # очередь не ждала зависшую задачу.
+        # остановиться (cancel/force-start), поднимаем второй поток после
+        # принудительной очистки процессов старого слота (критично для h264_amf).
         if stale and (token_key in self._interrupt_requested) and self._pending_queue:
             log.warning("[queue] starting replacement worker to drain queue")
             self._worker = self._start_worker_thread()
@@ -426,10 +467,15 @@ class JobManager:
         renderers: list[Renderer] = []
         procs: list[Any] = []
         with self._cond:
-            for ev in self._cancel_events.values():
-                evs.append(ev)
+            evs.extend(self._cancel_events.values())
+            evs.extend(self._batch_cancels.values())
+            evs.extend(self._batch_rerender_cancels.values())
             renderers.extend(self._renderers.values())
             renderers.extend(self._batch_rerender_renderers.values())
+            for ev, r in self._single_rerender_targets.values():
+                evs.append(ev)
+                if r is not None:
+                    renderers.append(r)
             for pset in self._active_procs.values():
                 procs.extend(pset)
             self._active_procs.clear()
@@ -713,12 +759,13 @@ class JobManager:
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         log.warning("[queue] prev_active %s did not yield in 3s — force-releasing slot", prev_token)
+                        self._kill_stale_slot_targets_locked(prev_token)
                         self._run_tokens[prev_token[0]] = self._run_tokens.get(prev_token[0], 0) + 1
                         self._active_project_id = None
                         self._active_token = None
                         # Старый поток всё ещё занят прежней задачей: поднимаем
-                        # замену, иначе поставленная в очередь задача не стартует
-                        # никогда (одна нитка на всё).
+                        # замену после остановки старых процессов, иначе две копии
+                        # ffmpeg могут запуститься одновременно (критично для h264_amf).
                         worker = getattr(self, "_worker", None)
                         if worker is None or not worker.is_alive():
                             self._worker = self._start_worker_thread()
@@ -807,6 +854,8 @@ class JobManager:
                 and (self._worker is None or not self._worker.is_alive())
             ):
                 log.warning("[queue] worker died while active=%s — resetting slot", self._active_project_id)
+                if self._active_token is not None:
+                    self._kill_stale_slot_targets_locked(self._active_token)
                 self._active_project_id = None
                 self._active_token = None
                 self._worker = self._start_worker_thread()
@@ -1282,22 +1331,41 @@ class JobManager:
                 new_cfg["webcam_locked"] = True
                 self.db.update_project(project_id, config=new_cfg)
 
-            run_job(
-                job_cfg,
-                on_progress=on_progress,
-                on_clip_done=on_clip_done,
+            def _on_render_lock_wait() -> None:
+                if is_stale():
+                    return
+                self._append_log(project_id, "Ожидание освобождения рендера (бот/другой процесс)…")
+                self.db.update_project(
+                    project_id,
+                    status="queued",
+                    stage="Ожидание освобождения рендера…",
+                )
+
+            with runtime.render_lock(
+                lock_dir=self.db.db_path.parent,
                 cancel_event=cancel_event,
-                log=_on_log,
-                renderer=renderer,
-                on_plan_ready=on_plan_ready,
-                on_webcam_detected=on_webcam_detected,
-                checkpoint=cp,
-                on_checkpoint=on_checkpoint,
-                work_dir=work_dir,
-                skip_existing_clips=is_resume,
-                register_process=lambda p: self.register_process(project_id, p, run_token=run_token),
-                unregister_process=lambda p: self.unregister_process(project_id, p, run_token=run_token),
-            )
+                on_wait=_on_render_lock_wait,
+            ):
+                if not is_stale() and not cancel_event.is_set():
+                    cur_p = self.db.get_project(project_id)
+                    if cur_p and cur_p.get("status") == "queued":
+                        self.db.update_project(project_id, status="running", stage="Запуск задачи…")
+                run_job(
+                    job_cfg,
+                    on_progress=on_progress,
+                    on_clip_done=on_clip_done,
+                    cancel_event=cancel_event,
+                    log=_on_log,
+                    renderer=renderer,
+                    on_plan_ready=on_plan_ready,
+                    on_webcam_detected=on_webcam_detected,
+                    checkpoint=cp,
+                    on_checkpoint=on_checkpoint,
+                    work_dir=work_dir,
+                    skip_existing_clips=is_resume,
+                    register_process=lambda p: self.register_process(project_id, p, run_token=run_token),
+                    unregister_process=lambda p: self.unregister_process(project_id, p, run_token=run_token),
+                )
             if not is_stale() and not cancel_event.is_set():
                 self._append_log(project_id, "Готово!")
                 self.db.update_project(project_id, status="ready", stage="Готово", progress=1.0, queue_order=0)
@@ -1439,15 +1507,21 @@ class JobManager:
                 sysinfo,
                 cancel_event=cancel_event,
             )
-            self._rerender_single_clip_atomic(
-                proj,
-                clip,
-                src_media,
-                sysinfo,
+            with runtime.render_lock(
+                lock_dir=self.db.db_path.parent,
                 cancel_event=cancel_event,
-                renderer=renderer,
-                section_offset_sec=_sec_offset,
-            )
+                on_wait=lambda: self.db.update_clip(clip_id, status="queued"),
+            ):
+                self.db.update_clip(clip_id, status="rendering", error_text="")
+                self._rerender_single_clip_atomic(
+                    proj,
+                    clip,
+                    src_media,
+                    sysinfo,
+                    cancel_event=cancel_event,
+                    renderer=renderer,
+                    section_offset_sec=_sec_offset,
+                )
         except CancelledError:
             mp4 = str((clip or {}).get("mp4_path") or "").strip()
             st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
@@ -1552,32 +1626,34 @@ class JobManager:
                 and (float(w["end"]) + time_offset) > rel_start
                 and (float(w["start"]) + time_offset) < rel_end
             ]
-            rendered = render_clips(
-                sysinfo.ffmpeg,
-                src_media,
-                [splitter.Segment(rel_start, rel_end)],
-                work_dir,
-                job_cfg.crop_mode,
-                job_cfg.encoder,
-                banner=job_cfg.banner,
-                subtitle_paths=[ass_path] if ass_path else None,
-                fonts_dir=fonts_dir,
-                split=job_cfg.split,
-                banner_mode=job_cfg.banner_mode,
-                timed_plans=timed_plans,
-                duck_volume=job_cfg.banner_duck_volume,
-                workers=job_cfg.render_workers,
-                ffmpeg_threads=job_cfg.ffmpeg_threads,
-                ffmpeg_preset=job_cfg.ffmpeg_preset,
-                below_normal=job_cfg.below_normal,
-                censor_intervals_list=[preview_cens] if preview_cens else None,
-                retention_preset=job_cfg.retention_preset,
-                retention_cache_dir=preview_dir / "retention_bg",
-                audio_stream_index=job_cfg.audio_stream_index,
-                retention_video=job_cfg.retention_video,
-                retention_videos=list(job_cfg.retention_videos or []),
-                retention_height_pct=job_cfg.retention_height_pct,
-            )
+            with runtime.render_lock(lock_dir=self.db.db_path.parent, timeout=10.0):
+                rendered = render_clips(
+                    sysinfo.ffmpeg,
+                    src_media,
+                    [splitter.Segment(rel_start, rel_end)],
+                    work_dir,
+                    job_cfg.crop_mode,
+                    job_cfg.encoder,
+                    banner=job_cfg.banner,
+                    subtitle_paths=[ass_path] if ass_path else None,
+                    fonts_dir=fonts_dir,
+                    split=job_cfg.split,
+                    banner_mode=job_cfg.banner_mode,
+                    timed_plans=timed_plans,
+                    duck_volume=job_cfg.banner_duck_volume,
+                    banner_audio_volume=job_cfg.banner_audio_volume,
+                    workers=job_cfg.render_workers,
+                    ffmpeg_threads=job_cfg.ffmpeg_threads,
+                    ffmpeg_preset=job_cfg.ffmpeg_preset,
+                    below_normal=job_cfg.below_normal,
+                    censor_intervals_list=[preview_cens] if preview_cens else None,
+                    retention_preset=job_cfg.retention_preset,
+                    retention_cache_dir=preview_dir / "retention_bg",
+                    audio_stream_index=job_cfg.audio_stream_index,
+                    retention_video=job_cfg.retention_video,
+                    retention_videos=list(job_cfg.retention_videos or []),
+                    retention_height_pct=job_cfg.retention_height_pct,
+                )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
             final = preview_dir / filename
             shutil.move(str(rendered[0]), str(final))
@@ -1953,12 +2029,12 @@ class JobManager:
             dl_dir = work_dir / f"section_restore_{clip_idx:03d}"
             dl_dir.mkdir(parents=True, exist_ok=True)
             job_cfg = build_job_config(src_url, proj.get("config") or {}, sysinfo, _project_out_dir(proj))
-            segs = [splitter.Segment(c_start, max(c_start + 1.0, c_end))]
+            sec_ranges = [(c_start, max(c_start + 1.0, c_end))]
             downloaded = downloader.download_sections(
-                src_url,
-                segs,
-                dl_dir,
-                Path(sysinfo.ffmpeg).parent,
+                url=src_url,
+                temp_dir=dl_dir,
+                ffmpeg_location=Path(sysinfo.ffmpeg).parent,
+                ranges=sec_ranges,
                 cancel_event=cancel_event,
                 max_quality=job_cfg.max_quality,
             )
@@ -1996,8 +2072,9 @@ class JobManager:
                 "crop_mode", "layout", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
                 "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
-                "banner_pause_video", "banner_pause_at_sec", "banner_duck",
+                "banner_pause_video", "banner_pause_at_sec", "banner_duck", "banner_audio_volume",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
+                "subtitle_y_pct",
                 "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
                 "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
                 "hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
@@ -2174,6 +2251,7 @@ class JobManager:
                 banner_mode=job_cfg.banner_mode,
                 timed_plans=timed_plans,
                 duck_volume=job_cfg.banner_duck_volume,
+                banner_audio_volume=job_cfg.banner_audio_volume,
                 workers=1,
                 ffmpeg_threads=job_cfg.ffmpeg_threads,
                 ffmpeg_preset=job_cfg.ffmpeg_preset,
@@ -2257,7 +2335,7 @@ class JobManager:
                 st["stage"] = "Отмена перерендера…"
             self._cond.notify_all()
         if renderer is not None:
-            renderer.terminate_all()
+            renderer.cancel()
         return True
 
     def start_batch_rerender(
@@ -2289,7 +2367,11 @@ class JobManager:
             if not has_local:
                 raise FileNotFoundError(f"Исходный локальный файл не найден на диске: {src_raw or proj.get('source_media_path')}")
 
-        clean_ov = {k: v for k, v in (overrides or {}).items() if v is not None}
+        clean_ov = {
+            k: v
+            for k, v in (overrides or {}).items()
+            if v is not None or k == "subtitle_y_pct"
+        }
         if clean_ov:
             merged_cfg = dict(proj.get("config") or {})
             merged_cfg.update(clean_ov)
@@ -2352,50 +2434,58 @@ class JobManager:
                         st["stage"] = msg
                         st["status"] = status
 
-            for idx, cid in enumerate(clip_ids, start=1):
-                if ev.is_set():
-                    break
-                clip = self.db.get_clip(cid)
-                if not clip:
-                    continue
-                with self._lock:
-                    st = self._batch_rerender_jobs.get(project_id)
-                    if st:
-                        st["status"] = "running"
-                        st["stage"] = f"Перерендер клипа {idx} из {total}…"
-                        st["progress"] = round((idx - 1) / max(1, total), 4)
-                try:
-                    clip_src, clip_offset = self._resolve_clip_source_video(
-                        proj,
-                        clip,
-                        sysinfo,
-                        cancel_event=ev,
-                        status_cb=lambda m: _set_stage(m, status="restoring"),
-                    )
-                    proj = self.db.get_project(project_id) or proj
-                    self._rerender_single_clip_atomic(
-                        proj,
-                        clip,
-                        clip_src,
-                        sysinfo,
-                        config_overrides=overrides,
-                        cancel_event=ev,
-                        renderer=renderer,
-                        section_offset_sec=clip_offset,
-                    )
-                    done += 1
-                except CancelledError:
-                    break
-                except Exception as exc:
-                    errors += 1
-                    log.exception("Ошибка пакетного перерендера клипа %s (%s)", cid, project_id)
-                    self._append_log(project_id, f"Клип {idx}/{total} — ошибка: {exc}")
-                with self._lock:
-                    st = self._batch_rerender_jobs.get(project_id)
-                    if st:
-                        st["done"] = done
-                        st["errors"] = errors
-                        st["progress"] = round(idx / max(1, total), 4)
+            try:
+                with runtime.render_lock(
+                    lock_dir=self.db.db_path.parent,
+                    cancel_event=ev,
+                    on_wait=lambda: _set_stage("Ожидание освобождения рендера…", status="queued"),
+                ):
+                    for idx, cid in enumerate(clip_ids, start=1):
+                        if ev.is_set():
+                            break
+                        clip = self.db.get_clip(cid)
+                        if not clip:
+                            continue
+                        with self._lock:
+                            st = self._batch_rerender_jobs.get(project_id)
+                            if st:
+                                st["status"] = "running"
+                                st["stage"] = f"Перерендер клипа {idx} из {total}…"
+                                st["progress"] = round((idx - 1) / max(1, total), 4)
+                        try:
+                            clip_src, clip_offset = self._resolve_clip_source_video(
+                                proj,
+                                clip,
+                                sysinfo,
+                                cancel_event=ev,
+                                status_cb=lambda m: _set_stage(m, status="restoring"),
+                            )
+                            proj = self.db.get_project(project_id) or proj
+                            self._rerender_single_clip_atomic(
+                                proj,
+                                clip,
+                                clip_src,
+                                sysinfo,
+                                config_overrides=overrides,
+                                cancel_event=ev,
+                                renderer=renderer,
+                                section_offset_sec=clip_offset,
+                            )
+                            done += 1
+                        except CancelledError:
+                            break
+                        except Exception as exc:
+                            errors += 1
+                            log.exception("Ошибка пакетного перерендера клипа %s (%s)", cid, project_id)
+                            self._append_log(project_id, f"Клип {idx}/{total} — ошибка: {exc}")
+                        with self._lock:
+                            st = self._batch_rerender_jobs.get(project_id)
+                            if st:
+                                st["done"] = done
+                                st["errors"] = errors
+                                st["progress"] = round(idx / max(1, total), 4)
+            except CancelledError:
+                pass
 
             with self._lock:
                 st = self._batch_rerender_jobs.get(project_id)

@@ -1084,7 +1084,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         #{clip.index_num + 1}
                       </span>
                       {scorePct != null && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#18181B] text-[11px] font-bold text-black flex items-center gap-0.5">
+                        <span className="px-1.5 py-0.5 rounded bg-[#FAFAFA] text-[11px] font-bold text-[#09090B] flex items-center gap-0.5 shadow-sm">
                           <Flame className="w-3 h-3" /> {scorePct}
                         </span>
                       )}

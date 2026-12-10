@@ -509,10 +509,12 @@ class StreamerPoller:
         db: StudioDB,
         jobs: JobManager,
         tick_sec: float = 30.0,
+        is_busy: Callable[[], bool] | None = None,
     ) -> None:
         self.db = db
         self.jobs = jobs
         self.tick_sec = max(5.0, float(tick_sec))
+        self.is_busy = is_busy
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -536,7 +538,8 @@ class StreamerPoller:
             return
         while not self._stop.is_set():
             try:
-                check_all_streamers(self.db, self.jobs, due_only=True)
+                if self.is_busy is None or not self.is_busy():
+                    check_all_streamers(self.db, self.jobs, due_only=True)
             except Exception:
                 log.exception("Сбой фоновой проверки стримеров")
             if self._stop.wait(self.tick_sec):

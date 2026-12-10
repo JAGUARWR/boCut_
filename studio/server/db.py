@@ -63,7 +63,7 @@ class StudioDB:
                 raise IsADirectoryError(f"Путь к БД указывает на каталог: {resolved}")
             _verify_dir_writable(resolved.parent)
             self.db_path = resolved
-            self._init_schema()
+            self._init()
         except Exception as exc:
             fallback = (runtime.user_data_dir().expanduser().resolve() / "studio.db")
             if custom_requested and fallback != resolved:
@@ -78,7 +78,7 @@ class StudioDB:
                         raise IsADirectoryError(f"Путь к БД указывает на каталог: {fallback}")
                     _verify_dir_writable(fallback.parent)
                     self.db_path = fallback
-                    self._init_schema()
+                    self._init()
                     return
                 except Exception as fb_exc:
                     raise sqlite3.OperationalError(
@@ -99,13 +99,23 @@ class StudioDB:
                 raise sqlite3.OperationalError(f"Путь указывает на каталог: {self.db_path}")
             conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
             return conn
         except sqlite3.OperationalError as exc:
             raise sqlite3.OperationalError(
                 f"Не удалось открыть базу данных: {self.db_path} — {exc}"
             ) from exc
+
+    def _init(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            finally:
+                conn.close()
+        self._init_schema()
 
     @contextmanager
     def _tx(self):

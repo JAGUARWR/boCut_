@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -37,7 +37,10 @@ export const ClipPlayerModal: React.FC<Props> = ({
   onOpenSendToBot,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const readyClips = clips.filter((c) => c.status === "ready");
+  const readyClips = useMemo(
+    () => clips.filter((c) => c.status === "ready"),
+    [clips]
+  );
   const idx = readyClips.findIndex((c) => c.id === clipId);
   const clip = idx >= 0 ? readyClips[idx] : null;
 

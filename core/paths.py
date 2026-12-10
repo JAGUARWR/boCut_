@@ -404,6 +404,14 @@ def projects_root_dir() -> Path:
     return OUTPUT_DIR / "studio_projects"
 
 
+def downloads_dir() -> Path:
+    """Папка автономных загрузок вкладки «Загрузчик» (OUTPUT_DIR/downloads)."""
+    env_dir = runtime.clean_path_str(os.environ.get("BOCUT_DOWNLOADS_DIR"))
+    d = Path(env_dir) if env_dir else (OUTPUT_DIR / "downloads")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def allocate_project_dir(desired_name: str, base_root: Path | None = None) -> Path:
     """Создаёт и возвращает уникальную папку проекта на диске (внутри data/projects/<имя>/)."""
     root = base_root if base_root is not None else projects_root_dir()

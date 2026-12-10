@@ -148,7 +148,7 @@ export const SendToBotModal: React.FC<Props> = ({
 
         <div className="p-5 overflow-y-auto space-y-4">
           {error && (
-            <div className="rounded-xl bg-[#18181B] border border-white/[0.07] px-3.5 py-2.5 text-xs text-[#D4D4D8] hover:text-[#E57373] flex items-center justify-between gap-2">
+            <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-3.5 py-2.5 text-xs text-[#E57373] flex items-center justify-between gap-2">
               <span>{error}</span>
               {(error.includes("TG_BOT_TOKEN") || error.includes("TG_ALLOWED_USER_IDS")) && (
                 <button

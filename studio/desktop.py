@@ -750,9 +750,18 @@ def main() -> None:
             webview.start(icon=str(icon) if icon.is_file() else None)
         finally:
             server.should_exit = True
+            jobs_mgr = getattr(fastapi_app.state, "jobs", None)
+            if jobs_mgr is not None and hasattr(jobs_mgr, "stop_all_active_processes"):
+                try:
+                    jobs_mgr.stop_all_active_processes()
+                except Exception:
+                    pass
             bot_proc = getattr(fastapi_app.state, "bot_proc", None)
             if bot_proc is not None and bot_proc.poll() is None:
-                bot_proc.terminate()
+                try:
+                    bot_proc.terminate()
+                except Exception:
+                    pass
     except Exception as exc:
         tb = traceback.format_exc()
         logging.getLogger("studio").error("Критическая ошибка Studio:\n%s", tb)

@@ -48,6 +48,9 @@ def _find_binary(name: str) -> str | None:
 
 def run_hidden(args: list[str], **kwargs) -> subprocess.CompletedProcess:
     opts = {**runtime.subprocess_hidden_kwargs(), **kwargs}
+    if opts.get("text") or opts.get("encoding") or opts.get("universal_newlines"):
+        opts.setdefault("encoding", "utf-8")
+        opts.setdefault("errors", "replace")
     return subprocess.run(args, **opts)
 
 

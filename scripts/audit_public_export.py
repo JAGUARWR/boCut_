@@ -80,17 +80,22 @@ ALLOWED_ABS_PATH_PREFIXES = (
 PATH_CHECK_SKIP_FILES = {"README.md", "CHANGELOG.md", "scripts/audit_public_export.py"}
 
 
-def _private_markers() -> list[str]:
-    """Реальные пути этой машины: домашняя директория и корень рабочего репозитория."""
-    markers = []
-    for p in (Path.home(), REPO_ROOT):
-        raw = str(p).strip().lower()
-        if len(raw) > 6:
-            markers.append(raw)
-    return markers
+def _private_marker_specs() -> list[tuple[str, re.Pattern[str], bool]]:
+    """Реальные пути этой машины: (raw_lower, boundary_regex, is_repo_root)."""
+    specs: list[tuple[str, re.Pattern[str], bool]] = []
+    seen: set[str] = set()
+    for p, is_repo in ((Path.home(), False), (REPO_ROOT, True)):
+        raw = str(p).strip().lower().rstrip("\\/")
+        if len(raw) > 6 and raw not in seen:
+            seen.add(raw)
+            # Требуем границу пути/токена, чтобы D:\bocut не матчился как подстрока D:\boCut_build.
+            pat = re.compile(rf"{re.escape(raw)}(?=[\\/'\"\s`:;,\)]|$)", re.IGNORECASE)
+            specs.append((raw, pat, is_repo))
+    return specs
 
 
-PRIVATE_MARKERS = _private_markers()
+PRIVATE_MARKER_SPECS = _private_marker_specs()
+PRIVATE_MARKERS = [m[0] for m in PRIVATE_MARKER_SPECS]
 
 # --- Бинарники и артефакты сборки (аудит C-3) ---------------------------------
 BINARY_SIZE_LIMIT = 2 * 1024 * 1024
@@ -110,6 +115,15 @@ def export_files() -> list[Path]:
     return files
 
 
+def _is_allowed_abs_path(raw_match: str) -> bool:
+    # В исходниках пути записаны с экранированным слэшем (D:\\clips_data):
+    # схлопываем повторы, чтобы сравнение с allowlist было честным.
+    candidate = re.sub(r"\\+", r"\\", raw_match).strip().rstrip("\\").rstrip(".,;)").lower()
+    if len(candidate) < 4:
+        return True
+    return candidate.startswith(ALLOWED_ABS_PATH_PREFIXES)
+
+
 def check_personal_paths(rel: str, text: str, violations: list[str]) -> None:
     """Ищет личные/абсолютные пути Windows построчно.
 
@@ -122,22 +136,27 @@ def check_personal_paths(rel: str, text: str, violations: list[str]) -> None:
     is_test = rel.startswith("tests/")
     private_re = TEST_PRIVATE_PATH_RE if is_test else PRIVATE_PATH_RE
     for line_no, line in enumerate(text.splitlines(), 1):
-        low = line.lower()
-        if any(marker in low for marker in PRIVATE_MARKERS):
+        abs_matches = list(ABS_WIN_PATH_RE.finditer(line))
+        # Личный домашний каталог разработчика проверяем всегда; маркер REPO_ROOT
+        # не блокирует задокументированные пути из ALLOWED_ABS_PATH_PREFIXES (D:\boCut).
+        matched_private_marker = False
+        for raw_marker, marker_re, is_repo in PRIVATE_MARKER_SPECS:
+            if is_repo and raw_marker in ALLOWED_ABS_PATH_PREFIXES:
+                continue
+            if not marker_re.search(line):
+                continue
             violations.append(f"ПУТЬ ЭТОЙ МАШИНЫ в {rel}:{line_no}: {line.strip()[:90]}")
+            matched_private_marker = True
+            break
+        if matched_private_marker:
             continue
         if private_re.search(line):
             violations.append(f"ЛИЧНЫЙ ПУТЬ РАЗРАБОТЧИКА в {rel}:{line_no}: {line.strip()[:90]}")
             continue
         if is_test:
             continue
-        for m in ABS_WIN_PATH_RE.finditer(line):
-            # В исходниках пути записаны с экранированным слэшем (D:\\clips_data):
-            # схлопываем повторы, чтобы сравнение с allowlist было честным.
-            candidate = re.sub(r"\\+", r"\\", m.group(0)).strip().rstrip("\\").rstrip(".,;)").lower()
-            if len(candidate) < 4:
-                continue
-            if candidate.startswith(ALLOWED_ABS_PATH_PREFIXES):
+        for m in abs_matches:
+            if _is_allowed_abs_path(m.group(0)):
                 continue
             violations.append(f"АБСОЛЮТНЫЙ ПУТЬ WINDOWS в {rel}:{line_no}: {m.group(0)[:70]}")
 
