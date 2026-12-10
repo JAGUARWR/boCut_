@@ -432,8 +432,8 @@ def build_filter_complex(
         )
         parts.append("[fr_bg][fr_fg]overlay=(W-w)/2:(H-h)/2[fr_top]")
         parts.append(
-            f"[{int(retention_input_idx)}:v]scale=1080:{bot_h}:force_original_aspect_ratio=increase,"
-            f"crop=1080:{bot_h},setsar=1[fr_bot]"
+            f"[{int(retention_input_idx)}:v]scale=1080:{bot_h}:force_original_aspect_ratio=decrease,"
+            f"pad=1080:{bot_h}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[fr_bot]"
         )
         parts.append("[fr_top][fr_bot]vstack=inputs=2[base]")
     elif eff_mode == "full_retention":
@@ -463,8 +463,8 @@ def build_filter_complex(
                 f"crop=1080:{h_top},setsar=1[top_ret]"
             )
         parts.append(
-            f"[{int(retention_input_idx)}:v]scale=1080:{h_bot}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop=1080:{h_bot},setsar=1[bot_ret]"
+            f"[{int(retention_input_idx)}:v]scale=1080:{h_bot}:force_original_aspect_ratio=decrease:flags=bicubic,"
+            f"pad=1080:{h_bot}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[bot_ret]"
         )
         chain = "[top_ret][bot_ret]vstack=inputs=2"
         if split is not None and split.separator:

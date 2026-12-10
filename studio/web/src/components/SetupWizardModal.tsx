@@ -71,6 +71,7 @@ export const SetupWizardModal: React.FC<Props> = ({
   const [presetSavedMsg, setPresetSavedMsg] = useState("");
   const [sampleHookText, setSampleHookText] = useState("Почему этот момент все пересматривают?");
   const [localRetentions, setLocalRetentions] = useState<RetentionVideoItem[] | null>(null);
+  const [previewRetention, setPreviewRetention] = useState<string>("");
 
   useEffect(() => {
     if (!open) return;
@@ -87,6 +88,7 @@ export const SetupWizardModal: React.FC<Props> = ({
     setSavingPreset(false);
     setPresetName("");
     setLocalRetentions(null);
+    setPreviewRetention("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -184,6 +186,12 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   const retentionList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
   const retentionVer = assets?.retention_preview_version || "1";
+  const activePreviewRetention =
+    previewRetention ||
+    (Array.isArray(draft.retention_videos) && draft.retention_videos.length > 0
+      ? String(draft.retention_videos[0] || "")
+      : "") ||
+    String(draft.retention_preset || "");
   const retentionsList = Array.isArray(localRetentions)
     ? localRetentions
     : Array.isArray(assets?.retentions)
@@ -344,6 +352,8 @@ export const SetupWizardModal: React.FC<Props> = ({
                       retentionHeightPct={draft.retention_height_pct ?? 50}
                       retentions={retentionsList}
                       presets={assets?.retention_presets || []}
+                      previewKey={activePreviewRetention}
+                      onPreviewChange={setPreviewRetention}
                       cropMode={draft.crop_mode}
                       onChange={patch}
                       onRetentionsUpdated={setLocalRetentions}
@@ -761,11 +771,11 @@ export const SetupWizardModal: React.FC<Props> = ({
                               : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
                           }`}
                         >
-                          <div className="h-12 rounded-lg overflow-hidden bg-[#09090B] mb-1.5">
+                          <div className="h-12 rounded-lg overflow-hidden bg-[#0A0C10] mb-1.5 flex items-center justify-center">
                             <img
                               src={`/api/retention/preview/${encodeURIComponent(rp.id)}?v=${retentionVer}`}
                               alt={rp.name}
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-contain"
                             />
                           </div>
                           <div className="text-[11px] font-medium truncate text-[#F3F4F6]">{rp.name}</div>
@@ -1092,7 +1102,13 @@ export const SetupWizardModal: React.FC<Props> = ({
           {/* Right: Live 9:16 Preview */}
           <div className="p-6 bg-[#09090B] flex flex-col items-center justify-center">
             <div className="text-xs font-medium text-[#9CA3AF] mb-3">Предпросмотр макета 9:16</div>
-            <ClipLivePreview config={draft} assets={effectiveAssets} sampleHookText={sampleHookText} onChange={patch} />
+            <ClipLivePreview
+              config={draft}
+              assets={effectiveAssets}
+              sampleHookText={sampleHookText}
+              previewRetention={previewRetention || undefined}
+              onChange={patch}
+            />
           </div>
         </div>
 

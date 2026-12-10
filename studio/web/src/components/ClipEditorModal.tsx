@@ -78,6 +78,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   const [fragOffset, setFragOffset] = useState(0);
   const [words, setWords] = useState<ClipWord[]>([]);
   const [overrides, setOverrides] = useState<Partial<StudioConfig>>({});
+  const [previewRetention, setPreviewRetention] = useState<string>("");
   const [frames, setFrames] = useState<string[]>([]);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [sourceVideoUrl, setSourceVideoUrl] = useState<string | null>(null);
@@ -103,6 +104,7 @@ export const ClipEditorModal: React.FC<Props> = ({
     setSelectedWordIdx(null);
     setEditingWordIdx(null);
     setPlaying(false);
+    setPreviewRetention("");
 
     api
       .getClipEditor(clipId)
@@ -637,19 +639,81 @@ export const ClipEditorModal: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {String(overrides.crop_mode ?? globalConfig.crop_mode) === "full_retention" && (
-                  <RetentionVideoControls
-                    compact
-                    retentionVideo={String(overrides.retention_video ?? globalConfig.retention_video ?? "random")}
-                    retentionVideos={overrides.retention_videos ?? globalConfig.retention_videos}
-                    retentionHeightPct={Number(overrides.retention_height_pct ?? globalConfig.retention_height_pct ?? 50)}
-                    retentions={assets?.retentions || []}
-                    presets={assets?.retention_presets || []}
-                    cropMode={String(overrides.crop_mode ?? globalConfig.crop_mode ?? "blur")}
-                    onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
-                    onRetentionsUpdated={onRetentionsUpdated}
-                  />
-                )}
+                {String(overrides.crop_mode ?? globalConfig.crop_mode) === "full_retention" && (() => {
+                  const effRetVideos = overrides.retention_videos ?? globalConfig.retention_videos;
+                  const effRetVideo = String(overrides.retention_video ?? globalConfig.retention_video ?? "random");
+                  const effRetPreset = String(overrides.retention_preset ?? globalConfig.retention_preset ?? "");
+                  const effPct = Math.max(35, Math.min(65, Math.round(Number(overrides.retention_height_pct ?? globalConfig.retention_height_pct ?? 50))));
+                  const activePreview =
+                    previewRetention ||
+                    (Array.isArray(effRetVideos) && effRetVideos.length > 0 ? String(effRetVideos[0] || "") : "") ||
+                    effRetPreset ||
+                    (effRetVideo !== "random" ? effRetVideo : "");
+                  const presets = assets?.retention_presets || [];
+                  const isPresetPreview = presets.some((rp) => rp.id === activePreview);
+                  const customItem = (assets?.retentions || []).find((rt) => rt.name === activePreview);
+                  const retVer = assets?.retention_preview_version || "1";
+                  return (
+                    <div className="space-y-2">
+                      <RetentionVideoControls
+                        compact
+                        retentionVideo={effRetVideo}
+                        retentionVideos={effRetVideos}
+                        retentionHeightPct={effPct}
+                        retentions={assets?.retentions || []}
+                        presets={presets}
+                        previewKey={activePreview}
+                        onPreviewChange={setPreviewRetention}
+                        cropMode={String(overrides.crop_mode ?? globalConfig.crop_mode ?? "blur")}
+                        onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                        onRetentionsUpdated={onRetentionsUpdated}
+                      />
+                      {activePreview && (
+                        <div className="p-2 rounded-xl bg-[#09090B] border border-white/[0.08] flex items-center gap-3">
+                          <div className="w-[72px] aspect-[9/16] rounded-lg overflow-hidden bg-[#12151C] border border-white/[0.1] flex flex-col shrink-0">
+                            <div
+                              style={{ height: `${100 - effPct}%` }}
+                              className="border-b border-white/10 flex items-center justify-center text-[8px] text-[#9CA3AF]"
+                            >
+                              {100 - effPct}%
+                            </div>
+                            <div
+                              style={{ height: `${effPct}%` }}
+                              className="bg-[#0A0C10] flex items-center justify-center overflow-hidden"
+                            >
+                              {isPresetPreview ? (
+                                <img
+                                  key={activePreview}
+                                  src={`/api/retention/preview/${encodeURIComponent(activePreview)}?size=hd&v=${retVer}`}
+                                  alt={activePreview}
+                                  className="w-full h-full object-contain"
+                                />
+                              ) : (
+                                <video
+                                  key={customItem?.url || activePreview}
+                                  src={customItem?.url || `/api/retentions/${encodeURIComponent(activePreview)}`}
+                                  muted
+                                  loop
+                                  autoPlay
+                                  playsInline
+                                  className="w-full h-full object-contain"
+                                />
+                              )}
+                            </div>
+                          </div>
+                          <div className="min-w-0 text-[11px] text-[#9CA3AF]">
+                            <div className="text-[#F3F4F6] font-medium truncate">
+                              Превью: {presets.find((p) => p.id === activePreview)?.name || activePreview}
+                            </div>
+                            <div className="text-[10px] text-[#6B7280] mt-0.5">
+                              Высота залипалки {effPct}% (только предпросмотр)
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <BannerControls
                   compact

@@ -8,6 +8,7 @@ interface Props {
   assets: AssetsInfo | null;
   compact?: boolean;
   sampleHookText?: string;
+  previewRetention?: string;
   onChange?: (patch: Partial<StudioConfig>) => void;
 }
 
@@ -20,7 +21,7 @@ const ACCENT_HEX: Record<string, string> = {
   "Красный": "#F87171",
 };
 
-export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = false, sampleHookText, onChange }) => {
+export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = false, sampleHookText, previewRetention, onChange }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [draggingBadge, setDraggingBadge] = useState(false);
   const [draggingBanner, setDraggingBanner] = useState(false);
@@ -50,7 +51,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
   const selectedRetList = Array.isArray(config.retention_videos)
     ? config.retention_videos.filter((x) => typeof x === "string" && Boolean(x))
     : [];
-  const retKey = String(selectedRetList[0] || config.retention_video || "random").trim();
+  const retKey = String(previewRetention || selectedRetList[0] || config.retention_video || "random").trim();
   const retPresetId = presetList.some((p) => p.id === retKey)
     ? retKey
     : !retKey || retKey === "random"
@@ -446,7 +447,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
               </div>
               <div
                 style={{ height: `${retHeightPct}%` }}
-                className="relative bg-[#0E1015] flex items-center justify-center overflow-hidden"
+                className="relative bg-[#0A0C10] flex items-center justify-center overflow-hidden"
               >
                 {retVideoUrl ? (
                   <video
@@ -456,7 +457,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                     loop
                     autoPlay
                     playsInline
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-contain"
                     onError={(e) => {
                       (e.currentTarget as HTMLVideoElement).style.display = "none";
                     }}
@@ -466,7 +467,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                     key={retPreviewUrl}
                     src={retPreviewUrl}
                     alt={retPreset?.name || "Базовая залипалка"}
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-contain"
                     onError={(e) => {
                       (e.currentTarget as HTMLImageElement).style.display = "none";
                     }}
@@ -479,6 +480,11 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                 <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[10px] text-[#D1D5DB] tabular-nums">
                   {retHeightPct}%
                 </span>
+                {(retPreset?.name || (!retPresetId && retVideoUrl && retKey !== "random")) && (
+                  <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 max-w-[90%] truncate px-2 py-0.5 rounded bg-black/70 border border-white/10 text-[10px] text-[#E5E7EB]">
+                    {retPreset?.name || retKey}
+                  </span>
+                )}
               </div>
             </>
           ) : isSplitCam ? (
@@ -523,12 +529,12 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                   <div className="text-[10px] text-[#6B7280] mt-0.5">Верхняя половина 9:16</div>
                 </div>
               </div>
-              <div className="h-1/2 relative bg-[#10131A] flex items-center justify-center overflow-hidden">
+              <div className="h-1/2 relative bg-[#0A0C10] flex items-center justify-center overflow-hidden">
                 {config.retention_preset && (
                   <img
-                    src={`/api/retention/preview/${encodeURIComponent(config.retention_preset)}?v=${retentionVer}`}
+                    src={`/api/retention/preview/${encodeURIComponent(config.retention_preset)}?size=hd&v=${retentionVer}`}
                     alt={retention?.name || config.retention_preset}
-                    className="w-full h-full object-cover opacity-80"
+                    className="w-full h-full object-contain opacity-90"
                     onError={(e) => {
                       (e.currentTarget as HTMLImageElement).style.display = "none";
                     }}
