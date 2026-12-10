@@ -16,7 +16,7 @@ import {
 import { api } from "../api";
 import type { AssetsInfo, Clip, ClipWord, StudioConfig } from "../types";
 import { isProfaneRu } from "../utils/profanity";
-import { normalizeStudioConfig } from "../utils/configNorm";
+import { EMPTY_RETENTION, isRetentionMode, normalizeStudioConfig } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
@@ -607,12 +607,15 @@ export const ClipEditorModal: React.FC<Props> = ({
                     <label className="block text-[11px] text-slate-400 mb-1">Кроп</label>
                     <select
                       value={String(overrides.crop_mode ?? globalConfig.crop_mode)}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const mode = e.target.value as StudioConfig["crop_mode"];
                         setOverrides((prev) => ({
                           ...prev,
-                          crop_mode: e.target.value as StudioConfig["crop_mode"],
-                        }))
-                      }
+                          crop_mode: mode,
+                          ...(isRetentionMode(mode) ? {} : EMPTY_RETENTION),
+                        }));
+                        if (!isRetentionMode(mode)) setPreviewRetention("");
+                      }}
                       className="w-full px-2 py-1.5 rounded-lg bg-[#111113] border border-white/[0.07] text-xs text-slate-100"
                     >
                       <option value="auto">Умный кроп</option>
@@ -639,13 +642,22 @@ export const ClipEditorModal: React.FC<Props> = ({
                       <option value="Выкл">Выкл</option>
                     </select>
                   </div>
+                  {isRetentionMode(String(overrides.crop_mode ?? globalConfig.crop_mode)) && (
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">Залипалка</label>
                     <select
                       value={String(overrides.retention_preset ?? globalConfig.retention_preset ?? "")}
-                      onChange={(e) =>
-                        setOverrides((prev) => ({ ...prev, retention_preset: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        const preset = e.target.value;
+                        setOverrides((prev) => ({
+                          ...prev,
+                          retention_preset: preset,
+                          retention_videos: [],
+                          retention_video: "",
+                          retention_enabled: Boolean(preset),
+                        }));
+                        if (!preset) setPreviewRetention("");
+                      }}
                       className="w-full px-2 py-1.5 rounded-lg bg-[#111113] border border-white/[0.07] text-xs text-slate-100"
                     >
                       <option value="">Без залипалки</option>
@@ -656,6 +668,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                       ))}
                     </select>
                   </div>
+                  )}
                 </div>
 
                 {previewConfig.sub_style !== "Выкл" && (() => {
@@ -704,16 +717,18 @@ export const ClipEditorModal: React.FC<Props> = ({
                   );
                 })()}
 
-                {String(overrides.crop_mode ?? safeGlobal.crop_mode) === "full_retention" && (() => {
+                {isRetentionMode(String(overrides.crop_mode ?? safeGlobal.crop_mode)) && (() => {
                   const effRetVideos = overrides.retention_videos ?? safeGlobal.retention_videos;
                   const effRetVideo = String(overrides.retention_video ?? safeGlobal.retention_video ?? "random");
                   const effRetPreset = String(overrides.retention_preset ?? safeGlobal.retention_preset ?? "");
+                  const effEnabled = (overrides.retention_enabled ?? safeGlobal.retention_enabled) !== false;
                   const effPct = Math.max(35, Math.min(65, Math.round(Number(overrides.retention_height_pct ?? safeGlobal.retention_height_pct ?? 50))));
-                  const activePreview =
-                    previewRetention ||
-                    (Array.isArray(effRetVideos) && effRetVideos.length > 0 ? String(effRetVideos[0] || "") : "") ||
-                    effRetPreset ||
-                    (effRetVideo !== "random" ? effRetVideo : "");
+                  const activePreview = effEnabled
+                    ? previewRetention ||
+                      (Array.isArray(effRetVideos) && effRetVideos.length > 0 ? String(effRetVideos[0] || "") : "") ||
+                      effRetPreset ||
+                      (effRetVideo !== "random" ? effRetVideo : "")
+                    : "";
                   const presets = assets?.retention_presets || [];
                   return (
                     <RetentionVideoControls
@@ -726,13 +741,16 @@ export const ClipEditorModal: React.FC<Props> = ({
                       previewKey={activePreview}
                       onPreviewChange={setPreviewRetention}
                       cropMode={String(overrides.crop_mode ?? safeGlobal.crop_mode ?? "blur")}
+                      retentionEnabled={effEnabled}
                       onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
                       onRetentionsUpdated={onRetentionsUpdated}
                     />
                   );
                 })()}
 
-                {String(overrides.crop_mode ?? globalConfig.crop_mode) !== "full_retention" &&
+                {isRetentionMode(String(overrides.crop_mode ?? globalConfig.crop_mode)) &&
+                  String(overrides.crop_mode ?? globalConfig.crop_mode) !== "full_retention" &&
+                  (overrides.retention_enabled ?? globalConfig.retention_enabled) !== false &&
                   (Boolean(overrides.retention_preset ?? globalConfig.retention_preset) ||
                     (Array.isArray(overrides.retention_videos ?? globalConfig.retention_videos) &&
                       (overrides.retention_videos ?? globalConfig.retention_videos)!.length > 0)) && (() => {

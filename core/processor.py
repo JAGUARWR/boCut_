@@ -394,6 +394,34 @@ def resolve_retention_video_for_clip(
     return paths.resolve_retention_path(raw)
 
 
+# Режимы кадра, в которых залипалка вообще имеет смысл: полный кадр сверху
+# или вебка сверху. В center/blur/auto залипалка — это утечка старого выбора.
+RETENTION_CAPABLE_MODES = frozenset({"full_retention", "split"})
+
+
+def resolve_retention_settings(
+    crop_mode: str,
+    *,
+    enabled: bool = True,
+    preset: str | None = None,
+    videos: list[str] | tuple[str, ...] | None = None,
+    video: str | Path | None = None,
+) -> tuple[str | None, list[str], str]:
+    """Очищает поля залипалки, если она выключена или режим её не поддерживает.
+
+    Единая точка правды для рендера: старые значения пресета/проекта не
+    должны включать залипалку после «Без залипалки» или смены crop_mode.
+    Возвращает (preset, videos, video).
+    """
+    if not enabled or crop_mode not in RETENTION_CAPABLE_MODES:
+        return None, [], ""
+    return (
+        (str(preset).strip() or None) if preset else None,
+        [str(v).strip() for v in (videos or []) if str(v or "").strip()],
+        str(video).strip() if video else "",
+    )
+
+
 def build_filter_complex(
     crop_mode: str,
     banner: BannerSettings | None,
@@ -1140,6 +1168,7 @@ def render_clips(
     retention_video: str | None = None,
     retention_height_pct: int = 50,
     retention_videos: list[str] | None = None,
+    retention_enabled: bool = True,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -1186,6 +1215,15 @@ def render_clips(
             active_preset = "veryfast"
 
     retention_video_path: Path | None = None
+    # Явно выключенная залипалка и режимы без нижней зоны не должны тянуть
+    # старые поля конфига в рендер.
+    retention_preset, retention_videos, retention_video = resolve_retention_settings(
+        crop_mode,
+        enabled=retention_enabled,
+        preset=retention_preset,
+        videos=retention_videos,
+        video=retention_video,
+    )
     max_seg_dur = max((s.duration for s in segments), default=30.0)
     if crop_mode == "split" and split is not None:
         _, zone_h = split_heights(split.cam_pct)
@@ -1224,7 +1262,7 @@ def render_clips(
         resolve_retention_videos_pool(
             retention_videos, shuffle=True, preset_renderer=_render_preset_clip
         )
-        if crop_mode == "full_retention" and retention_videos
+        if retention_videos
         else None
     )
     results: dict[int, Path] = {}
@@ -1306,20 +1344,16 @@ def render_clips(
             raw_sub = subtitle_paths[index] if subtitle_paths else None
             safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(raw_sub)
             safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
-            clip_ret_video: Path | None = retention_video_path
-            if mode_i == "full_retention":
-                clip_ret_video = resolve_retention_video_for_clip(
-                    retention_video,
-                    retention_videos,
-                    clip_index=index,
-                    shuffled_pool=shuffled_ret_pool,
-                )
-                if clip_ret_video is None:
-                    # Пользовательских файлов нет — подставляем базовую залипалку,
-                    # чтобы низ кадра не оставался пустым.
-                    clip_ret_video = retention_video_path
-                if clip_ret_video is None:
-                    log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
+            # Пользовательский мультивыбор приоритетнее одиночного пресета
+            # во всех режимах, а не только в full_retention.
+            clip_ret_video = resolve_retention_video_for_clip(
+                retention_video,
+                retention_videos,
+                clip_index=index,
+                shuffled_pool=shuffled_ret_pool,
+            ) or retention_video_path
+            if mode_i == "full_retention" and clip_ret_video is None:
+                log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
             cmd = build_command(
                 ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
                 subtitles=safe_sub,

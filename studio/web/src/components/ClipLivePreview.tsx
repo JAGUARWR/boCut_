@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { authHeaders } from "../api";
 import type { AssetsInfo, StudioConfig } from "../types";
-import { safeNum } from "../utils/configNorm";
+import { hasRetentionSelection, isRetentionMode, safeNum } from "../utils/configNorm";
 
 interface Props {
   config: StudioConfig;
@@ -61,31 +61,38 @@ export const ClipLivePreview: React.FC<Props> = ({
     ACCENT_HEX[config.sub_accent] ||
     "#FACC15";
 
-  const retention = (assets?.retention_presets || []).find(
-    (r) => r.id === config.retention_preset
-  );
-  const hasRetention = Boolean(config.retention_preset);
-  const isFullRetention = config.crop_mode === "full_retention";
+  const retentionMode = isRetentionMode(config.crop_mode);
+  const retentionEnabled = config.retention_enabled !== false;
+  const hasRetention = retentionEnabled && retentionMode && hasRetentionSelection(config);
+  const retention = hasRetention
+    ? (assets?.retention_presets || []).find((r) => r.id === config.retention_preset)
+    : undefined;
+  const isFullRetention = config.crop_mode === "full_retention" && hasRetention;
   const retHeightPct = Math.max(35, Math.min(65, Math.round(safeNum(config.retention_height_pct, 50))));
   const retList = Array.isArray(assets?.retentions) ? assets.retentions : [];
   const presetList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
   const selectedRetList = Array.isArray(config.retention_videos)
     ? config.retention_videos.filter((x) => typeof x === "string" && Boolean(x))
     : [];
-  const retKey = String(previewRetention || selectedRetList[0] || config.retention_video || "random").trim();
+  const legacySingle =
+    config.retention_video && config.retention_video !== "random" ? config.retention_video : "";
+  const retKey = String(
+    (retentionEnabled && retentionMode ? previewRetention : "") ||
+      selectedRetList[0] ||
+      legacySingle ||
+      config.retention_preset ||
+      ""
+  ).trim();
   const retPresetId = presetList.some((p) => p.id === retKey)
     ? retKey
-    : !retKey || retKey === "random"
+    : !retKey
       ? String(config.retention_preset || "")
       : "";
   const retPreset = presetList.find((p) => p.id === retPresetId);
-  const retVideoUrl =
-    retPresetId
-      ? undefined
-      : retKey === "random"
-        ? retList[0]?.url
-        : retList.find((r) => r.name === retKey)?.url ||
-          (retKey && retKey !== "random" ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
+  const retVideoUrl = retPresetId
+    ? undefined
+    : retList.find((r) => r.name === retKey)?.url ||
+      (retKey ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
   const retPreviewUrl = retPresetId
     ? `/api/retention/preview/${encodeURIComponent(retPresetId)}?size=hd&v=${assets?.retention_preview_version || "1"}`
     : undefined;

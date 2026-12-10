@@ -99,6 +99,7 @@ class JobConfig:
     retention_video: str = ""
     retention_videos: list[str] = field(default_factory=list)
     retention_height_pct: int = 50
+    retention_enabled: bool = True
     audio_stream_index: int | None = None
     movie_autocrop: bool = False
     movie_split_mode: str = "highlights"  # highlights | parts
@@ -774,5 +775,6 @@ def run_job(
         retention_video=config.retention_video,
         retention_videos=list(config.retention_videos or []),
         retention_height_pct=config.retention_height_pct,
+        retention_enabled=config.retention_enabled,
     )
     return JobResult(paths=results, metas=metas, temp_files=temp_files, duration=duration)

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Eye, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { RetentionPreset, RetentionVideoItem, StudioConfig } from "../types";
-import { safeNum } from "../utils/configNorm";
+import { EMPTY_RETENTION, safeNum } from "../utils/configNorm";
 
 interface Props {
   retentionVideo: string;
@@ -15,6 +15,8 @@ interface Props {
   onPreviewChange?: (key: string) => void;
   /** Текущая раскладка: в full_retention нельзя оставлять пустой низ кадра. */
   cropMode?: string;
+  /** Явно выключенная залипалка не должна автоподставлять базовый стиль. */
+  retentionEnabled?: boolean;
   onChange: (patch: Partial<StudioConfig>) => void;
   onRetentionsUpdated?: (items: RetentionVideoItem[]) => void;
   compact?: boolean;
@@ -35,6 +37,7 @@ export function RetentionVideoControls({
   previewKey,
   onPreviewChange,
   cropMode,
+  retentionEnabled = true,
   onChange,
   onRetentionsUpdated,
   compact = false,
@@ -80,9 +83,13 @@ export function RetentionVideoControls({
 
   const applySelection = (next: string[]) => {
     const presetId = next.find((name) => safePresets.some((p) => p.id === name)) || "";
+    // Выбор всегда перезаписывает оба поля: иначе старый пресет остаётся
+    // в приоритете после переключения на свои файлы (и наоборот).
     onChange({
       retention_videos: next,
-      ...(presetId ? { retention_preset: presetId } : {}),
+      retention_preset: presetId,
+      retention_enabled: next.length > 0,
+      ...(next.length > 0 ? {} : { retention_video: "" }),
     });
   };
 
@@ -95,15 +102,18 @@ export function RetentionVideoControls({
   const selectAll = () => applySelection(items.map((r) => r.key));
 
   const clearAll = () => {
-    onChange({ retention_videos: [], retention_preset: "", retention_video: "random" });
+    onChange({ ...EMPTY_RETENTION });
+    onPreviewChange?.("");
   };
 
   // «Из коробки»: включили «Фулл + Залипалка» и ничего не выбрали — берём базовый стиль.
+  // После явного «Без залипалки» (retentionEnabled === false) не навязываем его снова.
   useEffect(() => {
+    if (retentionEnabled === false) return;
     if (cropMode !== "full_retention" || selectedList.length > 0 || !firstPresetId) return;
-    onChange({ retention_videos: [firstPresetId], retention_preset: firstPresetId });
+    onChange({ retention_videos: [firstPresetId], retention_preset: firstPresetId, retention_enabled: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cropMode, selectedList.length, firstPresetId]);
+  }, [cropMode, selectedList.length, firstPresetId, retentionEnabled]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -142,8 +152,10 @@ export function RetentionVideoControls({
         onPreviewChange?.("");
       }
       onChange({
+        ...EMPTY_RETENTION,
         retention_videos: next,
-        ...(retentionVideo === name ? { retention_video: "random" } : {}),
+        retention_preset: next.find((x) => safePresets.some((p) => p.id === x)) || "",
+        retention_enabled: next.length > 0,
       });
     } catch (error) {
       setErr(error instanceof Error ? error.message : "Ошибка удаления");
