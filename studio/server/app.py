@@ -1844,7 +1844,7 @@ def create_app(
 
         state = cuda_installer.get_state()
         has_gpu = cuda_installer.has_nvidia_gpu()
-        missing = transcriber._cuda_runtime_problem()
+        missing = transcriber._cuda_runtime_problem() if has_gpu else None
         return {
             "has_nvidia_gpu": has_gpu,
             "cuda_ready": bool(has_gpu and missing is None),
@@ -1863,7 +1863,7 @@ def create_app(
 
         state = cuda_installer.get_state()
         has_gpu = cuda_installer.has_nvidia_gpu()
-        missing = transcriber._cuda_runtime_problem()
+        missing = transcriber._cuda_runtime_problem() if has_gpu else None
         if has_gpu and missing is None:
             return {
                 "ok": True,

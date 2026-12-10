@@ -9,6 +9,8 @@ import contextlib
 import gc
 import os
 import re
+import subprocess
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -823,16 +825,61 @@ def _probe_media_duration(src: Path) -> float:
         return 0.0
 
 
-def _read_chunk_audio(ffmpeg_bin: str, src: Path, start: float, dur: float):
+def _norm_word_token(text: str) -> str:
+    return re.sub(r"[^\w]", "", (text or "").lower())
+
+
+def _dedupe_chunk_boundary(
+    existing_words: list[Word],
+    chunk_words: list[Word],
+    prev_end: float,
+) -> list[Word]:
+    """Фильтрует стык чанков: убирает дубли в [prev_end-0.15..prev_end] и спасает обрезанные на границе слова."""
+    keep_from = prev_end - WHISPER_DEDUPE_MARGIN_SEC
+    tail = [w for w in existing_words[-16:] if w.end >= prev_end - 1.0]
+    last_tail_end = tail[-1].end if tail else 0.0
+
+    def _is_dup(w: Word) -> bool:
+        norm_w = _norm_word_token(w.text)
+        mid = (w.start + w.end) / 2.0
+        for prev in tail:
+            if min(w.end, prev.end) - max(w.start, prev.start) > 0.04:
+                return True
+            norm_p = _norm_word_token(prev.text)
+            if norm_w and norm_w == norm_p and abs(w.start - prev.start) <= 0.35:
+                return True
+            if prev.end >= keep_from and mid <= prev.end - 0.02:
+                return True
+        return False
+
+    kept: list[Word] = []
+    for w in chunk_words:
+        mid = (w.start + w.end) / 2.0
+        if mid < keep_from:
+            # Слово из зоны перекрытия берём только если оно попало точно на срез
+            # (конец >= prev_end - 0.08), предыдущий чанк дотянулся до границы и это не дубль.
+            if tail and w.end >= prev_end - 0.08 and w.start >= last_tail_end - 0.02 and not _is_dup(w):
+                kept.append(w)
+            continue
+        if w.start <= prev_end + 0.5 and _is_dup(w):
+            continue
+        kept.append(w)
+    return kept
+
+
+def _read_chunk_audio(ffmpeg_bin: str, src: Path, start: float, dur: float, cancel_event=None):
     """Декодирует кусок аудио в float32 ~55 МБ (15 мин @ 16 кГц).
 
     Раньше весь файл уходил в faster_whisper.decode_audio() одним массивом на
     891 МиБ. Здесь пик памяти ограничен размером куска, буфер освобождается
-    сразу после конвертации.
+    сразу после конвертации. При передаче cancel_event завершает ffmpeg немедленно.
     """
     import numpy as np
 
     from utils.system_check import run_hidden
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("Транскрибация отменена пользователем")
 
     cmd = [
         ffmpeg_bin, "-nostdin", "-v", "error",
@@ -841,10 +888,57 @@ def _read_chunk_audio(ffmpeg_bin: str, src: Path, start: float, dur: float):
         "-vn", "-ac", "1", "-ar", "16000",
         "-acodec", "pcm_s16le", "-f", "s16le", "pipe:1",
     ]
-    proc = run_hidden(cmd, capture_output=True, timeout=max(180.0, dur))
-    if proc.returncode != 0 or not proc.stdout:
-        return None
-    raw = proc.stdout
+    timeout_s = max(180.0, dur)
+    if cancel_event is None:
+        proc = run_hidden(cmd, capture_output=True, timeout=timeout_s)
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        raw = proc.stdout
+    else:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            **runtime.subprocess_hidden_kwargs(),
+        )
+        chunks_buf: list[bytes] = []
+
+        def _drain() -> None:
+            if proc.stdout is None:
+                return
+            try:
+                while True:
+                    block = proc.stdout.read(256 * 1024)
+                    if not block:
+                        break
+                    chunks_buf.append(block)
+            except Exception:
+                pass
+
+        reader = threading.Thread(target=_drain, daemon=True)
+        reader.start()
+        deadline = time.monotonic() + timeout_s
+        try:
+            while proc.poll() is None:
+                if cancel_event.is_set():
+                    runtime.kill_process_tree(proc)
+                    reader.join(timeout=2.0)
+                    raise CancelledError("Транскрибация отменена пользователем")
+                if time.monotonic() >= deadline:
+                    runtime.kill_process_tree(proc)
+                    reader.join(timeout=2.0)
+                    return None
+                cancel_event.wait(0.1)
+            reader.join(timeout=5.0)
+            if proc.returncode != 0:
+                return None
+            raw = b"".join(chunks_buf)
+            chunks_buf.clear()
+            if not raw:
+                return None
+        finally:
+            if proc.poll() is None:
+                runtime.kill_process_tree(proc)
     chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     del raw
     gc.collect()
@@ -974,6 +1068,7 @@ def transcribe_words(
         total_sec: float | None = None,
         lang: str | None = None,
         announce: bool = True,
+        started_at: float | None = None,
     ) -> tuple[list[Word], object]:
         if announce:
             log(f"Транскрибация речи (faster-whisper · {dev_label})…")
@@ -995,7 +1090,7 @@ def transcribe_words(
         out_words: list[Word] = []
         last_report = 0.0
         last_progress_t = 0.0
-        t0 = time.monotonic()
+        t0 = started_at if started_at is not None else time.monotonic()
         for segment in segments:
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError("Транскрибация отменена пользователем")
@@ -1050,11 +1145,17 @@ def transcribe_words(
         prev_end = 0.0
         chunk_start = 0.0
         index = 0
+        chunk_t0 = time.monotonic()
         while chunk_start < total - 0.05:
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError("Транскрибация отменена пользователем")
             dur = min(WHISPER_CHUNK_SEC, total - chunk_start)
-            chunk_audio = _read_chunk_audio(ffmpeg_bin, src, chunk_start, dur)
+            if cancel_event is None:
+                chunk_audio = _read_chunk_audio(ffmpeg_bin, src, chunk_start, dur)
+            else:
+                chunk_audio = _read_chunk_audio(
+                    ffmpeg_bin, src, chunk_start, dur, cancel_event=cancel_event
+                )
             if chunk_audio is None:
                 raise RuntimeError(f"Не удалось декодировать чанк {index + 1} ({chunk_start:.0f} с)")
             try:
@@ -1066,6 +1167,7 @@ def transcribe_words(
                     total_sec=total,
                     lang=detected_lang,
                     announce=(index == 0),
+                    started_at=chunk_t0,
                 )
             finally:
                 del chunk_audio
@@ -1075,10 +1177,7 @@ def transcribe_words(
                 if detected_lang is None:
                     detected_lang = getattr(info, "language", None)
             if index > 0:
-                # Слова из зоны перекрытия уже отдал предыдущий чанк: берём только те,
-                # чья середина выходит за prev_end с небольшим запасом.
-                keep_from = prev_end - WHISPER_DEDUPE_MARGIN_SEC
-                chunk_words = [w for w in chunk_words if (w.start + w.end) / 2.0 >= keep_from]
+                chunk_words = _dedupe_chunk_boundary(all_words, chunk_words, prev_end)
             all_words.extend(chunk_words)
             prev_end = chunk_start + dur
             log(f"Чанк {index + 1}/{chunk_count} готов: до {_fmt_mmss(prev_end)}")
@@ -1175,7 +1274,10 @@ def transcribe_words(
                 progress=progress, cancel_event=cancel_event,
             )
             _MODELS[cache_key] = model
-            words, info = _run_with_model(model, active_device, effective_input)
+            if use_chunks:
+                words, info = _run_chunked(model, active_device, Path(video_path), media_duration)
+            else:
+                words, info = _run_with_model(model, active_device, effective_input)
     finally:
         if tmp_wav is not None:
             tmp_wav.unlink(missing_ok=True)
