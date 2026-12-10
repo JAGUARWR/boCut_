@@ -413,27 +413,28 @@ def _hf_download_env(endpoint: str | None, proxy: str | None):
     import huggingface_hub.constants as hf_constants
 
     proxy_vars = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
-    saved_env = {k: os.environ.get(k) for k in ("HF_ENDPOINT", *proxy_vars)}
-    saved_endpoint = hf_constants.ENDPOINT
-    try:
-        if endpoint:
-            os.environ["HF_ENDPOINT"] = endpoint
-            hf_constants.ENDPOINT = endpoint
-        if proxy:
-            for k in proxy_vars:
-                os.environ[k] = proxy
-        else:
-            # Прямая попытка: убираем прокси, чтобы huggingface_hub не ушёл через VPN.
-            for k in proxy_vars:
-                os.environ.pop(k, None)
-        yield
-    finally:
-        for k, v in saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
+    with network.HF_ENV_LOCK:
+        saved_env = {k: os.environ.get(k) for k in ("HF_ENDPOINT", *proxy_vars)}
+        saved_endpoint = hf_constants.ENDPOINT
+        try:
+            if endpoint:
+                os.environ["HF_ENDPOINT"] = endpoint
+                hf_constants.ENDPOINT = endpoint
+            if proxy:
+                for k in proxy_vars:
+                    os.environ[k] = proxy
             else:
-                os.environ[k] = v
-        hf_constants.ENDPOINT = saved_endpoint
+                # Прямая попытка: убираем прокси, чтобы huggingface_hub не ушёл через VPN.
+                for k in proxy_vars:
+                    os.environ.pop(k, None)
+            yield
+        finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            hf_constants.ENDPOINT = saved_endpoint
 
 
 def _whisper_download_strategies(proxy: str | None) -> list[tuple[str, str, str | None]]:
@@ -627,7 +628,7 @@ def _load_whisper_model(
 
     # Последовательный перебор маршрутов с таймаутами и логом каждой попытки.
     repo_id = _whisper_repo_id(model_size)
-    proxy = network.resolve_active_proxy()
+    proxy = network.resolve_active_proxy(probe_local=True)
     last_exc: Exception | None = None
     for label, endpoint, use_proxy in _whisper_download_strategies(proxy):
         if cancel_event is not None and cancel_event.is_set():
@@ -1327,7 +1328,6 @@ def _transcribe_with_whisper_cpp_vulkan(
     unregister_process: Callable[[subprocess.Popen], None] | None = None,
 ) -> tuple[list[Word], object]:
     from types import SimpleNamespace
-
     from core import models_manager, vulkan_whisper_installer
 
     log = log or (lambda _m: None)

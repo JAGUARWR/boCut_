@@ -25,6 +25,8 @@ import { RetentionVideoControls } from "./RetentionVideoControls";
 interface Props {
   clipId: string | null;
   globalConfig: StudioConfig;
+  projectConfig?: Partial<StudioConfig> | null;
+  projectSourceMode?: string | null;
   assets?: AssetsInfo | null;
   onClose: () => void;
   onSaved: (clip: Clip, rerendering: boolean) => void;
@@ -57,13 +59,25 @@ function parseMmSsDec(raw: string): number | null {
 export const ClipEditorModal: React.FC<Props> = ({
   clipId,
   globalConfig,
+  projectConfig,
+  projectSourceMode,
   assets,
   onClose,
   onSaved,
   onApplyToAll,
   onRetentionsUpdated,
 }) => {
-  const safeGlobal = useMemo(() => normalizeStudioConfig(globalConfig), [globalConfig]);
+  const safeGlobal = useMemo(
+    () =>
+      normalizeStudioConfig({
+        ...globalConfig,
+        ...(projectConfig || {}),
+        ...(projectSourceMode
+          ? { source_mode: projectSourceMode as StudioConfig["source_mode"] }
+          : {}),
+      }),
+    [globalConfig, projectConfig, projectSourceMode]
+  );
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -166,11 +180,16 @@ export const ClipEditorModal: React.FC<Props> = ({
     }
   };
 
+  const startSecRef = useRef(startSec);
+  startSecRef.current = startSec;
+  const syncSeekRef = useRef(syncSeek);
+  syncSeekRef.current = syncSeek;
+
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !activePlayerUrl) return;
     const onLoaded = () => {
-      syncSeek(startSec);
+      syncSeekRef.current(startSecRef.current);
     };
     v.addEventListener("loadedmetadata", onLoaded);
     return () => v.removeEventListener("loadedmetadata", onLoaded);
@@ -197,8 +216,12 @@ export const ClipEditorModal: React.FC<Props> = ({
       if (playTimeProj < startSec || playTimeProj >= endSec - 0.05) {
         syncSeek(startSec);
       }
-      v.play();
-      setPlaying(true);
+      const playPromise = v.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise.then(() => setPlaying(true)).catch(() => setPlaying(false));
+      } else {
+        setPlaying(true);
+      }
     } else {
       v.pause();
       setPlaying(false);
@@ -338,9 +361,9 @@ export const ClipEditorModal: React.FC<Props> = ({
     setError("");
     try {
       if (rerender) {
-        const isMovies = globalConfig.source_mode === "movies";
+        const isMovies = safeGlobal.source_mode === "movies";
         const mergedOverrides: Partial<StudioConfig> = {
-          ...globalConfig,
+          ...safeGlobal,
           ...overrides,
           ...(isMovies
             ? {}
@@ -579,7 +602,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                 </div>
 
                 {/* Оформление клипа */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-white/[0.07]/70">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-white/[0.07]/70">
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">Кроп</label>
                     <select
@@ -746,14 +769,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                   onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
                 />
 
-                {globalConfig.source_mode === "movies" && (
+                {safeGlobal.source_mode === "movies" && (
                   <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.07] space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-[#F4F4F5]">Плашка «Часть N»</span>
                       <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={(overrides.part_badge_enabled ?? globalConfig.part_badge_enabled) !== false}
+                          checked={(overrides.part_badge_enabled ?? safeGlobal.part_badge_enabled) !== false}
                           onChange={(e) =>
                             setOverrides((prev) => ({
                               ...prev,
@@ -766,13 +789,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                         Показывать
                       </label>
                     </div>
-                    {(overrides.part_badge_enabled ?? globalConfig.part_badge_enabled) !== false && (
+                    {(overrides.part_badge_enabled ?? safeGlobal.part_badge_enabled) !== false && (
                       <div className="grid grid-cols-3 gap-2">
                         <div>
                           <label className="block text-[10px] text-slate-400 mb-1">Текст</label>
                           <input
                             type="text"
-                            value={String(overrides.part_badge_prefix ?? globalConfig.part_badge_prefix ?? "Часть")}
+                            value={String(overrides.part_badge_prefix ?? safeGlobal.part_badge_prefix ?? "Часть")}
                             onChange={(e) =>
                               setOverrides((prev) => ({ ...prev, part_badge_prefix: e.target.value }))
                             }
@@ -784,7 +807,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                           <input
                             type="number"
                             min={1}
-                            value={Number(overrides.part_badge_number ?? globalConfig.part_start_number ?? 1)}
+                            value={Number(overrides.part_badge_number ?? safeGlobal.part_start_number ?? 1)}
                             onChange={(e) =>
                               setOverrides((prev) => ({
                                 ...prev,
@@ -797,14 +820,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                         <div>
                           <div className="flex justify-between text-[10px] text-slate-400 mb-1 tabular-nums">
                             <span>Позиция Y</span>
-                            <span>{Number(overrides.part_badge_y ?? globalConfig.part_badge_y ?? 140)}</span>
+                            <span>{Number(overrides.part_badge_y ?? safeGlobal.part_badge_y ?? 140)}</span>
                           </div>
                           <input
                             type="range"
                             min={40}
                             max={1750}
                             step={10}
-                            value={Number(overrides.part_badge_y ?? globalConfig.part_badge_y ?? 140)}
+                            value={Number(overrides.part_badge_y ?? safeGlobal.part_badge_y ?? 140)}
                             onChange={(e) =>
                               setOverrides((prev) => ({ ...prev, part_badge_y: Number(e.target.value) }))
                             }
@@ -1025,13 +1048,8 @@ export const ClipEditorModal: React.FC<Props> = ({
                           }
                           setSelectedWordIdx(idx);
                           syncSeek(w.start);
-                          if (isSelected) {
-                            setEditingWordIdx(idx);
-                            setEditingWordText(w.word);
-                          } else {
-                            setEditingWordIdx(idx);
-                            setEditingWordText(w.word);
-                          }
+                          setEditingWordIdx(idx);
+                          setEditingWordText(w.word);
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();

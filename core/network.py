@@ -15,10 +15,8 @@ import sys
 import threading
 import urllib.request
 
-LOCAL_PROXY_PORTS: tuple[int, ...] = (7890, 10808, 10809, 2080, 2081, 1080, 8080)
-
-# Общий лок на манипуляции HF_*/PROXY переменными окружения (скачивание моделей).
 HF_ENV_LOCK = threading.Lock()
+LOCAL_PROXY_PORTS: tuple[int, ...] = (7890, 10808, 10809, 2080, 2081, 1080, 8080)
 
 
 def normalize_proxy_url(raw: str | None) -> str | None:

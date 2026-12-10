@@ -283,7 +283,15 @@ def create_app(
     studio_db = db or StudioDB()
     manager = job_manager or JobManager(studio_db)
     exporter = tg_exporter or TgExporter(studio_db)
-    poller = streamers.StreamerPoller(studio_db, manager)
+    poller = streamers.StreamerPoller(
+        studio_db,
+        manager,
+        is_busy=(
+            manager.is_busy
+            if hasattr(manager, "is_busy")
+            else lambda: getattr(manager, "_active_project_id", None) is not None
+        ),
+    )
     dist_dir = web_dist if web_dist is not None else WEB_DIST_DIR
     resolved_token = server_auth.resolve_api_token(api_token)
     eff_port = server_port

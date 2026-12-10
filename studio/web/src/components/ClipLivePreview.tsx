@@ -53,6 +53,8 @@ export const ClipLivePreview: React.FC<Props> = ({
   const [keyCanvasFallback, setKeyCanvasFallback] = useState(false);
   const keyVideoRef = useRef<HTMLVideoElement | null>(null);
   const keyCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bannerMediaUrlRef = useRef<string | null>(null);
+  const bannerPreviewUrlRef = useRef<string | null>(null);
 
   const accentHex =
     assets?.accents?.find((a) => a.name === config.sub_accent)?.hex ||
@@ -114,15 +116,28 @@ export const ClipLivePreview: React.FC<Props> = ({
   const redrawPausedRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    return () => {
+      if (bannerMediaUrlRef.current) {
+        URL.revokeObjectURL(bannerMediaUrlRef.current);
+        bannerMediaUrlRef.current = null;
+      }
+      if (bannerPreviewUrlRef.current) {
+        URL.revokeObjectURL(bannerPreviewUrlRef.current);
+        bannerPreviewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!bannerFileKey || (needsKeyPreview && !bannerIsVideo)) {
       setBannerMediaUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
+        bannerMediaUrlRef.current = null;
         return null;
       });
       return;
     }
     const ctrl = new AbortController();
-    let created: string | null = null;
     setBannerLoadError(false);
     fetch(`/api/banners/${encodeURIComponent(bannerFileKey)}/media`, {
       headers: authHeaders(),
@@ -134,9 +149,11 @@ export const ClipLivePreview: React.FC<Props> = ({
         return r.blob();
       })
       .then((blob) => {
-        created = URL.createObjectURL(blob);
+        if (ctrl.signal.aborted) return;
+        const created = URL.createObjectURL(blob);
         setBannerMediaUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev);
+          bannerMediaUrlRef.current = created;
           return created;
         });
       })
@@ -158,6 +175,7 @@ export const ClipLivePreview: React.FC<Props> = ({
     if (!bannerFileKey || !needsKeyPreview || (bannerIsVideo && !keyCanvasFallback)) {
       setBannerPreviewUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
+        bannerPreviewUrlRef.current = null;
         return null;
       });
       setBannerUpdating(false);
@@ -182,9 +200,11 @@ export const ClipLivePreview: React.FC<Props> = ({
           return r.blob();
         })
         .then((blob) => {
+          if (ctrl.signal.aborted) return;
           const url = URL.createObjectURL(blob);
           setBannerPreviewUrl((prev) => {
             if (prev) URL.revokeObjectURL(prev);
+            bannerPreviewUrlRef.current = url;
             return url;
           });
           setBannerUpdating(false);

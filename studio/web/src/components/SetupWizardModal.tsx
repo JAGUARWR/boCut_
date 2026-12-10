@@ -653,10 +653,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                           onChange={(e) => patch({ sub_model: e.target.value })}
                           className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6]"
                         >
-                          <option value="tiny">tiny (быстрее)</option>
-                          <option value="base">base</option>
-                          <option value="small">small (рекомендуется)</option>
-                          <option value="medium">medium (точнее)</option>
+                          <option value="auto">auto (рекомендуется)</option>
+                          <option value="small">small (быстрее)</option>
+                          <option value="medium">medium</option>
+                          <option value="large-v3-turbo">large-v3-turbo (точнее)</option>
                         </select>
                       </div>
 

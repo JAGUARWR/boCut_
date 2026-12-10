@@ -13,9 +13,6 @@ from typing import Any
 
 from core import network, paths, runtime
 
-# Лок на HF_*/PROXY-переменные и выбор зеркала (общий с network).
-_hf_env_lock = network.HF_ENV_LOCK
-
 log = logging.getLogger("core.models_manager")
 
 MODEL_REGISTRY: dict[str, dict[str, Any]] = {
@@ -47,6 +44,7 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 _locks_guard = threading.Lock()
+_hf_env_lock = network.HF_ENV_LOCK
 _model_locks: dict[str, threading.Lock] = {}
 _downloading_keys: set[str] = set()
 _download_errors: dict[str, str] = {}
@@ -327,18 +325,11 @@ def _hf_download_file(
 
     endpoints: list[str | None] = [None, "https://hf-mirror.com"]
     last_exc: Exception | None = None
-    prev_http = os.environ.get("HTTP_PROXY")
-    prev_https = os.environ.get("HTTPS_PROXY")
-    prev_ep = os.environ.get("HF_ENDPOINT")
     try:
-        if proxy:
-            os.environ["HTTP_PROXY"] = proxy
-            os.environ["HTTPS_PROXY"] = proxy
-        for ep in endpoints:
-            if ep:
-                os.environ["HF_ENDPOINT"] = ep
-            elif "HF_ENDPOINT" in os.environ:
-                os.environ.pop("HF_ENDPOINT", None)
+        with _hf_env_lock:
+            prev_http = os.environ.get("HTTP_PROXY")
+            prev_https = os.environ.get("HTTPS_PROXY")
+            prev_ep = os.environ.get("HF_ENDPOINT")
             try:
                 if proxy:
                     os.environ["HTTP_PROXY"] = proxy
@@ -378,18 +369,6 @@ def _hf_download_file(
                 else:
                     os.environ["HF_ENDPOINT"] = prev_ep
     finally:
-        if prev_http is None:
-            os.environ.pop("HTTP_PROXY", None)
-        else:
-            os.environ["HTTP_PROXY"] = prev_http
-        if prev_https is None:
-            os.environ.pop("HTTPS_PROXY", None)
-        else:
-            os.environ["HTTPS_PROXY"] = prev_https
-        if prev_ep is None:
-            os.environ.pop("HF_ENDPOINT", None)
-        else:
-            os.environ["HF_ENDPOINT"] = prev_ep
         shutil.rmtree(tmp_dir, ignore_errors=True)
         if part_path.exists():
             part_path.unlink(missing_ok=True)

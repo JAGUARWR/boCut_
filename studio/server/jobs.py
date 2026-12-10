@@ -10,7 +10,6 @@ import threading
 import time
 import traceback
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -286,7 +285,6 @@ class JobManager:
 
     def __init__(self, db: StudioDB) -> None:
         self.db = db
-        self._light_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-light")
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._pending_queue: list[tuple[str, int]] = []
@@ -318,6 +316,10 @@ class JobManager:
         t = threading.Thread(target=self._worker_loop, daemon=True, name="studio-proj")
         t.start()
         return t
+
+    def is_busy(self) -> bool:
+        with self._cond:
+            return self._active_project_id is not None or bool(self._pending_queue)
 
     def _kill_stale_slot_targets_locked(self, token_key: tuple[str, int]) -> None:
         """Отменяет и завершает процессы зависшего слота до запуска нового воркера."""
@@ -380,14 +382,19 @@ class JobManager:
         need_worker = worker_dead or (
             stale and (token_key in self._interrupt_requested) and bool(self._pending_queue)
         )
-        if need_worker:
-            # Сначала гасим процессы/рендеры зависшего слота, иначе после
-            # рестарта воркера два FFmpeg будут писать в один файл.
+        if need_worker or worker_dead:
             self._kill_stale_slot_targets_locked(token_key)
         self._active_project_id = None
         self._active_token = None
         self._cond.notify_all()
-        if need_worker:
+        if worker_dead:
+            self._worker = self._start_worker_thread()
+            return True
+        # Воркер жив, но занят старым запуском. Если мы уже попросили его
+        # остановиться (cancel/force-start), поднимаем второй поток после
+        # принудительной очистки процессов старого слота (критично для h264_amf).
+        if stale and (token_key in self._interrupt_requested) and self._pending_queue:
+            log.warning("[queue] starting replacement worker to drain queue")
             self._worker = self._start_worker_thread()
         return True
 
@@ -752,12 +759,13 @@ class JobManager:
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         log.warning("[queue] prev_active %s did not yield in 3s — force-releasing slot", prev_token)
+                        self._kill_stale_slot_targets_locked(prev_token)
                         self._run_tokens[prev_token[0]] = self._run_tokens.get(prev_token[0], 0) + 1
                         self._active_project_id = None
                         self._active_token = None
                         # Старый поток всё ещё занят прежней задачей: поднимаем
-                        # замену, иначе поставленная в очередь задача не стартует
-                        # никогда (одна нитка на всё).
+                        # замену после остановки старых процессов, иначе две копии
+                        # ffmpeg могут запуститься одновременно (критично для h264_amf).
                         worker = getattr(self, "_worker", None)
                         if worker is None or not worker.is_alive():
                             self._worker = self._start_worker_thread()
@@ -846,6 +854,8 @@ class JobManager:
                 and (self._worker is None or not self._worker.is_alive())
             ):
                 log.warning("[queue] worker died while active=%s — resetting slot", self._active_project_id)
+                if self._active_token is not None:
+                    self._kill_stale_slot_targets_locked(self._active_token)
                 self._active_project_id = None
                 self._active_token = None
                 self._worker = self._start_worker_thread()

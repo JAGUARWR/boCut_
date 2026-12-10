@@ -22,7 +22,7 @@ from pathlib import Path
 
 import httpx
 
-from core import runtime
+from core import network, runtime
 
 
 class PublisherError(RuntimeError):
@@ -189,7 +189,11 @@ def _http_request(
         **(headers or {}),
     }
     try:
-        with httpx.Client(timeout=timeout) as client:
+        proxy = network.resolve_active_proxy()
+        client_kw: dict = {"timeout": timeout}
+        if proxy:
+            client_kw["proxy"] = proxy
+        with httpx.Client(**client_kw) as client:
             resp = client.request(
                 method,
                 url,
@@ -392,7 +396,11 @@ def upload_media(video_path: Path) -> str:
             raise PublisherError("Zernio API не вернул URL загрузки медиа")
         try:
             # Отдельный клиент без Authorization: signed URL уже содержит подпись
-            with httpx.Client(timeout=UPLOAD_TIMEOUT) as client:
+            proxy = network.resolve_active_proxy()
+            up_kw: dict = {"timeout": UPLOAD_TIMEOUT}
+            if proxy:
+                up_kw["proxy"] = proxy
+            with httpx.Client(**up_kw) as client:
                 up = client.put(
                     str(upload_url),
                     headers={"Content-Type": ctype, "Content-Length": str(size)},

@@ -284,12 +284,14 @@ export default function App() {
     setAssets((prev) => (prev ? { ...prev, banners: res.banners } : prev));
   };
 
-  const handleUploadBanner = async (file: File) => {
+  const handleUploadBanner = async (file: File): Promise<string | void> => {
     const res = await api.uploadBanner(file);
     setAssets((prev) => (prev ? { ...prev, banners: res.banners } : prev));
     if (res.uploaded?.name) {
       patchConfig({ banner_file: res.uploaded.name });
+      return res.uploaded.name;
     }
+    return file.name;
   };
 
   const handleOpenBannersFolder = async () => {
@@ -961,6 +963,8 @@ export default function App() {
         <ClipEditorModal
           clipId={editorClipId}
           globalConfig={config}
+          projectConfig={activeProject?.config}
+          projectSourceMode={activeProject?.source_mode}
           assets={assets}
           onClose={() => setEditorClipId(null)}
           onSaved={(updatedClip, rerendering) => {
@@ -970,7 +974,8 @@ export default function App() {
               setPreviewUrl(null);
             }
           }}
-          onApplyToAll={async (overrides) => {            if (!activeProject) return;
+          onApplyToAll={async (overrides) => {
+            if (!activeProject) return;
             const res = await api.rerenderAllClips(activeProject.id, null, overrides);
             setBatchRerender(res.batch);
           }}

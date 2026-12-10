@@ -286,7 +286,8 @@ def _lookup_windows_registry_vram_gb(gpu_name: str) -> float:
                                 continue
                         if raw_bytes > 0:
                             gb = round(float(raw_bytes) / (1024 ** 3), 2)
-                            best_gb = max(best_gb, gb)
+                            if gb > best_gb:
+                                best_gb = gb
                 except OSError:
                     continue
     except OSError:
@@ -471,6 +472,13 @@ def detect_hardware(
         encoders, ff_ver = _probe_encoders_cached(ff_bin, force_refresh=force_refresh)
     else:
         encoders, ff_ver = ["libx264"], ""
+
+    if not gpu_name and os.name == "nt":
+        fb_name, fb_vram, fb_free = _detect_windows_gpu_fallback(encoders)
+        if fb_name:
+            gpu_name = fb_name
+            vram_total = fb_vram
+            vram_free = fb_free
 
     prof = HardwareProfile(
         cpu_name=cpu_name,

@@ -80,8 +80,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
       /* ignore clipboard fallback */
     }
     setCopiedBotHandle(handle);
-    setTimeout(() => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
       setCopiedBotHandle((cur) => (cur === handle ? null : cur));
+      copyTimerRef.current = null;
     }, 1500);
   };
 
@@ -105,12 +107,12 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   );
 
   useEffect(() => {
-    if (!modelsInfo?.models.some((m) => m.status === "downloading")) return;
+    if (!hasDownloadingModels) return;
     const t = window.setInterval(() => {
       api.getModels().then((m) => setModelsInfo(m)).catch(() => {});
     }, 800);
     return () => window.clearInterval(t);
-  }, [modelsInfo]);
+  }, [hasDownloadingModels]);
 
   const startRepairPolling = useCallback(() => {
     stopRepairPolling();
@@ -173,7 +175,11 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
       setForm(res.settings);
       await onHealthRefresh(false);
       setSavedMsg("Ключ очищен");
-      setTimeout(() => setSavedMsg(""), 3000);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => {
+        setSavedMsg("");
+        savedTimerRef.current = null;
+      }, 3000);
     } catch (e) {
       setErrMsg((e as Error).message);
     } finally {
@@ -205,7 +211,11 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
       setForm(res.settings);
       await onHealthRefresh(false);
       setSavedMsg("Настройки сохранены в .env");
-      setTimeout(() => setSavedMsg(""), 3500);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => {
+        setSavedMsg("");
+        savedTimerRef.current = null;
+      }, 3500);
     } catch (e) {
       setErrMsg((e as Error).message);
     } finally {
@@ -495,7 +505,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             ].map((s) => (
               <div key={s.label} className="rounded-xl border border-white/[0.07] bg-[#111113] p-3">
                 <div className="text-[11px] text-slate-400">{s.label}</div>
-                <div className={`text-xs font-semibold mt-0.5 ${s.ok ? "text-[#D4D4D8]" : "text-[#D4D4D8]"}`}>
+                <div className={`text-xs font-semibold mt-0.5 ${s.ok ? "text-[#D4D4D8]" : "text-[#E57373]"}`}>
                   {s.val}
                 </div>
               </div>
@@ -608,11 +618,9 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             </h2>
             <span
               className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
-                zernioAccounts.length > 0
+                zernioAccounts.length > 0 || health?.zernio_ok
                   ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
-                  : health?.zernio_ok
-                  ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
-                  : "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
+                  : "bg-[#18181B] border-[#E57373]/35 text-[#E57373]"
               }`}
             >
               {zernioAccounts.length > 0
@@ -885,16 +893,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  disabled={ytLoading}
-                  onClick={handleUpdateYtdlp}
-                  className="px-3 py-1.5 rounded-xl bg-[#1C2130] hover:bg-[#222226] border border-white/[0.07] text-xs text-slate-200 disabled:opacity-50"
-                >
-                  {ytLoading ? "Обновление…" : "🔄 Обновить загрузчик (yt-dlp)"}
-                </button>
-              </div>
             </div>
           </details>
         </section>
@@ -1015,8 +1013,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             type="button"
             disabled={botBusy}
             onClick={handleToggleBot}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 ${
-              health?.bot_running ? "bg-red-700 hover:bg-red-600" : "bg-[#1C2130] hover:bg-[#FAFAFA] text-[#09090B] border border-white/[0.07]"
+            className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
+              health?.bot_running
+                ? "bg-red-700 hover:bg-red-600 text-white"
+                : "bg-[#1C2130] hover:bg-[#272D40] text-[#F4F4F5] border border-white/[0.12]"
             }`}
           >
             {health?.bot_running ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -1151,7 +1151,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           <div>
             <h2 className="text-sm font-semibold text-white">Локальные модели</h2>
             <p className="text-xs text-[#A1A1AA]">
-              Модели не вшиваются в установщик и скачиваются один раз в локальный кэш при первом использовании.
+              Модель эмбеддингов E5 уже встроена в приложение, а модели Whisper скачиваются один раз в локальный кэш при первом использовании.
             </p>
           </div>
           <div className="space-y-1.5">
@@ -1261,48 +1261,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     </button>
                   )}
                 </div>
-                {m.bundled ? (
-                  <span className="shrink-0 px-2.5 py-1 rounded-md bg-[#18181B] border border-white/[0.07] text-[11px] text-[#D4D4D8]">
-                    Встроена (готова)
-                  </span>
-                ) : m.status === "installed" ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      setModelBusyKey(m.key);
-                      try {
-                        await api.deleteModel(m.key);
-                        const next = await api.getModels();
-                        setModelsInfo(next);
-                      } finally {
-                        setModelBusyKey(null);
-                      }
-                    }}
-                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 disabled:opacity-50"
-                  >
-                    Удалить
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      setModelBusyKey(m.key);
-                      try {
-                        await api.downloadModel(m.key);
-                        const next = await api.getModels();
-                        setModelsInfo(next);
-                      } finally {
-                        setModelBusyKey(null);
-                      }
-                    }}
-                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    {busy && <Loader2 className="w-3 h-3 animate-spin" />}
-                    {isDownloading && pct > 0 ? `Загрузка ${pct}%` : busy ? "Загрузка…" : "Скачать сейчас"}
-                  </button>
-                )}
                 {isDownloading && (
                   <div className="h-[3px] w-full rounded-full bg-[#27272A] overflow-hidden">
                     <div

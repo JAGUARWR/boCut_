@@ -441,8 +441,8 @@ def build_filter_complex(
         # Безопасный фолбэк, если залипалка не выбрана или файл отсутствует
         parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
         parts.append(
-            "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,gblur=sigma=20,setsar=1[bg]"
+            "[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+            "crop=270:480,gblur=sigma=5,scale=1080:1920:flags=fast_bilinear,setsar=1[bg]"
         )
         parts.append(
             "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
@@ -480,11 +480,11 @@ def build_filter_complex(
         parts.append(f"{vsrc}split=2[v_cam][v_scr]")
         parts.append(
             f"[v_cam]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-            f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop=1080:{h_cam},setsar=1[cam]"
         )
         parts.append(
-            f"[v_scr]scale=1080:{h_scr}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"[v_scr]scale=1080:{h_scr}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop=1080:{h_scr},setsar=1[scr]"
         )
         top, bottom = ("cam", "scr") if split.cam_top else ("scr", "cam")
@@ -498,13 +498,13 @@ def build_filter_complex(
         cw, ch = int(crop_path["crop_w"]), int(crop_path["crop_h"])
         parts.append(
             f"{vsrc}crop={cw}:{ch}:x='{x_expr}':y='{y_expr}',"
-            f"scale=1080:1920:flags=lanczos,setsar=1[base]"
+            f"scale=1080:1920:flags=bicubic,setsar=1[base]"
         )
     elif crop_mode == "blur" or crop_mode == "auto":
         parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
         parts.append(
-            "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,gblur=sigma=20,setsar=1[bg]"
+            "[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+            "crop=270:480,gblur=sigma=5,scale=1080:1920:flags=fast_bilinear,setsar=1[bg]"
         )
         parts.append(
             "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
@@ -578,9 +578,9 @@ def build_filter_complex(
         ass = f"{last}ass={_escape_filter_path(subtitles)}"
         if fonts_dir:
             ass += f":fontsdir={_escape_filter_path(fonts_dir)}"
-        parts.append(f"{ass},scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]")
+        parts.append(f"{ass},format=yuv420p[vout]")
     else:
-        parts.append(f"{last}scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]")
+        parts.append(f"{last}format=yuv420p[vout]")
     return ";".join(parts)
 
 
