@@ -83,11 +83,27 @@ type NavPage = "Обзор" | "Проекты" | "Клипы" | "Настрой�
 const windowApi = getCurrentWindow();
 const formatTime = (seconds: number) => {
   const safe = Math.max(0, Math.floor(seconds));
-  return `${String(Math.floor(safe / 60)).padStart(2, "0")}:${String(safe % 60).padStart(2, "0")}`;
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) {
+    return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 };
 const parseTime = (value: string) => {
-  const parts = value.split(":").map(Number);
-  return parts.length === 2 ? parts[0] * 60 + parts[1] : Number.NaN;
+  const trimmed = value.trim();
+  if (!trimmed) return Number.NaN;
+  const rawParts = trimmed.split(":");
+  if (rawParts.some((part) => part.trim() === "")) return Number.NaN;
+  const parts = rawParts.map(Number);
+  if (parts.some((num) => !Number.isFinite(num) || num < 0)) return Number.NaN;
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return parts[1] < 60 ? parts[0] * 60 + parts[1] : Number.NaN;
+  if (parts.length === 3) {
+    return parts[1] < 60 && parts[2] < 60 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : Number.NaN;
+  }
+  return Number.NaN;
 };
 const formatDate = (value: string) => new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" }).format(new Date(value));
 const formatMebibytes = (value: number) => `${(value / 1048576).toFixed(1)} МиБ`;
@@ -430,8 +446,8 @@ export default function App() {
                   <div className="panel-topline"><span>БЫСТРЫЙ МОНТАЖ</span><Settings2 size={16} /></div>
                   <div className="inspector-intro"><span className="inspector-icon"><Scissors size={17} /></span><div><strong>Новый клип</strong><small>Вертикальный формат · 9:16</small></div></div>
                   <form onSubmit={renderClip} className="clip-form">
-                    <label>НАЧАЛО ОТРЕЗКА<input value={startTime} onChange={(event) => setStartTime(event.target.value)} inputMode="numeric" placeholder="00:00" pattern="[0-9]{1,5}:[0-5][0-9]" required /></label>
-                    <label>КОНЕЦ ОТРЕЗКА<input value={endTime} onChange={(event) => setEndTime(event.target.value)} inputMode="numeric" placeholder={formatTime(activeProject.duration)} pattern="[0-9]{1,5}:[0-5][0-9]" required /></label>
+                    <label>НАЧАЛО ОТРЕЗКА<input value={startTime} onChange={(event) => setStartTime(event.target.value)} inputMode="numeric" placeholder="00:00" pattern="([0-9]+(\.[0-9]+)?|[0-9]{1,5}:[0-5][0-9](\.[0-9]+)?|[0-9]{1,3}:[0-5][0-9]:[0-5][0-9](\.[0-9]+)?)" required /></label>
+                    <label>КОНЕЦ ОТРЕЗКА<input value={endTime} onChange={(event) => setEndTime(event.target.value)} inputMode="numeric" placeholder={formatTime(activeProject.duration)} pattern="([0-9]+(\.[0-9]+)?|[0-9]{1,5}:[0-5][0-9](\.[0-9]+)?|[0-9]{1,3}:[0-5][0-9]:[0-5][0-9](\.[0-9]+)?)" required /></label>
                     {activeProject.audioTracks.length > 1 ? <label className="audio-track-select auto-cut-label">АУДИОДОРОЖКА<select value={selectedAudioTrack ?? ""} onChange={(event) => setSelectedAudioTrack(event.target.value === "" ? null : Number(event.target.value))}>{activeProject.audioTracks.map((track) => <option key={track.audioIndex} value={track.audioIndex}>{track.label}{track.isRussian ? " · Русская" : ""}</option>)}</select></label> : <div className="audio-track-note"><Headphones size={13} /><span>{activeProject.audioTracks.length ? `Аудио: ${activeProject.audioTracks[0].label}` : "В источнике нет аудиодорожки"}</span></div>}
                     <div className="output-format"><span>ФОРМАТ ВЫВОДА</span><div><span className="format-icon">9:16</span><strong>Вертикальное видео</strong><small>1080 × 1920 · MP4</small></div></div>
                     <label className="auto-cut-label crop-mode-select">КАДРИРОВАНИЕ<select value={cropMode} onChange={(event) => setCropMode(event.target.value as CropMode)}><option value="center">Заполнить кадр с обрезкой</option><option value="blur">Размытый фон</option><option value="fit">Вписать целиком</option></select></label>

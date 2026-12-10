@@ -1,6 +1,7 @@
 ﻿import React, { useEffect, useRef, useState } from "react";
 import { Eye, Pause, Play, Shield, Zap } from "lucide-react";
 import type { AssetsInfo, Clip, StudioConfig } from "../types";
+import { safeNum } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
   onTestRender: () => Promise<void>;
   testRendering: boolean;
   testRenderError: string;
+  previewRetention?: string;
 }
 
 type DragTarget = "banner" | "subs" | "hook" | null;
@@ -25,6 +27,7 @@ export const WysiwygPreview: React.FC<Props> = ({
   onTestRender,
   testRendering,
   testRenderError,
+  previewRetention,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -63,12 +66,18 @@ export const WysiwygPreview: React.FC<Props> = ({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragTarget || !stageRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
+    const relX = Math.max(0.1, Math.min(0.9, (e.clientX - rect.left) / rect.width));
     const relY = Math.max(0.03, Math.min(0.95, (e.clientY - rect.top) / rect.height));
     const logicalY = Math.round(relY * 1920);
     if (dragTarget === "banner") {
       onChange({ banner_y: Math.max(100, Math.min(1820, logicalY)) });
     } else if (dragTarget === "hook") {
-      onChange({ hook_y: Math.max(80, Math.min(1760, logicalY)) });
+      let rx = relX * 100;
+      if (Math.abs(rx - 50) <= 2.5) rx = 50;
+      onChange({
+        hook_x_pct: Math.max(10, Math.min(90, Math.round(rx))),
+        hook_y_pct: Math.max(8, Math.min(88, Math.round(relY * 100))),
+      });
     } else if (dragTarget === "subs") {
       // Единая ручная позиция: центр субтитров в % от высоты 1920.
       const pct = Math.max(10, Math.min(92, Math.round((logicalY / 1920) * 100)));
@@ -97,7 +106,56 @@ export const WysiwygPreview: React.FC<Props> = ({
       ? 1920 - config.sub_margin_v
       : Math.round((1920 * Math.max(10, Math.min(92, config.subtitle_y_pct))) / 100);
   const subFontPx = Math.max(11, Math.round(config.sub_size * scale));
-  const hookFontPx = Math.max(11, Math.round(config.hook_size * scale));
+  const hookFontPx = Math.max(11, Math.round(safeNum(config.hook_font_size ?? config.hook_size, 58) * scale));
+  const hookXPct = Math.max(10, Math.min(90, safeNum(config.hook_x_pct, 50)));
+  const hookYPct = Math.max(
+    8,
+    Math.min(88, safeNum(config.hook_y_pct, (Math.max(0, Math.min(1600, safeNum(config.hook_y, 384))) / 1920) * 100))
+  );
+  const hookFontName = config.hook_font_name || "Montserrat ExtraBold, sans-serif";
+  const hookTextColor = config.hook_text_color || config.hook_color || "#FFFFFF";
+  const retentionVer = assets?.retention_preview_version || "1";
+  const isFullRetention = config.crop_mode === "full_retention";
+  const retHeightPct = Math.max(35, Math.min(65, Math.round(safeNum(config.retention_height_pct, 50))));
+  const retList = Array.isArray(assets?.retentions) ? assets.retentions : [];
+  const retPresetList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
+  const selectedRetList = Array.isArray(config.retention_videos)
+    ? config.retention_videos.filter((x) => typeof x === "string" && Boolean(x))
+    : [];
+  const retKey = String(previewRetention || selectedRetList[0] || config.retention_video || "random").trim();
+  const retPresetId = retPresetList.some((p) => p.id === retKey)
+    ? retKey
+    : !retKey || retKey === "random"
+      ? String(config.retention_preset || "")
+      : "";
+  const retPreset = retPresetList.find((p) => p.id === retPresetId);
+  const retVideoUrl = retPresetId
+    ? undefined
+    : retKey === "random"
+      ? retList[0]?.url
+      : retList.find((r) => r.name === retKey)?.url ||
+        (retKey && retKey !== "random" ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
+  const retPreviewUrl = retPresetId
+    ? `/api/retention/preview/${encodeURIComponent(retPresetId)}?size=hd&v=${retentionVer}`
+    : undefined;
+  const badgePrefix = (config.part_badge_prefix || "Часть").trim() || "Часть";
+  const badgeNum = config.part_start_number ?? config.movie_start_part ?? 1;
+  const badgeY = Math.max(40, Math.min(1750, Number(config.part_badge_y ?? 140)));
+  const badgeTopPct = (badgeY / 1920) * 100;
+  const badgeAlign = config.part_badge_x_align || "center";
+  const badgeCustomX = config.part_badge_x;
+  const badgePosStyle: React.CSSProperties =
+    badgeCustomX != null
+      ? {
+          top: `${badgeTopPct}%`,
+          left: `${(Math.max(40, Math.min(1040, badgeCustomX)) / 1080) * 100}%`,
+          transform: "translate(-50%, -50%)",
+        }
+      : badgeAlign === "left"
+      ? { top: `${badgeTopPct}%`, left: "6.5%", transform: "translateY(-50%)" }
+      : badgeAlign === "right"
+      ? { top: `${badgeTopPct}%`, right: "6.5%", transform: "translateY(-50%)" }
+      : { top: `${badgeTopPct}%`, left: "50%", transform: "translate(-50%, -50%)" };
 
   return (
     <div className="p-4 flex flex-col gap-3">
@@ -151,26 +209,58 @@ export const WysiwygPreview: React.FC<Props> = ({
               onEnded={() => setPlaying(false)}
               className="w-full h-full object-cover"
             />
-          ) : config.retention_preset ? (
+          ) : isFullRetention || retPresetId || config.retention_preset ? (() => {
+            const topPct = !isFullRetention && config.crop_mode === "split"
+              ? Math.max(20, Math.min(60, config.cam_pct || 35))
+              : 100 - retHeightPct;
+            const botPct = 100 - topPct;
+            return (
             <div className="w-full h-full flex flex-col bg-[#090B12]">
               <div
                 className="w-full bg-[#18181B] border-b border-white/[0.16] flex items-center justify-center text-[11px] text-slate-300"
-                style={{ height: `${config.crop_mode === "split" ? config.cam_pct : 50}%` }}
+                style={{
+                  height: `${topPct}%`,
+                }}
               >
-                {config.crop_mode === "split" ? `Вебка (${config.cam_pct}%)` : "Основной кадр"}
+                {isFullRetention
+                  ? `Видео целиком (${topPct}%)`
+                  : config.crop_mode === "split"
+                    ? `Вебка (${topPct}%)`
+                    : `Основной кадр (${topPct}%)`}
               </div>
-              <div className="relative flex-1 overflow-hidden">
-                <img
-                  src={`/api/retention/preview/${config.retention_preset}?size=hd&v=${assets?.retention_preview_version || "2"}`}
-                  alt="Залипалка снизу"
-                  className="w-full h-full object-cover opacity-95"
-                />
-                <span className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] text-slate-200 whitespace-nowrap">
-                  🎮 {assets?.retention_presets?.find((r) => r.id === config.retention_preset)?.name || config.retention_preset}
+              <div
+                className="relative bg-[#0A0C10] flex items-center justify-center overflow-hidden"
+                style={{ height: `${botPct}%` }}
+              >
+                {retVideoUrl ? (
+                  <video
+                    key={retVideoUrl}
+                    src={retVideoUrl}
+                    muted
+                    loop
+                    autoPlay
+                    playsInline
+                    className="w-full h-full object-contain"
+                  />
+                ) : retPreviewUrl ? (
+                  <img
+                    key={retPreviewUrl}
+                    src={retPreviewUrl}
+                    alt="Залипалка снизу"
+                    className="w-full h-full object-contain opacity-95"
+                  />
+                ) : (
+                  <span className="text-[10px] text-[#6B7280] px-3 text-center">
+                    Выберите залипалку
+                  </span>
+                )}
+                <span className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] text-slate-200 whitespace-nowrap max-w-[90%] truncate">
+                  🎮 {retPreset?.name || (retKey !== "random" ? retKey : "Залипалка")}
                 </span>
               </div>
             </div>
-          ) : (
+            );
+          })() : (
             <div className="w-full h-full flex flex-col items-center justify-between p-4 bg-[#18181B]">
               {config.crop_mode === "split" ? (
                 <div className="w-full h-full flex flex-col gap-1 opacity-75">
@@ -227,10 +317,10 @@ export const WysiwygPreview: React.FC<Props> = ({
                 config.part_badge_enabled === true &&
                 config.movie_part_badge !== false && (
                   <div
-                    style={{ top: "12%" }}
-                    className="pointer-events-none absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-3 py-0.5 rounded-lg bg-black/75 border border-white/25 text-xs font-extrabold text-white shadow-lg"
+                    style={badgePosStyle}
+                    className="pointer-events-none absolute px-3 py-0.5 rounded-lg bg-black/75 border border-white/25 text-xs font-extrabold text-white shadow-lg whitespace-nowrap"
                   >
-                    Часть {config.movie_start_part || 1}
+                    {badgePrefix} {badgeNum}
                   </div>
                 )}
 
@@ -242,12 +332,14 @@ export const WysiwygPreview: React.FC<Props> = ({
                     setDragTarget("hook");
                   }}
                   style={{
-                    top: `${(config.hook_y / 1920) * 100}%`,
+                    left: `${hookXPct}%`,
+                    top: `${hookYPct}%`,
+                    transform: "translate(-50%, -50%)",
                     fontSize: `${hookFontPx}px`,
-                    color: config.hook_color,
-                    fontFamily: config.sub_font,
+                    color: hookTextColor,
+                    fontFamily: hookFontName,
                   }}
-                  className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-[88%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-0.5 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
+                  className="absolute w-[88%] text-center font-extrabold leading-tight cursor-move px-2 py-0.5 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
                 >
                   {config.hook_text || "ТЕКСТ ХУКА"}
                 </div>
@@ -298,7 +390,9 @@ export const WysiwygPreview: React.FC<Props> = ({
                     fontSize: `${subFontPx}px`,
                     fontFamily: config.sub_font,
                   }}
-                  className="absolute left-1/2 -translate-x-1/2 -translate-y-full w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+                  className={`absolute left-1/2 -translate-x-1/2 ${
+                    config.subtitle_y_pct != null ? "-translate-y-1/2" : "-translate-y-full"
+                  } w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]`}
                 >
                   {config.sub_style === "Караоке" ? (
                     <span>

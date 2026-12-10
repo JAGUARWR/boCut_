@@ -22,14 +22,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime
+from core.runtime import CancelledError
 from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
-
-
-class CancelledError(RuntimeError):
-    pass
 
 
 @dataclass
@@ -89,7 +86,7 @@ def preflight_hardware_encoder(
         cmd += ["-quality", ffmpeg_preset or "balanced"]
     cmd += ["-f", "null", "-"]
     try:
-        proc = run_hidden(cmd, capture_output=True, text=True, timeout=12.0)
+        proc = run_hidden(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12.0)
         return proc.returncode == 0
     except Exception:
         return False
@@ -112,6 +109,8 @@ def has_video_stream(ffprobe: str, path: str | Path) -> bool:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15.0,
         )
         if proc.returncode == 0:
@@ -130,7 +129,7 @@ def _probe_banner_codec(path: str, ffprobe: str | None = None) -> str:
         proc = run_hidden(
             [binary, "-v", "error", "-select_streams", "v:0",
              "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         return (proc.stdout or "").strip().lower()
     except Exception:
         return ""
@@ -142,7 +141,7 @@ def probe_banner_media(ffprobe: str, path: str) -> tuple[float, bool]:
         proc = run_hidden(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         duration = float((proc.stdout or "0").strip() or 0)
     except Exception:
         duration = 0.0
@@ -150,7 +149,7 @@ def probe_banner_media(ffprobe: str, path: str) -> tuple[float, bool]:
         proc = run_hidden(
             [ffprobe, "-v", "error", "-select_streams", "a:0",
              "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         has_audio = (proc.stdout or "").strip() == "audio"
     except Exception:
         has_audio = False
@@ -257,7 +256,7 @@ def detect_letterbox_crop(
                 "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x",
                 str(input_path),
             ],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
         )
         raw_dim = (pr.stdout or "").strip().splitlines()[0]
         if "x" in raw_dim:
@@ -421,10 +420,12 @@ def build_filter_complex(
 
     if eff_mode == "full_retention" and retention_video is not None:
         top_h, bot_h = full_retention_heights(retention_height_pct)
+        q_top_h = max(2, (top_h // 4) // 2 * 2)
         parts.append(f"{vsrc}split=2[fr_bgsrc][fr_fgsrc]")
         parts.append(
-            f"[fr_bgsrc]scale=1080:{top_h}:force_original_aspect_ratio=increase,"
-            f"crop=1080:{top_h},boxblur=20:5,setsar=1[fr_bg]"
+            f"[fr_bgsrc]scale=270:{q_top_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+            f"crop=270:{q_top_h},boxblur=5:2,"
+            f"scale=1080:{top_h}:flags=fast_bilinear,setsar=1[fr_bg]"
         )
         parts.append(
             f"[fr_fgsrc]scale=1080:{top_h}:force_original_aspect_ratio=decrease:"
@@ -432,16 +433,16 @@ def build_filter_complex(
         )
         parts.append("[fr_bg][fr_fg]overlay=(W-w)/2:(H-h)/2[fr_top]")
         parts.append(
-            f"[{int(retention_input_idx)}:v]scale=1080:{bot_h}:force_original_aspect_ratio=increase,"
-            f"crop=1080:{bot_h},setsar=1[fr_bot]"
+            f"[{int(retention_input_idx)}:v]scale=1080:{bot_h}:force_original_aspect_ratio=decrease,"
+            f"pad=1080:{bot_h}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[fr_bot]"
         )
         parts.append("[fr_top][fr_bot]vstack=inputs=2[base]")
     elif eff_mode == "full_retention":
         # Безопасный фолбэк, если залипалка не выбрана или файл отсутствует
         parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
         parts.append(
-            "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,gblur=sigma=20,setsar=1[bg]"
+            "[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+            "crop=270:480,gblur=sigma=5,scale=1080:1920:flags=fast_bilinear,setsar=1[bg]"
         )
         parts.append(
             "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
@@ -449,22 +450,25 @@ def build_filter_complex(
         )
         parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
     elif retention_video is not None:
-        h_top, h_bot = split_heights(split.cam_pct if split is not None else 50)
+        if crop_mode == "split" and split is not None:
+            h_top, h_bot = split_heights(split.cam_pct)
+        else:
+            h_top, h_bot = full_retention_heights(retention_height_pct)
         if crop_mode == "split" and split is not None:
             cx, cy, cw, ch = split.region
             parts.append(
                 f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-                f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop=1080:{h_top},setsar=1[top_ret]"
             )
         else:
             parts.append(
-                f"{vsrc}scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"{vsrc}scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop=1080:{h_top},setsar=1[top_ret]"
             )
         parts.append(
-            f"[{int(retention_input_idx)}:v]scale=1080:{h_bot}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop=1080:{h_bot},setsar=1[bot_ret]"
+            f"[{int(retention_input_idx)}:v]scale=1080:{h_bot}:force_original_aspect_ratio=decrease:flags=bicubic,"
+            f"pad=1080:{h_bot}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[bot_ret]"
         )
         chain = "[top_ret][bot_ret]vstack=inputs=2"
         if split is not None and split.separator:
@@ -476,11 +480,11 @@ def build_filter_complex(
         parts.append(f"{vsrc}split=2[v_cam][v_scr]")
         parts.append(
             f"[v_cam]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-            f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop=1080:{h_cam},setsar=1[cam]"
         )
         parts.append(
-            f"[v_scr]scale=1080:{h_scr}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"[v_scr]scale=1080:{h_scr}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop=1080:{h_scr},setsar=1[scr]"
         )
         top, bottom = ("cam", "scr") if split.cam_top else ("scr", "cam")
@@ -494,13 +498,13 @@ def build_filter_complex(
         cw, ch = int(crop_path["crop_w"]), int(crop_path["crop_h"])
         parts.append(
             f"{vsrc}crop={cw}:{ch}:x='{x_expr}':y='{y_expr}',"
-            f"scale=1080:1920:flags=lanczos,setsar=1[base]"
+            f"scale=1080:1920:flags=bicubic,setsar=1[base]"
         )
     elif crop_mode == "blur" or crop_mode == "auto":
         parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
         parts.append(
-            "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,gblur=sigma=20,setsar=1[bg]"
+            "[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+            "crop=270:480,gblur=sigma=5,scale=1080:1920:flags=fast_bilinear,setsar=1[bg]"
         )
         parts.append(
             "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
@@ -574,9 +578,9 @@ def build_filter_complex(
         ass = f"{last}ass={_escape_filter_path(subtitles)}"
         if fonts_dir:
             ass += f":fontsdir={_escape_filter_path(fonts_dir)}"
-        parts.append(f"{ass},scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]")
+        parts.append(f"{ass},format=yuv420p[vout]")
     else:
-        parts.append(f"{last}scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]")
+        parts.append(f"{last}format=yuv420p[vout]")
     return ";".join(parts)
 
 
@@ -1173,12 +1177,20 @@ def render_clips(
             plans.append(window)
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Рендер отменён пользователем")
+    active_encoder = encoder
+    active_preset = ffmpeg_preset
+    if active_encoder != "libx264" and len(segments) > 0 and run_preflight:
+        if not preflight_hardware_encoder(ffmpeg, active_encoder, active_preset):
+            log(f"Pre-flight тест {active_encoder} не прошёл — переключаю всю задачу на libx264")
+            active_encoder = "libx264"
+            active_preset = "veryfast"
+
     retention_video_path: Path | None = None
     max_seg_dur = max((s.duration for s in segments), default=30.0)
-    if crop_mode == "full_retention":
-        _, zone_h = full_retention_heights(int(retention_height_pct))
+    if crop_mode == "split" and split is not None:
+        _, zone_h = split_heights(split.cam_pct)
     else:
-        _, zone_h = split_heights(split.cam_pct if split is not None else 50)
+        _, zone_h = full_retention_heights(int(retention_height_pct))
 
     def _render_preset_clip(preset_id: str) -> Path:
         """Готовит (и кэширует) базовую залипалку под высоту нижней зоны."""
@@ -1188,6 +1200,7 @@ def render_clips(
             ffmpeg=ffmpeg,
             width=WIDTH,
             height=zone_h,
+            encoder=active_encoder,
             cache_dir=retention_cache_dir,
             cancel_event=cancel_event,
             log=log,
@@ -1197,13 +1210,6 @@ def render_clips(
         # Раньше здесь стояло `crop_mode != "full_retention"`, из-за чего в режиме
         # «Фулл + Залипалка» базовая залипалка вообще не попадала в рендер.
         retention_video_path = _render_preset_clip(retention_preset)
-    active_encoder = encoder
-    active_preset = ffmpeg_preset
-    if active_encoder != "libx264" and len(segments) > 0 and run_preflight:
-        if not preflight_hardware_encoder(ffmpeg, active_encoder, active_preset):
-            log(f"Pre-flight тест {active_encoder} не прошёл — переключаю всю задачу на libx264")
-            active_encoder = "libx264"
-            active_preset = "veryfast"
 
     # Для h264_amf строго 1 воркер (драйвер AMD вешается при 2+ потоках).
     if active_encoder == "h264_amf":

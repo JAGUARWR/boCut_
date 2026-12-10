@@ -120,7 +120,7 @@ def _find_video_file(entry_dir: Path) -> Path | None:
 
 
 def _probe_video_info(ffprobe: str | None, video_path: Path) -> tuple[float, int]:
-    """Возвращает (duration_sec, height) или (0.0, 0) при невалидном файле."""
+    """Возвращает (duration_sec, short_side_px) или (0.0, 0) при невалидном файле."""
     probe_bin = ffprobe or runtime.find_ffprobe()
     if not probe_bin:
         return (1.0 if video_path.stat().st_size > 10000 else 0.0), 0
@@ -137,15 +137,18 @@ def _probe_video_info(ffprobe: str | None, video_path: Path) -> tuple[float, int
         proc = run_hidden(
             [
                 probe_bin, "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=height", "-of", "csv=p=0", str(video_path),
+                "-show_entries", "stream=width,height", "-of", "csv=p=0", str(video_path),
             ],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
         )
         if proc.returncode == 0:
-            for tok in (proc.stdout or "").strip().splitlines():
-                tok = tok.strip().rstrip(",")
-                if tok.isdigit():
-                    height = int(tok)
+            for line in (proc.stdout or "").strip().splitlines():
+                nums = [int(t) for t in line.replace(",", " ").split() if t.isdigit() and int(t) > 0]
+                if len(nums) >= 2:
+                    height = min(nums[0], nums[1])
+                    break
+                if len(nums) == 1:
+                    height = nums[0]
                     break
     except Exception:
         pass
@@ -179,11 +182,11 @@ def lookup_cached_video(
         if dur <= 0.2:
             return None
 
-        # Реальная высота важнее метаданных: старые записи могли соврать
+        # Реальная короткая сторона важнее метаданных: старые записи могли соврать
         # (height подставлялся из запроса), из-за чего 360p считался «1080p».
-        # Порог — 720p: 720p при запросе 1080p переиспользуем, 360p — никогда.
+        # Порог согласован с downloader.py (480p): 480p+ переиспользуем, 360p — нет.
         real_h = probed_h or cached_h
-        min_h = 720 if req_h >= 720 else 0
+        min_h = 480 if req_h >= 720 else 0
         if min_h and real_h and real_h < min_h:
             return None
         if min_h and not real_h and cached_req_h and cached_req_h < min_h:

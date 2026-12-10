@@ -21,10 +21,15 @@ from aiogram.types import FSInputFile
 
 from bot import clips_store
 from bot import keyboards as kb
-from core import ai, paths, publisher
+from core import ai, paths, publisher, runtime
 from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer
-from core.video_utils import target_video_kbps
+from core.video_utils import (
+    compress_video_for_telegram,
+)
+from core.video_utils import (
+    target_video_kbps as target_video_kbps,  # noqa: PLC0414 - публичный реэкспорт для тестов/бота
+)
 from utils.system_check import PROJECT_ROOT, run_hidden
 
 log = logging.getLogger("bot.worker")
@@ -192,22 +197,19 @@ class Worker:
                                    + (f"/{job.total}" if job.total else ""))
 
     def _compress(self, path: Path, duration: float) -> Path:
-        kbps = target_video_kbps(duration)
         # Сжатая копия - на диск хранения, оригинал клипа не трогаем.
         out = paths.TEMP_DIR / (path.stem + "_tg.mp4")
-        args = [self.sysinfo.ffmpeg, "-y", "-hide_banner", "-v", "error", "-i", str(path),
-                "-c:v", self.sysinfo.encoder]
-        if self.sysinfo.encoder == "h264_nvenc":
-            args += ["-preset", "p4", "-rc", "vbr"]
-        else:
-            args += ["-preset", "fast"]
-        args += ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k",
-                 "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)]
-        proc = run_hidden(args, capture_output=True, text=True,
-                          timeout=max(120.0, duration * 6))
-        if proc.returncode != 0 or not out.exists() or out.stat().st_size < 10000:
-            raise RuntimeError("сжатие для TG не удалось: " + (proc.stderr or "")[-200:])
-        return out
+        return compress_video_for_telegram(
+            path,
+            out,
+            ffmpeg=self.sysinfo.ffmpeg,
+            duration_sec=duration,
+            encoder=self.sysinfo.encoder,
+            audio_bitrate="128k",
+            min_bytes=10000,
+            timeout=max(120.0, duration * 6),
+            run_fn=run_hidden,
+        )
 
     # ------------------------------------------------------------- задача
     async def _process(self, job: Job) -> None:
@@ -215,9 +217,31 @@ class Worker:
         job.status_message_id = msg.message_id
         if job.config.mode in ("local", "ai"):
             job.total = job.config.ai_count
-        result = await asyncio.to_thread(
-            run_job, job.config, self._progress_cb(job), self._clip_cb(job),
-            job.cancel_event, log=lambda m: log.info(m), renderer=self.renderer)
+
+        def _on_lock_wait() -> None:
+            log.info("Ожидание освобождения рендера (Studio/другая задача)…")
+            if self.loop is not None:
+                asyncio.run_coroutine_threadsafe(
+                    self._safe_edit(job, "⏳ Ожидание освобождения рендера (Studio)…"),
+                    self.loop,
+                )
+
+        def _run_locked():
+            with runtime.render_lock(
+                lock_dir=paths.STORAGE_ROOT,
+                cancel_event=job.cancel_event,
+                on_wait=_on_lock_wait,
+            ):
+                return run_job(
+                    job.config,
+                    self._progress_cb(job),
+                    self._clip_cb(job),
+                    job.cancel_event,
+                    log=lambda m: log.info(m),
+                    renderer=self.renderer,
+                )
+
+        result = await asyncio.to_thread(_run_locked)
         for future in self._pending:
             try:
                 await asyncio.wrap_future(future)

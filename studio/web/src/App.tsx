@@ -5,6 +5,7 @@ import { ClipEditorModal } from "./components/ClipEditorModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ClipPlayerModal } from "./components/ClipPlayerModal";
 import { ClipsGrid } from "./components/ClipsGrid";
+import { DownloaderView } from "./components/DownloaderView";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { ProjectsView } from "./components/ProjectsView";
 import { PublishModal } from "./components/PublishModal";
@@ -102,6 +103,7 @@ export default function App() {
   const [playerClipId, setPlayerClipId] = useState<string | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardMode, setWizardMode] = useState<"create" | "rerender">("create");
+  const [activePresetId, setActivePresetId] = useState<string>("");
   const [previewDrawerOpen, setPreviewDrawerOpen] = useState(false);
   const [testRendering, setTestRendering] = useState(false);
   const [testRenderError, setTestRenderError] = useState("");
@@ -111,11 +113,14 @@ export default function App() {
   const [sessionReady, setSessionReady] = useState(false);
   const initialBootPickedRef = useRef(false);
 
-  const refreshHealth = async (refreshHw = false) => {
+  const refreshHealth = async (refreshHw = false): Promise<HealthInfo | null> => {
     try {
-      setHealth(await api.health(refreshHw));
+      const data = await api.health(refreshHw);
+      setHealth(data);
+      return data;
     } catch {
       /* ignore transient boot polling */
+      return null;
     }
   };
 
@@ -279,12 +284,14 @@ export default function App() {
     setAssets((prev) => (prev ? { ...prev, banners: res.banners } : prev));
   };
 
-  const handleUploadBanner = async (file: File) => {
+  const handleUploadBanner = async (file: File): Promise<string | void> => {
     const res = await api.uploadBanner(file);
     setAssets((prev) => (prev ? { ...prev, banners: res.banners } : prev));
     if (res.uploaded?.name) {
       patchConfig({ banner_file: res.uploaded.name });
+      return res.uploaded.name;
     }
+    return file.name;
   };
 
   const handleOpenBannersFolder = async () => {
@@ -353,6 +360,7 @@ export default function App() {
 
   const handleQuickStartPreset = (preset: Preset) => {
     const merged = { ...FALLBACK_CONFIG, ...preset.config };
+    setActivePresetId(preset.id);
     setConfig(merged);
     if (!source.trim()) {
       setErrorMsg("Пресет применён. Вставьте ссылку или выберите файл для запуска.");
@@ -759,6 +767,8 @@ export default function App() {
           />
       )}
 
+      {tab === "downloader" && <DownloaderView />}
+
       {tab === "projects" && (
         <ProjectsView
           projects={projects}
@@ -828,6 +838,9 @@ export default function App() {
           source={wizardMode === "rerender" ? (activeProject?.title || source) : source}
           initialConfig={wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config}
           assets={assets}
+          presets={presets}
+          activePresetId={activePresetId}
+          onSelectPresetId={setActivePresetId}
           onClose={() => setWizardOpen(false)}
           onOpenWebcamPicker={() => {
             void handleOpenWebcamPicker();
@@ -836,6 +849,7 @@ export default function App() {
           onSavePreset={async (name, cfgToSave) => {
             const res = await api.savePreset(name, cfgToSave);
             setPresets(res.presets);
+            return res.preset;
           }}
           onLaunch={async (cfgToLaunch) => {
             const cleanCfg: StudioConfig =
@@ -949,6 +963,8 @@ export default function App() {
         <ClipEditorModal
           clipId={editorClipId}
           globalConfig={config}
+          projectConfig={activeProject?.config}
+          projectSourceMode={activeProject?.source_mode}
           assets={assets}
           onClose={() => setEditorClipId(null)}
           onSaved={(updatedClip, rerendering) => {
@@ -958,7 +974,8 @@ export default function App() {
               setPreviewUrl(null);
             }
           }}
-          onApplyToAll={async (overrides) => {            if (!activeProject) return;
+          onApplyToAll={async (overrides) => {
+            if (!activeProject) return;
             const res = await api.rerenderAllClips(activeProject.id, null, overrides);
             setBatchRerender(res.batch);
           }}

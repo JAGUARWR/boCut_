@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import downloader
+from core import downloader, runtime_rules
 
 
 class TestTwitchHlsFallback(unittest.TestCase):
@@ -79,7 +79,8 @@ class TestTwitchHlsFallback(unittest.TestCase):
                 Path(cmd[-1]).write_bytes(b"m4a" * 100)
                 return mock.Mock(returncode=0, stderr="")
 
-            with mock.patch("core.downloader._extract_with_retries", side_effect=fake_extract), \
+            with mock.patch("core.runtime_rules.load_runtime_rules", return_value=runtime_rules.DEFAULT_RULES), \
+                 mock.patch("core.downloader._extract_with_retries", side_effect=fake_extract), \
                  mock.patch("core.downloader.subprocess.run", side_effect=fake_subproc_run) as m_ff:
                 out = downloader.download_audio(
                     "https://www.twitch.tv/videos/2950185089",
@@ -90,7 +91,7 @@ class TestTwitchHlsFallback(unittest.TestCase):
             self.assertEqual(out, tmp / "audio.m4a")
             self.assertTrue(out.is_file())
             self.assertEqual(len(extract_calls), 2)
-            self.assertEqual(extract_calls[0].get("external_downloader"), {"m3u8": "ffmpeg"})
+            self.assertIsNone(extract_calls[0].get("external_downloader"))
             self.assertEqual(extract_calls[1].get("external_downloader"), {"m3u8": "ffmpeg"})
             self.assertEqual(extract_calls[1].get("format"), "worst[acodec!=none]/bestaudio/best")
             ff_cmd = m_ff.call_args[0][0]

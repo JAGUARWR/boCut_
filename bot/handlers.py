@@ -5,6 +5,7 @@ import asyncio
 import logging
 import re
 import shutil
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -215,10 +216,19 @@ async def _auto_webcam(
 
 # ------------------------------------------------------------------ команды
 PROJECTS_PAGE_SIZE = 8
+_PROJECTS_DB_LOCK = threading.Lock()
+_PROJECTS_DB_CACHE: StudioDB | None = None
+_PROJECTS_DB_EXPECTED: Path | None = None
 
 
 def _projects_db() -> StudioDB:
-    return StudioDB()
+    global _PROJECTS_DB_CACHE, _PROJECTS_DB_EXPECTED
+    expected = (paths.STORAGE_ROOT / "studio.db").expanduser().resolve()
+    with _PROJECTS_DB_LOCK:
+        if _PROJECTS_DB_CACHE is None or expected != _PROJECTS_DB_EXPECTED:
+            _PROJECTS_DB_CACHE = StudioDB()
+            _PROJECTS_DB_EXPECTED = expected
+        return _PROJECTS_DB_CACHE
 
 
 def _render_projects_text(projects: list[dict], total: int, page: int, total_pages: int) -> str:

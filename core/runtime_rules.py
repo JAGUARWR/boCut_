@@ -17,7 +17,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "schema_version": 1,
     "ytdlp": {
         "youtube_player_clients": ["android", "tv", "web"],
-        "twitch_m3u8_downloader": "ffmpeg",
+        "twitch_m3u8_downloader": "native",
         "extra_args": [],
         "force_ipv4_on_dns_error": True,
     },
@@ -86,9 +86,9 @@ def _validate_rules(raw: Any) -> dict[str, Any] | None:
     if not clients:
         clients = list(DEFAULT_RULES["ytdlp"]["youtube_player_clients"])
 
-    twitch_dl = str(yt_raw.get("twitch_m3u8_downloader") or "ffmpeg").strip().lower()
+    twitch_dl = str(yt_raw.get("twitch_m3u8_downloader") or "native").strip().lower()
     if twitch_dl not in ("ffmpeg", "native", "auto"):
-        twitch_dl = "ffmpeg"
+        twitch_dl = "native"
 
     extra_args = sanitize_extra_args(yt_raw.get("extra_args"))
     force_ipv4 = bool(

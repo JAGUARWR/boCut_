@@ -26,7 +26,7 @@ def _probe_dims(source: Path) -> tuple[int, int, float]:
         [ffprobe, "-v", "error", "-select_streams", "v:0",
          "-show_entries", "stream=width,height,r_frame_rate",
          "-of", "csv=p=0", str(source)],
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     width, height, rate = proc.stdout.strip().split(",")
     num, _, den = rate.partition("/")
     fps = float(num) / float(den or 1) if float(den or 1) else 30.0
@@ -327,7 +327,14 @@ def build_crop_path(
         samples = []
         frame_idx = 0
         while True:
-            ok, frame = cap.read()
+            if frame_idx % step != 0:
+                if not cap.grab():
+                    break
+                frame_idx += 1
+                continue
+            if not cap.grab():
+                break
+            ok, frame = cap.retrieve()
             if not ok:
                 break
             ts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
@@ -336,21 +343,20 @@ def build_crop_path(
                 continue
             if ts > end:
                 break
-            if frame_idx % step == 0:
-                h, w = frame.shape[:2]
-                scale = min(1.0, max_width / max(1, w))
-                small = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale < 1 else frame
-                try:
-                    faces = _detect(detector, small)
-                except Exception as exc:
-                    _warn_once(log, "detector-frame", f"Сбой детектора лиц на кадре ({exc}) — кроп по центру")
-                    return None
-                if scale < 1:
-                    for face in faces:
-                        for key in ("cx", "cy", "w", "h"):
-                            face[key] /= scale
-                mouth = [_mouth_patch(frame, face) for face in faces]
-                samples.append((max(0.0, ts - start), faces, mouth))
+            h, w = frame.shape[:2]
+            scale = min(1.0, max_width / max(1, w))
+            small = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale < 1 else frame
+            try:
+                faces = _detect(detector, small)
+            except Exception as exc:
+                _warn_once(log, "detector-frame", f"Сбой детектора лиц на кадре ({exc}) — кроп по центру")
+                return None
+            if scale < 1:
+                for face in faces:
+                    for key in ("cx", "cy", "w", "h"):
+                        face[key] /= scale
+            mouth = [_mouth_patch(frame, face) for face in faces]
+            samples.append((max(0.0, ts - start), faces, mouth))
             frame_idx += 1
         if not samples:
             return None
@@ -387,11 +393,11 @@ def build_crop_path(
                     last_switch = ts
             primary = faces[speaker_idx] if 0 <= speaker_idx < len(faces) else faces[0]
             if prev_cx is not None and len(faces) > 1 and speaker_idx == 0:
-                def cost(f, _prev_cx=prev_cx, _first_w=faces[0]["w"]):
-                    # Явное связывание значений итерации (B023): замыкание больше
-                    # не зависит от того, что prev_cx/faces изменятся дальше по циклу.
-                    return (abs(f["cx"] - _prev_cx) / max(1.0, src_w)
-                            + 0.35 * (1 - f["w"] / max(1.0, _first_w)))
+                ref_w = max(1.0, faces[0]["w"])
+
+                def cost(f, target_cx: float = prev_cx, denom_w: float = ref_w):
+                    return (abs(f["cx"] - target_cx) / max(1.0, src_w)
+                            + 0.35 * (1 - f["w"] / denom_w))
                 primary = min(faces, key=cost)
             prev_faces, prev_mouth = faces, mouth
             prev_cx = primary["cx"]

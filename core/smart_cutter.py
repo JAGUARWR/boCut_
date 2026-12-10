@@ -1,6 +1,7 @@
 """Умная нарезка по смыслу и хукам (Multilingual-E5 ONNX + аудио-арка)."""
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,6 +10,8 @@ from typing import Protocol
 import numpy as np
 
 from core import local_analyze, splitter
+
+_logger = logging.getLogger("core.smart_cutter")
 
 _FILLER_START_RE = re.compile(
     r"^(?:ну|ээ+|мм+|аа+|типа|короче|блин|вот|значит|слушай|это\s+самое)\b",
@@ -299,7 +302,11 @@ def find_smart_clips(
         if media is not None:
             try:
                 energy_curve = local_analyze._audio_energy_curve(media, duration, step_sec=1.0)
-            except Exception:
+            except (AttributeError, NameError, TypeError):
+                raise
+            except Exception as exc:
+                _logger.warning("Ошибка расчёта аудио-энергии в умном нарезчике: %s", exc)
+                log(f"Предупреждение: не удалось рассчитать аудио-энергию ({exc})")
                 energy_curve = None
 
         n = len(utterances)

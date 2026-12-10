@@ -196,6 +196,25 @@ class PrioritizeReq(BaseModel):
     force_now: bool = False
 
 
+class DownloaderProbeReq(BaseModel):
+    url: str
+
+
+class DownloaderStartReq(BaseModel):
+    url: str
+    mode: str = "video"
+    quality: str = "max"
+    start_time: str | None = None
+    end_time: str | None = None
+    filename: str | None = None
+    title: str | None = None
+    thumbnail: str | None = None
+
+
+class DownloaderOpenFolderReq(BaseModel):
+    path: str | None = None
+
+
 def _tail_text_file(path: Path, max_lines: int = 120) -> str:
     if not path.is_file():
         return ""
@@ -264,7 +283,15 @@ def create_app(
     studio_db = db or StudioDB()
     manager = job_manager or JobManager(studio_db)
     exporter = tg_exporter or TgExporter(studio_db)
-    poller = streamers.StreamerPoller(studio_db, manager)
+    poller = streamers.StreamerPoller(
+        studio_db,
+        manager,
+        is_busy=(
+            manager.is_busy
+            if hasattr(manager, "is_busy")
+            else lambda: getattr(manager, "_active_project_id", None) is not None
+        ),
+    )
     dist_dir = web_dist if web_dist is not None else WEB_DIST_DIR
     resolved_token = server_auth.resolve_api_token(api_token)
     eff_port = server_port
@@ -307,7 +334,21 @@ def create_app(
         try:
             yield
         finally:
-            poller.stop()
+            try:
+                poller.stop()
+            except Exception:
+                pass
+            if hasattr(manager, "stop_all_active_processes"):
+                try:
+                    manager.stop_all_active_processes()
+                except Exception:
+                    pass
+            try:
+                from studio.server import media_loader
+
+                media_loader.stop_all_downloads()
+            except Exception:
+                pass
 
     app = FastAPI(title="boCut Studio API", version=runtime.APP_VERSION, lifespan=lifespan)
 
@@ -431,6 +472,7 @@ def create_app(
             "encoder": active_encoder,
             "encoder_badge": encoder_badge,
             "hardware": hw_dict,
+            "whisper_backend": (os.environ.get("WHISPER_BACKEND") or "auto").strip().lower() or "auto",
             "js_runtime": js_runtime,
             "ytdlp_version": ytdlp_ver,
             "zernio_ok": zernio_ok,
@@ -1828,6 +1870,14 @@ def create_app(
     def repair_system() -> dict:
         return server_repair.run_system_repair(manager)
 
+    @app.post("/api/system/repair/start")
+    def start_repair_system() -> dict:
+        return server_repair.start_system_repair(manager)
+
+    @app.get("/api/system/repair/status")
+    def get_repair_system_status() -> dict:
+        return server_repair.get_repair_status()
+
     @app.get("/api/runtime-rules")
     def get_runtime_rules() -> dict:
         return runtime_rules.get_rules_status()
@@ -1844,7 +1894,7 @@ def create_app(
 
         state = cuda_installer.get_state()
         has_gpu = cuda_installer.has_nvidia_gpu()
-        missing = transcriber._cuda_runtime_problem()
+        missing = transcriber._cuda_runtime_problem() if has_gpu else None
         return {
             "has_nvidia_gpu": has_gpu,
             "cuda_ready": bool(has_gpu and missing is None),
@@ -1863,7 +1913,7 @@ def create_app(
 
         state = cuda_installer.get_state()
         has_gpu = cuda_installer.has_nvidia_gpu()
-        missing = transcriber._cuda_runtime_problem()
+        missing = transcriber._cuda_runtime_problem() if has_gpu else None
         if has_gpu and missing is None:
             return {
                 "ok": True,
@@ -1891,6 +1941,94 @@ def create_app(
 
         threading.Thread(target=_worker, name="cuda-install", daemon=True).start()
         return {"ok": True, "started": True, **cuda_status()}
+
+    @app.get("/api/vulkan/status")
+    def vulkan_status() -> dict:
+        """Состояние ускорения AMD / Intel GPU (whisper.cpp Vulkan)."""
+        from core import vulkan_whisper_installer
+
+        st = vulkan_whisper_installer.get_vulkan_whisper_status()
+        st["whisper_backend"] = (os.environ.get("WHISPER_BACKEND") or "auto").strip().lower() or "auto"
+        return st
+
+    @app.post("/api/vulkan/install")
+    def vulkan_install() -> dict:
+        """Запускает скачивание и установку whisper.cpp (Vulkan) в фоне."""
+        from core import vulkan_whisper_installer
+
+        st = vulkan_whisper_installer.get_vulkan_whisper_status()
+        if st.get("installed"):
+            return {"ok": True, "already_ready": True, **st}
+        if st.get("installing"):
+            return {"ok": True, "already_running": True, **st}
+
+        def _worker() -> None:
+            try:
+                vulkan_whisper_installer.install_vulkan_whisper(force=False)
+            except Exception:
+                log.exception("Сбой установки Vulkan whisper.cpp")
+
+        threading.Thread(target=_worker, name="vulkan-install", daemon=True).start()
+        return {"ok": True, "started": True, **vulkan_status()}
+
+    # ------------------------------------------------------ standalone loader
+    @app.post("/api/downloader/probe")
+    def downloader_probe(req: DownloaderProbeReq) -> dict:
+        from studio.server import media_loader
+
+        try:
+            return media_loader.probe_media(req.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)[-400:])
+
+    @app.post("/api/downloader/start")
+    def downloader_start(req: DownloaderStartReq) -> dict:
+        from studio.server import media_loader
+
+        try:
+            task = media_loader.start_download(
+                url=req.url,
+                mode=req.mode,
+                quality=req.quality,
+                start_time=req.start_time,
+                end_time=req.end_time,
+                filename=req.filename,
+                title=req.title,
+                thumbnail=req.thumbnail,
+            )
+            return {"ok": True, "task": task, "downloads_dir": str(paths.downloads_dir())}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)[-400:])
+
+    @app.get("/api/downloader/tasks")
+    def downloader_tasks() -> dict:
+        from studio.server import media_loader
+
+        return {
+            "tasks": media_loader.list_tasks(),
+            "downloads_dir": str(paths.downloads_dir()),
+        }
+
+    @app.post("/api/downloader/cancel/{task_id}")
+    def downloader_cancel(task_id: str) -> dict:
+        from studio.server import media_loader
+
+        task = media_loader.cancel_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Задача загрузки не найдена")
+        return {"ok": True, "task": task}
+
+    @app.post("/api/downloader/open-folder")
+    def downloader_open_folder(req: DownloaderOpenFolderReq | None = Body(default=None)) -> dict:
+        from studio.server import media_loader
+
+        target = req.path if req is not None else None
+        opened = media_loader.open_downloads_folder(target)
+        return {"ok": True, "folder": str(paths.downloads_dir()), "opened_path": opened}
 
     @app.get("/api/models")
     def list_local_models() -> dict:

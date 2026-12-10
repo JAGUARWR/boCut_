@@ -37,9 +37,12 @@ hiddenimports = [
     "uvicorn.protocols.websockets.auto",
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
+    "bot",
+    "bot.main",
+    "aiogram",
 ]
 
-for pkg in ("webview", "faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "cv2", "PIL", "yt_dlp", "numpy"):
+for pkg in ("webview", "faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "cv2", "PIL", "yt_dlp", "numpy", "aiogram", "aiohttp_socks"):
     try:
         d, b, h = collect_all(pkg)
         datas.extend(d)
@@ -48,7 +51,7 @@ for pkg in ("webview", "faster_whisper", "ctranslate2", "onnxruntime", "tokenize
     except Exception:
         pass
 
-for sub_pkg in ("uvicorn", "fastapi", "starlette", "pydantic", "core", "studio", "utils"):
+for sub_pkg in ("uvicorn", "fastapi", "starlette", "pydantic", "aiogram", "aiohttp", "aiohttp_socks", "aiofiles", "core", "studio", "bot", "utils"):
     try:
         hiddenimports.extend(collect_submodules(sub_pkg))
     except Exception:

@@ -12,8 +12,10 @@ import os
 import re
 import socket
 import sys
+import threading
 import urllib.request
 
+HF_ENV_LOCK = threading.Lock()
 LOCAL_PROXY_PORTS: tuple[int, ...] = (7890, 10808, 10809, 2080, 2081, 1080, 8080)
 
 

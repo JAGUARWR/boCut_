@@ -87,7 +87,7 @@ export const BatchReelsModal: React.FC<Props> = ({
   const [startInput, setStartInput] = useState(() => presetStartMinutes(30));
   const [activeHoursEnabled, setActiveHoursEnabled] = useState(true);
 
-  const [captionMode, setCaptionMode] = useState<"template" | "title" | "ai">("template");
+  const [captionMode, setCaptionMode] = useState<"template" | "title">("template");
   const [hashtagsTemplate, setHashtagsTemplate] = useState(
     "#reels #тренды #видео #рекомендации"
   );
@@ -548,7 +548,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                 <span className="text-xs font-semibold text-slate-200 block">
                   Подписи для Reels
                 </span>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
                     onClick={() => setCaptionMode("template")}
@@ -584,11 +584,6 @@ export const BatchReelsModal: React.FC<Props> = ({
                     placeholder="#reels #тренды #видео"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-[#262B3D] text-xs text-slate-100 outline-none"
                   />
-                  {captionMode === "ai" && (
-                    <p className="text-[11px] text-[#F4F4F5]/80 mt-1">
-                      Для строк с пустой подписью ИИ сгенерирует цепляющее описание прямо перед отправкой.
-                    </p>
-                  )}
                 </div>
 
                 <label className="flex items-center gap-2 text-xs text-slate-300 pt-1 cursor-pointer">
@@ -715,7 +710,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                       type="text"
                       disabled={Boolean(job)}
                       value={row.caption}
-                      placeholder={captionMode === "ai" ? "Автогенерация ИИ…" : "Подпись…"}
+                      placeholder="Подпись…"
                       onChange={(e) => {
                         const val = e.target.value;
                         setRows((prev) =>

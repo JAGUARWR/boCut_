@@ -13,7 +13,8 @@ from utils import env_file
 
 def default_studio_config() -> dict:
     return {
-        "source_mode": "video",             # video | stream_vod | movies        "mode": "local",                    # local | ai | duration | loudness | timecodes
+        "source_mode": "video",             # video | stream_vod | movies
+        "mode": "local",                    # local | ai | duration | loudness | timecodes
         "search_engine": "smart",           # smart (E5 смысл и хуки) | fast (классический)
         "smart_fill_mode": "strict",        # strict | fill
         "clip_len": 45.0,
@@ -51,6 +52,7 @@ def default_studio_config() -> dict:
         "part_badge_number": None,          # None = наследует part_start_number (переопределение на клип)
         "sub_style": "Караоке",             # Караоке | Фразы | Выкл
         "sub_model": "small",
+        "whisper_backend": "auto",          # auto | faster_whisper | whisper_cpp_vulkan
         "sub_lang": None,                   # None | ru | en
         "sub_font": "Montserrat ExtraBold",
         "sub_size": 96,
@@ -71,6 +73,7 @@ def default_studio_config() -> dict:
         "banner_pause_video": None,         # None = auto (True для timed с озвучкой)
         "banner_pause_at_sec": None,        # None = авто (середина), либо конкретная секунда паузы
         "banner_duck": 0.20,
+        "banner_audio_volume": 1.0,
         "hook_enabled": False,
         "hook_text": "",
         "hook_size": 64,
@@ -200,7 +203,7 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
                 cfg[k] = v
     if overrides:
         for k, v in overrides.items():
-            if v is not None:
+            if v is not None or k == "subtitle_y_pct":
                 cfg[k] = v
     return _normalize_config_types(cfg)
 
@@ -387,6 +390,14 @@ def build_job_config(
         except (TypeError, ValueError):
             max_clips = None
 
+    raw_wb = (
+        str(overrides.get("whisper_backend") or "").strip()
+        if overrides and overrides.get("whisper_backend")
+        else (str(os.environ.get("WHISPER_BACKEND") or "").strip() or str(cfg.get("whisper_backend") or "").strip())
+    ).lower()
+    if raw_wb not in ("auto", "faster_whisper", "whisper_cpp_vulkan"):
+        raw_wb = "auto"
+
     return JobConfig(
         src=src,
         mode=str(cfg.get("mode") or "local"),
@@ -398,7 +409,11 @@ def build_job_config(
         banner=build_banner_settings(cfg),
         out_dir=out_dir,
         subs_enabled=subs_enabled,
-        sub_model=str(os.environ.get("WHISPER_MODEL") or cfg.get("sub_model") or "auto"),
+        sub_model=(
+            str(cfg.get("sub_model") or "").strip()
+            or str(os.environ.get("WHISPER_MODEL") or "").strip()
+            or "auto"
+        ),
         sub_lang=cfg.get("sub_lang") or None,
         ai_count=max(
             1,
@@ -446,6 +461,7 @@ def build_job_config(
         auto_detect_webcam=(not is_movies and crop_mode_raw == "split" and not bool(cfg.get("webcam_locked"))),
         banner_mode=str(cfg.get("banner_mode") or "loop"),
         banner_duck_volume=max(0.0, min(1.0, float(cfg.get("banner_duck", 0.20)))),
+        banner_audio_volume=max(0.0, min(2.0, float(cfg.get("banner_audio_volume", 1.0)))),
         ffmpeg=sysinfo.ffmpeg,
         ffprobe=sysinfo.ffprobe,
         encoder=encoder,
@@ -458,6 +474,7 @@ def build_job_config(
         whisper_device=w_device,
         whisper_compute=w_compute,
         whisper_threads=w_threads,
+        whisper_backend=raw_wb,
         ram_warning=ram_warning,
         retention_preset=retention_preset,
         retention_video=ret_video,
@@ -536,6 +553,7 @@ _PLAIN_KEYS = (
     "ONBOARDING_DONE",
     "CUSTOM_PROXY",
     "WHISPER_MODEL",
+    "WHISPER_BACKEND",
 )
 
 
@@ -564,6 +582,8 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
         out["SOURCE_CACHE_TTL_DAYS"] = "7"
     if not out.get("WHISPER_MODEL"):
         out["WHISPER_MODEL"] = "auto"
+    if not out.get("WHISPER_BACKEND"):
+        out["WHISPER_BACKEND"] = "auto"
 
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):
@@ -600,6 +620,9 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
 
     if updates:
         env_file.update_env_file(updates, env_path=env_path)
+        for env_k in ("WHISPER_BACKEND", "WHISPER_MODEL", "PERFORMANCE_MODE"):
+            if env_k in updates:
+                os.environ[env_k] = updates[env_k]
         if "ZERNIO_API_KEY" in updates:
             from core import publisher
             with publisher._cache_lock:

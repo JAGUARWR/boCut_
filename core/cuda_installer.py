@@ -16,11 +16,10 @@ import os
 import re
 import shutil
 import threading
-import urllib.error
-import urllib.request
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from core import network, runtime
 
@@ -100,13 +99,74 @@ def _is_cancelled(cancel_event) -> bool:
     return cancel_event is not None and cancel_event.is_set()
 
 
+class _HttpxStreamResponse:
+    """Адаптер потокового ответа httpx к интерфейсу .headers / .read(n) / with."""
+
+    def __init__(self, client: Any, resp_cm: Any, resp: Any) -> None:
+        self._client = client
+        self._resp_cm = resp_cm
+        self._resp = resp
+        self.headers = resp.headers
+        self._iter = resp.iter_bytes(chunk_size=1024 * 256)
+        self._buf = bytearray()
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            chunks = [bytes(self._buf)]
+            self._buf.clear()
+            chunks.extend(self._iter)
+            return b"".join(chunks)
+        while len(self._buf) < n:
+            try:
+                chunk = next(self._iter)
+                if chunk:
+                    self._buf.extend(chunk)
+            except StopIteration:
+                break
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args) -> bool:
+        try:
+            self._resp_cm.__exit__(*args)
+        finally:
+            self._client.close()
+        return False
+
+
 def _open_url(url: str, proxy: str | None, timeout: float = 60.0):
-    handlers = []
+    import httpx
+
+    client_kwargs: dict[str, Any] = {
+        "timeout": timeout,
+        "follow_redirects": True,
+        "headers": {"User-Agent": "boCut-Studio/1.0", "Accept": "*/*"},
+    }
     if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    opener = urllib.request.build_opener(*handlers)
-    request = urllib.request.Request(url, headers={"User-Agent": "boCut-Studio/1.0", "Accept": "*/*"})
-    return opener.open(request, timeout=timeout)
+        client_kwargs["proxy"] = proxy
+    try:
+        client = httpx.Client(**client_kwargs)
+    except Exception as exc:
+        if proxy and ("socks" in str(exc).lower() or "scheme" in str(exc).lower()):
+            client_kwargs.pop("proxy", None)
+            client = httpx.Client(**client_kwargs)
+        else:
+            raise
+    resp_cm = client.stream("GET", url)
+    try:
+        resp = resp_cm.__enter__()
+        resp.raise_for_status()
+    except BaseException:
+        try:
+            resp_cm.__exit__(None, None, None)
+        finally:
+            client.close()
+        raise
+    return _HttpxStreamResponse(client, resp_cm, resp)
 
 
 def _fetch_json(url: str, proxy: str | None) -> dict:
@@ -211,9 +271,15 @@ def _extract_dlls(whl_path: Path, wanted: tuple[str, ...], dest_dir: Path) -> li
                 continue
             target = dest_dir / base
             tmp = dest_dir / f".{base}.tmp"
-            with zf.open(member) as src, tmp.open("wb") as out:
-                shutil.copyfileobj(src, out)
-            os.replace(tmp, target)
+            try:
+                with zf.open(member) as src, tmp.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                os.replace(tmp, target)
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
             extracted.append(base)
     return extracted
 
@@ -277,6 +343,12 @@ def install_cuda_dlls(
         except Exception:
             proxy = None
 
+        def _emit_progress(pct: float, stage: str) -> None:
+            clamped = max(0.0, min(100.0, float(pct)))
+            _set_state(progress_pct=clamped, stage=stage)
+            if on_progress is not None:
+                on_progress(clamped, stage)
+
         installed: list[str] = []
         total_weight = sum(int(s["weight"]) for s in PACKAGES) or 100
         done_weight = 0.0
@@ -289,7 +361,7 @@ def install_cuda_dlls(
             installed.extend(
                 _install_one(
                     spec, dest=dest, proxy=proxy, cancel_event=cancel_event,
-                    on_progress=on_progress, base_pct=base, span=span,
+                    on_progress=_emit_progress, base_pct=base, span=span,
                 )
             )
             done_weight += span

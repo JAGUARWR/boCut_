@@ -210,6 +210,168 @@ def _detect_nvidia_gpu() -> tuple[str, float, float]:
         return "", 0.0, 0.0
 
 
+def _decode_reg_str(val: object) -> str:
+    if isinstance(val, str):
+        return " ".join(val.replace("\x00", " ").split())
+    if isinstance(val, (bytes, bytearray)):
+        for enc in ("utf-16-le", "utf-8"):
+            try:
+                decoded = bytes(val).decode(enc, errors="ignore").replace("\x00", " ")
+                cleaned = " ".join(decoded.split())
+                if cleaned:
+                    return cleaned
+            except Exception:
+                continue
+    return ""
+
+
+def _lookup_windows_registry_vram_gb(gpu_name: str) -> float:
+    """Читает 64-битный qwMemorySize из реестра Windows (обходит лимит 4 ГБ у WMI AdapterRAM)."""
+    if os.name != "nt" or not gpu_name:
+        return 0.0
+    try:
+        import winreg
+    except ImportError:
+        return 0.0
+
+    target = " ".join(gpu_name.lower().split())
+    class_key = r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    best_gb = 0.0
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, class_key) as root:
+            idx = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(root, idx)
+                    idx += 1
+                except OSError:
+                    break
+                if not sub.isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(root, sub) as sk:
+                        desc = ""
+                        adapter_str = ""
+                        try:
+                            desc = _decode_reg_str(winreg.QueryValueEx(sk, "DriverDesc")[0])
+                        except OSError:
+                            pass
+                        try:
+                            adapter_str = _decode_reg_str(
+                                winreg.QueryValueEx(sk, "HardwareInformation.AdapterString")[0]
+                            )
+                        except OSError:
+                            pass
+                        labels = [s.lower() for s in (desc, adapter_str) if s]
+                        if not labels or not any(
+                            lbl == target or target in lbl or lbl in target for lbl in labels
+                        ):
+                            continue
+                        raw_bytes = 0
+                        for val_name in (
+                            "HardwareInformation.qwMemorySize",
+                            "HardwareInformation.MemorySize",
+                        ):
+                            try:
+                                val, _ = winreg.QueryValueEx(sk, val_name)
+                                if isinstance(val, (int, float)) and val > 0:
+                                    raw_bytes = int(val)
+                                    break
+                                if isinstance(val, (bytes, bytearray)) and len(val) in (4, 8):
+                                    parsed = int.from_bytes(val, "little", signed=False)
+                                    if parsed > 0:
+                                        raw_bytes = parsed
+                                        break
+                            except OSError:
+                                continue
+                        if raw_bytes > 0:
+                            gb = round(float(raw_bytes) / (1024 ** 3), 2)
+                            best_gb = max(best_gb, gb)
+                except OSError:
+                    continue
+    except OSError:
+        return 0.0
+    return best_gb
+
+
+def _detect_windows_gpu_fallback(encoders: list[str] | None = None) -> tuple[str, float, float]:
+    """Безопасный fallback-детект имени AMD/Intel GPU на Windows без nvidia-smi."""
+    if os.name != "nt":
+        return "", 0.0, 0.0
+    ps = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps:
+        cand = (
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
+        if cand.is_file():
+            ps = str(cand)
+    if not ps:
+        return "", 0.0, 0.0
+    try:
+        proc = _run_quiet(
+            [
+                ps,
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress",
+            ],
+            timeout=4.0,
+        )
+        if proc.returncode != 0 or not (proc.stdout or "").strip():
+            return "", 0.0, 0.0
+        raw = json.loads(proc.stdout.strip())
+        items = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+    except Exception:
+        return "", 0.0, 0.0
+
+    virtual_markers = ("microsoft basic", "virtual", "remote", "parsec", "citrix", "vnc", "idd", "rdp")
+    candidates: list[tuple[str, float]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("Name") or "").split())
+        if not name:
+            continue
+        low = name.lower()
+        if any(m in low for m in virtual_markers):
+            continue
+        ram_raw = item.get("AdapterRAM")
+        try:
+            wmi_gb = round(float(ram_raw) / (1024 ** 3), 2) if ram_raw and float(ram_raw) > 0 else 0.0
+        except (TypeError, ValueError):
+            wmi_gb = 0.0
+        reg_gb = _lookup_windows_registry_vram_gb(name)
+        vram_gb = reg_gb if reg_gb > 0 else wmi_gb
+        candidates.append((name, vram_gb))
+
+    if not candidates:
+        return "", 0.0, 0.0
+
+    enc_set = set(encoders or [])
+    if "h264_amf" in enc_set:
+        for name, vram_gb in candidates:
+            low = name.lower()
+            if any(k in low for k in ("amd", "radeon", "ati")):
+                return name, vram_gb, 0.0
+    if "h264_qsv" in enc_set:
+        for name, vram_gb in candidates:
+            low = name.lower()
+            if any(k in low for k in ("intel", "arc", "iris", "uhd", "hd graphics")):
+                return name, vram_gb, 0.0
+
+    for name, vram_gb in candidates:
+        low = name.lower()
+        if any(k in low for k in ("amd", "radeon", "nvidia", "geforce", "rtx", "gtx")):
+            return name, vram_gb, 0.0
+
+    name, vram_gb = candidates[0]
+    return name, vram_gb, 0.0
+
+
 def _detect_whisper_cuda() -> bool:
     try:
         import ctranslate2
@@ -309,6 +471,13 @@ def detect_hardware(
         encoders, ff_ver = _probe_encoders_cached(ff_bin, force_refresh=force_refresh)
     else:
         encoders, ff_ver = ["libx264"], ""
+
+    if not gpu_name and os.name == "nt":
+        fb_name, fb_vram, fb_free = _detect_windows_gpu_fallback(encoders)
+        if fb_name:
+            gpu_name = fb_name
+            vram_total = fb_vram
+            vram_free = fb_free
 
     prof = HardwareProfile(
         cpu_name=cpu_name,
@@ -426,8 +595,21 @@ def resolve_execution_plan(
             workers = 1 if (cores <= 4 or low_ram) else 2
 
     speech_label = "GPU CUDA" if w_device == "cuda" else "CPU+RAM"
+    if w_device != "cuda" and "h264_nvenc" not in hw.encoders:
+        try:
+            from core import transcriber, vulkan_whisper_installer
+
+            pref = transcriber.normalize_whisper_backend(os.environ.get("WHISPER_BACKEND"))
+            if pref != "faster_whisper" and vulkan_whisper_installer.find_vulkan_binary() is not None:
+                speech_label = "GPU (Vulkan)"
+        except Exception:
+            pass
     enc_badge = ENCODER_BADGES.get(encoder, encoder)
-    summary = f"Речь: {speech_label} ({w_compute}) · Видео: {enc_badge}"
+    summary = (
+        f"Речь: {speech_label} · Видео: {enc_badge}"
+        if speech_label == "GPU (Vulkan)"
+        else f"Речь: {speech_label} ({w_compute}) · Видео: {enc_badge}"
+    )
 
     return ExecutionPlan(
         mode=norm_mode,

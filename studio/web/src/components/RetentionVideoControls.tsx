@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { Eye, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { RetentionPreset, RetentionVideoItem, StudioConfig } from "../types";
 import { safeNum } from "../utils/configNorm";
@@ -10,6 +10,9 @@ interface Props {
   retentionHeightPct: number;
   retentions: RetentionVideoItem[];
   presets?: RetentionPreset[];
+  /** Ключ залипалки, открытой сейчас в предпросмотре (не влияет на выбор для рендера). */
+  previewKey?: string | null;
+  onPreviewChange?: (key: string) => void;
   /** Текущая раскладка: в full_retention нельзя оставлять пустой низ кадра. */
   cropMode?: string;
   onChange: (patch: Partial<StudioConfig>) => void;
@@ -29,6 +32,8 @@ export function RetentionVideoControls({
   retentionHeightPct,
   retentions,
   presets,
+  previewKey,
+  onPreviewChange,
   cropMode,
   onChange,
   onRetentionsUpdated,
@@ -46,6 +51,7 @@ export function RetentionVideoControls({
     ? retentionVideos.filter((x): x is string => typeof x === "string" && x.length > 0)
     : [];
   const selectedSet = new Set(selectedList);
+  const activePreviewKey = String(previewKey || "").trim();
 
   // Базовые стили идут первыми, чтобы встроенные залипалки было видно сразу.
   const items = [
@@ -132,6 +138,9 @@ export function RetentionVideoControls({
       const res = await api.deleteRetention(name);
       onRetentionsUpdated?.(res.retentions);
       const next = selectedList.filter((x) => x !== name);
+      if (activePreviewKey === name) {
+        onPreviewChange?.("");
+      }
       onChange({
         retention_videos: next,
         ...(retentionVideo === name ? { retention_video: "random" } : {}),
@@ -200,21 +209,37 @@ export function RetentionVideoControls({
         <div className="max-h-56 overflow-y-auto space-y-1 pr-1">
           {items.map((r) => {
             const checked = selectedSet.has(r.key);
+            const isPreviewed = activePreviewKey === r.key;
             return (
               <div
                 key={r.key}
-                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border transition-colors ${
-                  checked
-                    ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                    : "bg-[#111113] border-white/[0.06] text-[#9CA3AF]"
+                role="button"
+                tabIndex={0}
+                onClick={() => onPreviewChange?.(r.key)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onPreviewChange?.(r.key);
+                  }
+                }}
+                title={onPreviewChange ? "Нажмите на строку, чтобы открыть предпросмотр справа" : (r.hint || r.label)}
+                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                  isPreviewed
+                    ? "bg-[#191E26] border-[#38BDF8]/55 ring-1 ring-[#38BDF8]/25 text-[#F3F4F6]"
+                    : checked
+                    ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6] hover:border-white/[0.24]"
+                    : "bg-[#111113] border-white/[0.06] text-[#9CA3AF] hover:border-white/[0.14] hover:text-[#D4D4D8]"
                 }`}
               >
-                <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <input
                     type="checkbox"
                     checked={checked}
+                    aria-label={`Выбрать ${r.label} для рендера`}
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
                     onChange={() => toggleItem(r.key)}
-                    className="rounded accent-[#E4E4E7] shrink-0"
+                    className="rounded accent-[#E4E4E7] shrink-0 cursor-pointer"
                   />
                   <span
                     className="shrink-0 px-1.5 py-0.5 rounded text-[9px] uppercase tracking-wide border"
@@ -229,8 +254,14 @@ export function RetentionVideoControls({
                   <span className="text-xs truncate" title={r.hint || r.label}>
                     {r.label}
                   </span>
-                </label>
+                </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  {isPreviewed && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/30 text-[10px] text-[#7DD3FC]">
+                      <Eye className="w-3 h-3" />
+                      Превью
+                    </span>
+                  )}
                   {!r.isPreset && (
                     <span className="text-[10px] text-[#6B7280] tabular-nums">{fmtSize(r.size)}</span>
                   )}
@@ -239,7 +270,10 @@ export function RetentionVideoControls({
                       type="button"
                       disabled={busy}
                       title="Удалить залипалку"
-                      onClick={() => handleDelete(r.key)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDelete(r.key);
+                      }}
                       className="p-1 rounded hover:bg-white/[0.08] text-[#6B7280] hover:text-[#F3F4F6] disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

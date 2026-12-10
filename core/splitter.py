@@ -72,6 +72,8 @@ def probe_duration(ffprobe: str, path) -> float:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
     )
     if result.returncode != 0:
