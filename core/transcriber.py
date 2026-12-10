@@ -975,7 +975,10 @@ def _run_pipe_cmd(
                 block = pipe.read(256 * 1024)
                 if not block:
                     break
-                buf.append(block)
+                if not isinstance(block, (bytes, bytearray)):
+                    # Защита от mock-объектов в тестах: Mock.read() всегда truthy.
+                    break
+                buf.append(bytes(block))
         except Exception:
             pass
 
@@ -1270,7 +1273,9 @@ def _run_ffmpeg_to_file(
                 block = proc.stderr.read(64 * 1024)
                 if not block:
                     break
-                err_buf.append(block)
+                if not isinstance(block, (bytes, bytearray)):
+                    break
+                err_buf.append(bytes(block))
         except Exception:
             pass
 
