@@ -13,7 +13,8 @@ from utils import env_file
 
 def default_studio_config() -> dict:
     return {
-        "source_mode": "video",             # video | stream_vod | movies        "mode": "local",                    # local | ai | duration | loudness | timecodes
+        "source_mode": "video",             # video | stream_vod | movies
+        "mode": "local",                    # local | ai | duration | loudness | timecodes
         "search_engine": "smart",           # smart (E5 смысл и хуки) | fast (классический)
         "smart_fill_mode": "strict",        # strict | fill
         "clip_len": 45.0,
