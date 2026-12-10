@@ -225,7 +225,7 @@ def _projects_db() -> StudioDB:
     global _PROJECTS_DB_CACHE, _PROJECTS_DB_EXPECTED
     expected = (paths.STORAGE_ROOT / "studio.db").expanduser().resolve()
     with _PROJECTS_DB_LOCK:
-        if _PROJECTS_DB_CACHE is None or _PROJECTS_DB_EXPECTED != expected:
+        if _PROJECTS_DB_CACHE is None or expected != _PROJECTS_DB_EXPECTED:
             _PROJECTS_DB_CACHE = StudioDB()
             _PROJECTS_DB_EXPECTED = expected
         return _PROJECTS_DB_CACHE

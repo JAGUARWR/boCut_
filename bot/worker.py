@@ -26,7 +26,6 @@ from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer
 from core.video_utils import (
     compress_video_for_telegram,
-    target_video_kbps as target_video_kbps,
 )
 from utils.system_check import PROJECT_ROOT, run_hidden
 

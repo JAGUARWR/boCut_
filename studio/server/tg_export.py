@@ -15,7 +15,6 @@ import httpx
 from core import downloader, paths
 from core.video_utils import (
     compress_video_for_telegram,
-    target_video_kbps as target_video_kbps,
 )
 from studio.server.db import StudioDB
 from utils.system_check import check_system, run_hidden

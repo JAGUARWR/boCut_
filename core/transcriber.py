@@ -1328,6 +1328,7 @@ def _transcribe_with_whisper_cpp_vulkan(
     unregister_process: Callable[[subprocess.Popen], None] | None = None,
 ) -> tuple[list[Word], object]:
     from types import SimpleNamespace
+
     from core import models_manager, vulkan_whisper_installer
 
     log = log or (lambda _m: None)
