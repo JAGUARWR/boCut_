@@ -27,6 +27,9 @@ from core.processor import CancelledError, Renderer
 from core.video_utils import (
     compress_video_for_telegram,
 )
+from core.video_utils import (
+    target_video_kbps as target_video_kbps,  # noqa: PLC0414 - публичный реэкспорт для тестов/бота
+)
 from utils.system_check import PROJECT_ROOT, run_hidden
 
 log = logging.getLogger("bot.worker")

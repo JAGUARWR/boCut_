@@ -16,6 +16,9 @@ from core import downloader, paths
 from core.video_utils import (
     compress_video_for_telegram,
 )
+from core.video_utils import (
+    target_video_kbps as target_video_kbps,  # noqa: PLC0414 - публичный реэкспорт для тестов/бота
+)
 from studio.server.db import StudioDB
 from utils.system_check import check_system, run_hidden
 
