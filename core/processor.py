@@ -28,6 +28,112 @@ from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
 
+# FFmpeg progress пишет служебные строки в тот же поток, что и ошибки.
+_FFMPEG_PROGRESS_PREFIXES = (
+    "frame=", "fps=", "stream_", "bitrate=", "total_size=",
+    "out_time_us=", "out_time_ms=", "out_time=", "time=",
+    "dup_frames=", "drop_frames=", "speed=", "progress=",
+)
+_FFMPEG_TIME_KEYS = ("out_time_us=", "out_time_ms=", "out_time=", "time=")
+_FFMPEG_NOISE_MARKERS = (
+    "stream #", "metadata:", "side data:", "cpb properties:",
+    "input #", "output #", "duration:", "encoder :", "handler_name",
+    "vendor_id", "major_brand", "minor_version", "compatible_brands",
+    "creation_time", "configuration:", "press [q]", "libavutil",
+    "libavcodec", "libavformat", "libswscale", "built with",
+)
+_FFMPEG_ERROR_MARKERS = (
+    "error", "invalid", "no space left", "cannot allocate", "out of memory",
+    "killed", "conversion failed", "permission denied", "not found",
+    "could not", "failed", "unable to", "unknown encoder", "muxer",
+    "av_interleaved_write_frame", "disk full", "cannot open", "no such file",
+)
+
+
+def ffmpeg_watchdog_reason(
+    now: float,
+    *,
+    last_beat: float,
+    started: float,
+    got_first_frame: bool,
+    first_frame_limit: float,
+    no_progress_limit: float,
+) -> str | None:
+    """Причина остановки watchdog или None.
+
+    Пока frame=/time= обновляется (даже на 0.2x), аргумент last_beat свежий,
+    и медленный CPU-рендер не считается зависшим.
+    """
+    if not got_first_frame and (now - started > first_frame_limit):
+        return f"нет первого кадра за {first_frame_limit:.0f} с"
+    if now - last_beat > no_progress_limit:
+        return f"нет прогресса больше {no_progress_limit:.0f} с"
+    return None
+
+
+def ffmpeg_progress_beat(line: str) -> bool:
+    """True, если строка прогресса FFmpeg означает реальное движение рендера."""
+    text = (line or "").strip()
+    low = text.lower()
+    if low.startswith("frame="):
+        value = text.split("=", 1)[1].strip()
+        return value.isdigit() and int(value) > 0
+    for key in _FFMPEG_TIME_KEYS:
+        if not low.startswith(key):
+            continue
+        value = text.split("=", 1)[1].strip()
+        if not value or value.upper() in ("N/A", "NAN"):
+            return False
+        try:
+            if ":" in value:
+                hh, mm, ss = value.split(":")
+                return float(hh) * 3600 + float(mm) * 60 + float(ss) > 0
+            return int(float(value)) > 0
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def extract_ffmpeg_error(
+    stderr_text: str,
+    *,
+    returncode: int | None = None,
+    stalled_reason: str | None = None,
+    cancelled: bool = False,
+    max_lines: int = 12,
+) -> str:
+    """Собирает понятную причину падения FFmpeg, отбрасывая прогресс и метаданные.
+
+    Строки не обрезаются посередине: берутся целиком (сначала явные ошибки,
+    затем хвост технического вывода).
+    """
+    clean: list[str] = []
+    for raw in (stderr_text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low.startswith(_FFMPEG_PROGRESS_PREFIXES):
+            continue
+        is_error = any(marker in low for marker in _FFMPEG_ERROR_MARKERS)
+        if not is_error and any(marker in low for marker in _FFMPEG_NOISE_MARKERS):
+            continue
+        clean.append(line)
+    errors = [ln for ln in clean if any(marker in ln.lower() for marker in _FFMPEG_ERROR_MARKERS)]
+    chosen = (errors or clean)[-max_lines:]
+    parts: list[str] = []
+    if cancelled:
+        parts.append("Рендер отменён пользователем")
+    if stalled_reason:
+        parts.append(f"Рендер остановлен: {stalled_reason}")
+    if returncode is not None:
+        parts.append(f"FFmpeg завершился с кодом {returncode}")
+    if chosen:
+        parts.append("\n".join(chosen))
+    if not parts:
+        parts.append("FFmpeg завершился с ошибкой без диагностического вывода")
+    return "\n".join(parts)
+
 
 @dataclass
 class BannerSettings:
@@ -991,7 +1097,7 @@ class Renderer:
         start_t = time.monotonic()
         last = start_t
         first_frame_limit = 28.0
-        limit = max(120.0, duration * 6.0)
+        limit = max(180.0, duration * 8.0)
         got_first_frame = False
         stall: list[str] = []
 
@@ -1001,12 +1107,16 @@ class Renderer:
                     runtime.kill_process_tree(proc)
                     return
                 now = time.monotonic()
-                if not got_first_frame and (now - start_t > first_frame_limit):
-                    stall.append(f"нет первого кадра за {first_frame_limit:.0f} с")
-                    runtime.kill_process_tree(proc)
-                    return
-                if now - last > limit:
-                    stall.append(f"нет прогресса больше {limit:.0f} с")
+                reason = ffmpeg_watchdog_reason(
+                    now,
+                    last_beat=last,
+                    started=start_t,
+                    got_first_frame=got_first_frame,
+                    first_frame_limit=first_frame_limit,
+                    no_progress_limit=limit,
+                )
+                if reason is not None:
+                    stall.append(reason)
                     runtime.kill_process_tree(proc)
                     return
                 if cancel_event is not None:
@@ -1019,11 +1129,7 @@ class Renderer:
         watcher = threading.Thread(target=watchdog, daemon=True)
         watcher.start()
         stderr_chunks: list[str] = []
-        progress_keys = (
-            "frame=", "fps=", "stream_", "bitrate=", "total_size=",
-            "out_time_us=", "out_time_ms=", "out_time=", "dup_frames=",
-            "drop_frames=", "speed=", "progress=",
-        )
+        progress_keys = _FFMPEG_PROGRESS_PREFIXES
         stderr_text = ""
         try:
             assert proc.stdout is not None
@@ -1032,18 +1138,14 @@ class Renderer:
                     runtime.kill_process_tree(proc)
                     raise CancelledError("Рендер отменён пользователем")
                 line = raw_line.strip()
-                if line.startswith("out_time_us="):
+                # Любой frame=/time= — признак жизни, даже при 0.2x на слабом CPU.
+                if ffmpeg_progress_beat(line):
                     last = time.monotonic()
+                    got_first_frame = True
+                if line.startswith("out_time_us="):
                     value = line.split("=", 1)[1]
-                    if value.isdigit() and int(value) > 0:
-                        got_first_frame = True
                     if progress and value.isdigit():
                         progress(min(int(value) / 1_000_000 / max(0.1, duration), 1.0))
-                elif line.startswith("frame="):
-                    last = time.monotonic()
-                    fval = line.split("=", 1)[1].strip()
-                    if fval.isdigit() and int(fval) > 0:
-                        got_first_frame = True
                 elif line and not line.startswith(progress_keys):
                     stderr_chunks.append(raw_line)
             proc.wait()
@@ -1064,10 +1166,16 @@ class Renderer:
         if cancel_event is not None and cancel_event.is_set():
             raise CancelledError("Рендер отменён пользователем")
         if stall:
-            raise RuntimeError(f"Рендер остановлен: {stall[0]}")
+            raise RuntimeError(
+                extract_ffmpeg_error(
+                    stderr_text,
+                    returncode=proc.returncode,
+                    stalled_reason=stall[0],
+                )
+            )
         if proc.returncode != 0:
             raise RuntimeError(
-                f"FFmpeg завершился с кодом {proc.returncode}:\n{stderr_text[-2000:]}"
+                extract_ffmpeg_error(stderr_text, returncode=proc.returncode)
             )
 
 

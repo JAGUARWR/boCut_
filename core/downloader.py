@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 
 from core import network, runtime, runtime_rules, source_cache, youtube_auth
@@ -393,7 +394,16 @@ def _clean_ytdlp_error(raw: str, max_chars: int = 800) -> str:
         prev_norm = norm
     text = "\n".join(deduped).strip()
     if len(text) > max_chars:
-        text = text[-max_chars:].lstrip()
+        # Не режем первую строку с причиной по середине слова: сохраняем
+        # ERROR:-строки целиком и добавляем хвост технического вывода.
+        lines = text.splitlines()
+        err_lines = [ln for ln in lines if ln.strip().lower().startswith(("error:", "warning:"))]
+        tail = text[-max_chars:].lstrip()
+        head = "\n".join(err_lines[:3]).strip()
+        if head and head not in tail:
+            text = f"{head}\n{tail}".strip()
+        else:
+            text = tail
     return text
 
 
@@ -637,6 +647,70 @@ def _require_ytdlp_exe() -> str:
 def _is_twitch_vod_url(url: str) -> bool:
     low = (url or "").strip().lower()
     return "twitch.tv/videos/" in low
+
+
+# --- Twitch: обход региональной блокировки прокси -----------------------------
+TWITCH_REGION_BLOCK_MARKERS = ("anonymizer_blocked", "content restricted in region")
+TWITCH_PROXY_FALLBACK_MSG = (
+    "Twitch заблокировал IP прокси — пробую подключиться напрямую без прокси…"
+)
+TWITCH_REGION_HINT_MSG = (
+    "Twitch заблокировал ваш VPN/прокси (региональное ограничение). "
+    "Отключите VPN для Twitch или смените сервер"
+)
+
+_PROXY_ENV_KEYS_LOWER = frozenset(
+    {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+)
+
+
+def is_twitch_url(url: str) -> bool:
+    """True для twitch.tv/twitch.com (включая клипы и VOD)."""
+    low = (url or "").strip().lower()
+    return "twitch.tv" in low or "twitch.com" in low
+
+
+def is_twitch_region_blocked(message: str) -> bool:
+    low = (message or "").lower()
+    return any(marker in low for marker in TWITCH_REGION_BLOCK_MARKERS)
+
+
+@contextmanager
+def no_proxy_env():
+    """Временно убирает HTTP(S)/ALL_PROXY из окружения (для прямого вызова Twitch)."""
+    saved = {
+        key: os.environ.pop(key)
+        for key in list(os.environ)
+        if key.lower() in _PROXY_ENV_KEYS_LOWER
+    }
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+def _run_twitch_direct(url: str, options: dict, log, call):
+    """Один повтор без прокси, только для Twitch при региональной блокировке."""
+    try:
+        return call()
+    except DownloadCancelled:
+        raise
+    except Exception as exc:
+        if not (is_twitch_url(url) and is_twitch_region_blocked(str(exc))):
+            raise
+        log(TWITCH_PROXY_FALLBACK_MSG)
+        options.pop("proxy", None)
+        options.pop("external_downloader_args", None)
+        with no_proxy_env():
+            try:
+                return call()
+            except DownloadCancelled:
+                raise
+            except Exception as exc2:
+                if is_twitch_region_blocked(str(exc2)):
+                    raise RuntimeError(TWITCH_REGION_HINT_MSG) from exc2
+                raise
+
 
 
 def _is_hls_init_fragment_error(exc: BaseException | str) -> bool:
@@ -1419,7 +1493,7 @@ def download_video(
         return _run_with_youtube_bypass(url, options, _py_attempt, log, cancel_event=cancel_event)
 
     if not use_cache:
-        return _do_download()
+        return _run_twitch_direct(url, options, log, _do_download)
 
     with source_cache.get_key_lock(cache_key):
         hit2 = source_cache.lookup_cached_video(url, max_quality=max_quality, ffprobe=probe_str)
@@ -1428,7 +1502,7 @@ def download_video(
             if progress:
                 progress(1.0)
             return hit2.video_path
-        downloaded = _do_download()
+        downloaded = _run_twitch_direct(url, options, log, _do_download)
         if downloaded.is_file() and downloaded.stat().st_size >= 1000:
             cached = source_cache.store_cached_video(
                 url,
@@ -1490,7 +1564,7 @@ def _base_options(ffmpeg_location: Path, outtmpl: str, log) -> dict:
     return options
 
 
-def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=None,
+def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progress=None,
                           status_cb=None, label: str = "Загрузка:",
                           section_range: tuple[float, float] | None = None,
                           register_process: Callable[[subprocess.Popen], None] | None = None,
@@ -1594,6 +1668,26 @@ def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=N
         raise RuntimeError(_format_final_network_error(url, last_error))
 
     return _run_with_youtube_bypass(url, options, _py_extract, log, cancel_event=cancel_event)
+
+
+def _extract_with_retries(url: str, options: dict, log, cancel_event, progress=None,
+                          status_cb=None, label: str = "Загрузка:",
+                          section_range: tuple[float, float] | None = None,
+                          register_process: Callable[[subprocess.Popen], None] | None = None,
+                          unregister_process: Callable[[subprocess.Popen], None] | None = None):
+    """Как _extract_with_retries_impl, но с одним прямым повтором для Twitch."""
+    return _run_twitch_direct(
+        url,
+        options,
+        log,
+        lambda: _extract_with_retries_impl(
+            url, options, log, cancel_event, progress,
+            status_cb=status_cb, label=label,
+            section_range=section_range,
+            register_process=register_process,
+            unregister_process=unregister_process,
+        ),
+    )
 
 
 def download_audio(
