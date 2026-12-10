@@ -715,6 +715,35 @@ export const ClipEditorModal: React.FC<Props> = ({
                   );
                 })()}
 
+                {String(overrides.crop_mode ?? globalConfig.crop_mode) !== "full_retention" &&
+                  (Boolean(overrides.retention_preset ?? globalConfig.retention_preset) ||
+                    (Array.isArray(overrides.retention_videos ?? globalConfig.retention_videos) &&
+                      (overrides.retention_videos ?? globalConfig.retention_videos)!.length > 0)) && (() => {
+                    const effPct = Math.max(
+                      35,
+                      Math.min(65, Math.round(Number(overrides.retention_height_pct ?? globalConfig.retention_height_pct ?? 50)))
+                    );
+                    return (
+                      <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-[#9CA3AF]">
+                          <span>Высота залипалки</span>
+                          <span className="tabular-nums text-[#F3F4F6]">{effPct}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={35}
+                          max={65}
+                          step={1}
+                          value={effPct}
+                          onChange={(e) =>
+                            setOverrides((prev) => ({ ...prev, retention_height_pct: Number(e.target.value) }))
+                          }
+                          className="w-full accent-[#F3F4F6]"
+                        />
+                      </div>
+                    );
+                  })()}
+
                 <BannerControls
                   compact
                   value={overrides}

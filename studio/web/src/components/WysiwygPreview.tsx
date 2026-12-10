@@ -209,29 +209,28 @@ export const WysiwygPreview: React.FC<Props> = ({
               onEnded={() => setPlaying(false)}
               className="w-full h-full object-cover"
             />
-          ) : isFullRetention || retPresetId || config.retention_preset ? (
+          ) : isFullRetention || retPresetId || config.retention_preset ? (() => {
+            const topPct = !isFullRetention && config.crop_mode === "split"
+              ? Math.max(20, Math.min(60, config.cam_pct || 35))
+              : 100 - retHeightPct;
+            const botPct = 100 - topPct;
+            return (
             <div className="w-full h-full flex flex-col bg-[#090B12]">
               <div
                 className="w-full bg-[#18181B] border-b border-white/[0.16] flex items-center justify-center text-[11px] text-slate-300"
                 style={{
-                  height: `${
-                    isFullRetention
-                      ? 100 - retHeightPct
-                      : config.crop_mode === "split"
-                        ? config.cam_pct
-                        : 50
-                  }%`,
+                  height: `${topPct}%`,
                 }}
               >
                 {isFullRetention
-                  ? `Видео целиком (${100 - retHeightPct}%)`
+                  ? `Видео целиком (${topPct}%)`
                   : config.crop_mode === "split"
-                    ? `Вебка (${config.cam_pct}%)`
-                    : "Основной кадр"}
+                    ? `Вебка (${topPct}%)`
+                    : `Основной кадр (${topPct}%)`}
               </div>
               <div
-                className="relative flex-1 bg-[#0A0C10] flex items-center justify-center overflow-hidden"
-                style={isFullRetention ? { height: `${retHeightPct}%` } : undefined}
+                className="relative bg-[#0A0C10] flex items-center justify-center overflow-hidden"
+                style={{ height: `${botPct}%` }}
               >
                 {retVideoUrl ? (
                   <video
@@ -260,7 +259,8 @@ export const WysiwygPreview: React.FC<Props> = ({
                 </span>
               </div>
             </div>
-          ) : (
+            );
+          })() : (
             <div className="w-full h-full flex flex-col items-center justify-between p-4 bg-[#18181B]">
               {config.crop_mode === "split" ? (
                 <div className="w-full h-full flex flex-col gap-1 opacity-75">

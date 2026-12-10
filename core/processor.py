@@ -449,7 +449,10 @@ def build_filter_complex(
         )
         parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
     elif retention_video is not None:
-        h_top, h_bot = split_heights(split.cam_pct if split is not None else 50)
+        if crop_mode == "split" and split is not None:
+            h_top, h_bot = split_heights(split.cam_pct)
+        else:
+            h_top, h_bot = full_retention_heights(retention_height_pct)
         if crop_mode == "split" and split is not None:
             cx, cy, cw, ch = split.region
             parts.append(
@@ -1175,10 +1178,10 @@ def render_clips(
         raise CancelledError("Рендер отменён пользователем")
     retention_video_path: Path | None = None
     max_seg_dur = max((s.duration for s in segments), default=30.0)
-    if crop_mode == "full_retention":
-        _, zone_h = full_retention_heights(int(retention_height_pct))
+    if crop_mode == "split" and split is not None:
+        _, zone_h = split_heights(split.cam_pct)
     else:
-        _, zone_h = split_heights(split.cam_pct if split is not None else 50)
+        _, zone_h = full_retention_heights(int(retention_height_pct))
 
     def _render_preset_clip(preset_id: str) -> Path:
         """Готовит (и кэширует) базовую залипалку под высоту нижней зоны."""

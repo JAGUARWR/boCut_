@@ -487,7 +487,7 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                 )}
               </div>
             </>
-          ) : isSplitCam ? (
+          ) : isSplitCam && !hasRetention ? (
             <>
               <div
                 style={{ height: `${Math.max(20, Math.min(60, config.cam_pct || 35))}%` }}
@@ -515,21 +515,34 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                 </div>
               </div>
             </>
-          ) : hasRetention ? (
+          ) : hasRetention ? (() => {
+            const topPct = isSplitCam ? Math.max(20, Math.min(60, config.cam_pct || 35)) : 100 - retHeightPct;
+            const botPct = 100 - topPct;
+            return (
             <>
-              <div className="h-1/2 relative bg-[#161922] flex items-center justify-center border-b border-white/10">
+              <div
+                style={{ height: `${topPct}%` }}
+                className="relative bg-[#161922] flex items-center justify-center border-b border-white/10"
+              >
                 <div className="text-center px-3">
                   <div className="text-[11px] font-medium text-[#D1D5DB]">
-                    {config.source_mode === "movies"
+                    {isSplitCam
+                      ? "Вебка"
+                      : config.source_mode === "movies"
                       ? "Фильм (без чёрных полос)"
                       : config.crop_mode === "auto"
                       ? "Умный кроп (лицо)"
+                      : config.crop_mode === "blur"
+                      ? "16:9 на размытом фоне"
                       : "Основное видео"}
                   </div>
-                  <div className="text-[10px] text-[#6B7280] mt-0.5">Верхняя половина 9:16</div>
+                  <div className="text-[10px] text-[#6B7280] mt-0.5">Верхняя зона ({topPct}%)</div>
                 </div>
               </div>
-              <div className="h-1/2 relative bg-[#0A0C10] flex items-center justify-center overflow-hidden">
+              <div
+                style={{ height: `${botPct}%` }}
+                className="relative bg-[#0A0C10] flex items-center justify-center overflow-hidden"
+              >
                 {config.retention_preset && (
                   <img
                     src={`/api/retention/preview/${encodeURIComponent(config.retention_preset)}?size=hd&v=${retentionVer}`}
@@ -540,12 +553,16 @@ export const ClipLivePreview: React.FC<Props> = ({ config, assets, compact = fal
                     }}
                   />
                 )}
+                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[10px] text-[#D1D5DB] tabular-nums">
+                  {botPct}%
+                </span>
                 <div className="absolute inset-x-2 bottom-2 px-2 py-1 rounded bg-black/65 text-[10px] text-[#E5E7EB] text-center truncate">
                   Залипалка: {retention?.name || config.retention_preset}
                 </div>
               </div>
             </>
-          ) : config.crop_mode === "blur" ? (
+            );
+          })() : config.crop_mode === "blur" ? (
             <div className="flex-1 relative bg-[#12151C] flex items-center justify-center">
               <div className="absolute inset-0 bg-[#1B1F2A]/60" />
               <div className="relative w-full aspect-video bg-[#1E2430] border-y border-white/10 flex flex-col items-center justify-center px-3">

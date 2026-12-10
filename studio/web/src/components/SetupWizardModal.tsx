@@ -782,6 +782,28 @@ export const SetupWizardModal: React.FC<Props> = ({
                         </button>
                       ))}
                     </div>
+                    {(Boolean(draft.retention_preset) ||
+                      (Array.isArray(draft.retention_videos) && draft.retention_videos.length > 0) ||
+                      draft.crop_mode === "full_retention") && (() => {
+                      const pct = Math.max(35, Math.min(65, Math.round(safeNum(draft.retention_height_pct, 50))));
+                      return (
+                        <div className="mt-3 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-[#9CA3AF]">
+                            <span>Высота залипалки</span>
+                            <span className="tabular-nums text-[#F3F4F6]">{pct}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={35}
+                            max={65}
+                            step={1}
+                            value={pct}
+                            onChange={(e) => patch({ retention_height_pct: Number(e.target.value) })}
+                            className="w-full accent-[#F3F4F6]"
+                          />
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <BannerControls
