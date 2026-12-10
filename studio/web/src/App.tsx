@@ -111,11 +111,14 @@ export default function App() {
   const [sessionReady, setSessionReady] = useState(false);
   const initialBootPickedRef = useRef(false);
 
-  const refreshHealth = async (refreshHw = false) => {
+  const refreshHealth = async (refreshHw = false): Promise<HealthInfo | null> => {
     try {
-      setHealth(await api.health(refreshHw));
+      const data = await api.health(refreshHw);
+      setHealth(data);
+      return data;
     } catch {
       /* ignore transient boot polling */
+      return null;
     }
   };
 

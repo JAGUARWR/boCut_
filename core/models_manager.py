@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,52 @@ _locks_guard = threading.Lock()
 _model_locks: dict[str, threading.Lock] = {}
 _downloading_keys: set[str] = set()
 _download_errors: dict[str, str] = {}
+_download_progress: dict[str, dict[str, Any]] = {}
+
+
+def _set_download_progress(
+    model_key: str,
+    *,
+    progress_pct: float | None = None,
+    downloaded_mb: float | None = None,
+    total_mb: float | None = None,
+    stage: str | None = None,
+) -> None:
+    with _locks_guard:
+        cur = _download_progress.setdefault(
+            model_key,
+            {"progress_pct": 0.0, "downloaded_mb": 0.0, "total_mb": 0.0, "stage": ""},
+        )
+        if progress_pct is not None:
+            cur["progress_pct"] = round(max(0.0, min(100.0, float(progress_pct))), 1)
+        if downloaded_mb is not None:
+            cur["downloaded_mb"] = round(max(0.0, float(downloaded_mb)), 1)
+        if total_mb is not None:
+            cur["total_mb"] = round(max(0.0, float(total_mb)), 1)
+        if stage is not None:
+            cur["stage"] = str(stage)
+
+
+def _clear_download_progress(model_key: str) -> None:
+    with _locks_guard:
+        _download_progress.pop(model_key, None)
+
+
+def _record_model_byte_progress(model_key: str, cur_bytes: float, total_bytes: float, desc: str = "") -> None:
+    """Обновляет прогресс модели (игнорирует мелкие служебные файлы < 1 МБ для %)."""
+    tot_b = float(total_bytes or 0.0)
+    cur_b = max(0.0, float(cur_bytes or 0.0))
+    if tot_b >= 1_000_000:
+        pct = min(100.0, (cur_b / tot_b) * 100.0)
+        _set_download_progress(
+            model_key,
+            progress_pct=pct,
+            downloaded_mb=cur_b / (1024 * 1024),
+            total_mb=tot_b / (1024 * 1024),
+            stage=desc.strip() or "Скачивание весов модели…",
+        )
+    elif desc.strip():
+        _set_download_progress(model_key, stage=desc.strip())
 
 
 def _get_lock(model_key: str) -> threading.Lock:
@@ -206,6 +253,9 @@ def get_model_status(model_key: str) -> dict[str, Any]:
             if tdir is not None:
                 size_bytes = _dir_size_bytes(tdir)
 
+    with _locks_guard:
+        prog = dict(_download_progress.get(model_key) or {}) if downloading else {}
+
     return {
         "key": model_key,
         "name": meta["name"],
@@ -215,11 +265,45 @@ def get_model_status(model_key: str) -> dict[str, Any]:
         "bundled": bundled,
         "size_bytes": size_bytes,
         "error": _download_errors.get(model_key, ""),
+        "progress_pct": float(prog.get("progress_pct") or (100.0 if status == "installed" else 0.0)),
+        "downloaded_mb": float(prog.get("downloaded_mb") or 0.0),
+        "total_mb": float(prog.get("total_mb") or 0.0),
+        "stage": str(prog.get("stage") or ""),
     }
 
 
 def list_models_status() -> list[dict[str, Any]]:
     return [get_model_status(k) for k in MODEL_REGISTRY]
+
+
+def _make_file_tqdm_class(progress_bytes: Callable[[float, float, str], None] | None):
+    if progress_bytes is None:
+        return None
+    try:
+        from tqdm.auto import tqdm as _BaseTqdm
+    except Exception:
+        return None
+
+    state = {"last_emit": 0.0}
+
+    class _FileTqdm(_BaseTqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("disable", True)
+            super().__init__(*args, **kwargs)
+            self._cur = float(getattr(self, "n", 0) or 0)
+
+        def update(self, n=1):
+            res = super().update(n)
+            self._cur += float(n or 0)
+            total = float(self.total or 0)
+            cur = max(float(self.n or 0), self._cur)
+            now = time.monotonic()
+            if total > 10240 and (now - state["last_emit"] >= 0.25 or cur >= total):
+                state["last_emit"] = now
+                progress_bytes(cur, total, str(getattr(self, "desc", "") or ""))
+            return res
+
+    return _FileTqdm
 
 
 def _hf_download_file(
@@ -228,13 +312,14 @@ def _hf_download_file(
     dst_path: Path,
     *,
     proxy: str | None = None,
+    progress_bytes: Callable[[float, float, str], None] | None = None,
 ) -> None:
     from huggingface_hub import hf_hub_download
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_dir = dst_path.parent / ".hf_tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    part_path = dst_path.with_name(dst_path.name + ".part")
+    tmp_dir = Path(tempfile.mkdtemp(prefix=".hf_tmp_", dir=str(dst_path.parent)))
+    part_path = dst_path.with_name(f"{dst_path.name}.{threading.get_ident()}.part")
+    tqdm_cls = _make_file_tqdm_class(progress_bytes)
 
     endpoints: list[str | None] = [None, "https://hf-mirror.com"]
     last_exc: Exception | None = None
@@ -251,18 +336,43 @@ def _hf_download_file(
             elif "HF_ENDPOINT" in os.environ:
                 os.environ.pop("HF_ENDPOINT", None)
             try:
-                cached = hf_hub_download(
-                    repo_id=repo_id,
-                    filename=repo_filename,
-                    cache_dir=str(tmp_dir),
-                    force_download=False,
-                )
-                shutil.copy2(cached, part_path)
-                part_path.replace(dst_path)
-                return
-            except Exception as exc:
-                last_exc = exc
-                continue
+                if proxy:
+                    os.environ["HTTP_PROXY"] = proxy
+                    os.environ["HTTPS_PROXY"] = proxy
+                for ep in endpoints:
+                    if ep:
+                        os.environ["HF_ENDPOINT"] = ep
+                    elif "HF_ENDPOINT" in os.environ:
+                        os.environ.pop("HF_ENDPOINT", None)
+                    try:
+                        dl_kwargs: dict[str, Any] = {
+                            "repo_id": repo_id,
+                            "filename": repo_filename,
+                            "cache_dir": str(tmp_dir),
+                            "force_download": False,
+                        }
+                        if tqdm_cls is not None:
+                            dl_kwargs["tqdm_class"] = tqdm_cls
+                        cached = hf_hub_download(**dl_kwargs)
+                        shutil.copy2(cached, part_path)
+                        part_path.replace(dst_path)
+                        return
+                    except Exception as exc:
+                        last_exc = exc
+                        continue
+            finally:
+                if prev_http is None:
+                    os.environ.pop("HTTP_PROXY", None)
+                else:
+                    os.environ["HTTP_PROXY"] = prev_http
+                if prev_https is None:
+                    os.environ.pop("HTTPS_PROXY", None)
+                else:
+                    os.environ["HTTPS_PROXY"] = prev_https
+                if prev_ep is None:
+                    os.environ.pop("HF_ENDPOINT", None)
+                else:
+                    os.environ["HF_ENDPOINT"] = prev_ep
     finally:
         if prev_http is None:
             os.environ.pop("HTTP_PROXY", None)
@@ -304,6 +414,13 @@ def ensure_e5_model(
             raise RuntimeError("Скачивание модели E5 отменено")
         _downloading_keys.add("e5_small_onnx")
         _download_errors.pop("e5_small_onnx", None)
+        _set_download_progress(
+            "e5_small_onnx",
+            progress_pct=0.0,
+            downloaded_mb=0.0,
+            total_mb=float(MODEL_REGISTRY["e5_small_onnx"]["approx_mb"]),
+            stage="Подготовка загрузки E5…",
+        )
         try:
             if log_fn:
                 log_fn("Скачивание умной модели E5 (~120 МБ)…")
@@ -313,9 +430,19 @@ def ensure_e5_model(
             for repo_fn, local_name in files_map.items():
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("Скачивание модели E5 отменено")
-                _hf_download_file(repo_id, repo_fn, mdir / local_name, proxy=proxy)
+                _set_download_progress("e5_small_onnx", stage=f"Скачивание {local_name}…")
+                _hf_download_file(
+                    repo_id,
+                    repo_fn,
+                    mdir / local_name,
+                    proxy=proxy,
+                    progress_bytes=lambda c, t, d, _ln=local_name: _record_model_byte_progress(
+                        "e5_small_onnx", c, t, d or f"Скачивание {_ln}…"
+                    ),
+                )
             if not is_e5_installed():
                 raise RuntimeError("Файлы модели E5 повреждены после загрузки")
+            _set_download_progress("e5_small_onnx", progress_pct=100.0, stage="Готово")
             if log_fn:
                 log_fn("Умная модель E5 готова.")
             return onnx_dst, tok_dst
@@ -324,6 +451,7 @@ def ensure_e5_model(
             raise
         finally:
             _downloading_keys.discard("e5_small_onnx")
+            _clear_download_progress("e5_small_onnx")
 
 
 def download_model(model_key: str, log_fn: Callable[[str], None] | None = None) -> dict[str, Any]:
@@ -341,6 +469,13 @@ def download_model(model_key: str, log_fn: Callable[[str], None] | None = None) 
             return get_model_status(model_key)
         _downloading_keys.add(model_key)
         _download_errors.pop(model_key, None)
+        _set_download_progress(
+            model_key,
+            progress_pct=0.0,
+            downloaded_mb=0.0,
+            total_mb=float(MODEL_REGISTRY[model_key]["approx_mb"]),
+            stage=f"Подготовка Whisper {target_size}…",
+        )
         try:
             from core import transcriber
 
@@ -350,6 +485,7 @@ def download_model(model_key: str, log_fn: Callable[[str], None] | None = None) 
             repo_id = transcriber._whisper_repo_id(target_size)
             for label, endpoint, use_proxy in transcriber._whisper_download_strategies(proxy):
                 try:
+                    _set_download_progress(model_key, stage=f"Подключение ({label})…")
                     if log_fn:
                         log_fn(f"Скачивание Whisper {target_size} ({label})…")
                     transcriber._download_whisper_snapshot(
@@ -359,8 +495,12 @@ def download_model(model_key: str, log_fn: Callable[[str], None] | None = None) 
                         proxy=use_proxy,
                         model_size=target_size,
                         log=log_fn or (lambda _m: None),
+                        progress_bytes=lambda c, t, d: _record_model_byte_progress(
+                            model_key, c, t, d or f"Скачивание Whisper {target_size}…"
+                        ),
                     )
                     if is_model_installed(model_key):
+                        _set_download_progress(model_key, progress_pct=100.0, stage="Готово")
                         return get_model_status(model_key)
                 except Exception:
                     continue
@@ -370,6 +510,7 @@ def download_model(model_key: str, log_fn: Callable[[str], None] | None = None) 
             raise
         finally:
             _downloading_keys.discard(model_key)
+            _clear_download_progress(model_key)
 
 
 def start_background_download(model_key: str) -> dict[str, Any]:
@@ -378,6 +519,14 @@ def start_background_download(model_key: str) -> dict[str, Any]:
     if model_key in _downloading_keys or is_model_installed(model_key):
         return get_model_status(model_key)
     _downloading_keys.add(model_key)
+    _download_errors.pop(model_key, None)
+    _set_download_progress(
+        model_key,
+        progress_pct=0.0,
+        downloaded_mb=0.0,
+        total_mb=float(MODEL_REGISTRY[model_key]["approx_mb"]),
+        stage="Подготовка загрузки…",
+    )
 
     def _worker() -> None:
         try:

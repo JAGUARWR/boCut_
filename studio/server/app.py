@@ -1828,6 +1828,14 @@ def create_app(
     def repair_system() -> dict:
         return server_repair.run_system_repair(manager)
 
+    @app.post("/api/system/repair/start")
+    def start_repair_system() -> dict:
+        return server_repair.start_system_repair(manager)
+
+    @app.get("/api/system/repair/status")
+    def get_repair_system_status() -> dict:
+        return server_repair.get_repair_status()
+
     @app.get("/api/runtime-rules")
     def get_runtime_rules() -> dict:
         return runtime_rules.get_rules_status()

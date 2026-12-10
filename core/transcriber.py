@@ -473,6 +473,7 @@ def _make_hf_tqdm_class(
     progress: Callable[[str, float], None] | None,
     log: Callable[[str], None] | None,
     cancel_event=None,
+    progress_bytes: Callable[[float, float, str], None] | None = None,
 ):
     try:
         from tqdm.auto import tqdm as _BaseTqdm
@@ -512,6 +513,8 @@ def _make_hf_tqdm_class(
                 )
                 if progress:
                     progress(msg, frac)
+                if progress_bytes:
+                    progress_bytes(cur, total, str(getattr(self, "desc", "") or ""))
                 if log and (now - state["last_log"] >= 5.0):
                     state["last_log"] = now
                     log(msg)
@@ -530,11 +533,14 @@ def _download_whisper_snapshot(
     progress: Callable[[str, float], None] | None = None,
     log: Callable[[str], None] | None = None,
     cancel_event=None,
+    progress_bytes: Callable[[float, float, str], None] | None = None,
 ) -> Path:
     import huggingface_hub
 
     _configure_hf_timeouts()
-    tqdm_cls = _make_hf_tqdm_class(model_size, progress, log, cancel_event=cancel_event)
+    tqdm_cls = _make_hf_tqdm_class(
+        model_size, progress, log, cancel_event=cancel_event, progress_bytes=progress_bytes
+    )
     dl_kwargs: dict = {
         "cache_dir": str(cache_dir),
         "allow_patterns": list(_WHISPER_ALLOW_PATTERNS),

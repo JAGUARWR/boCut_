@@ -377,6 +377,10 @@ export interface LocalModelStatus {
   bundled?: boolean;
   size_bytes: number;
   error?: string;
+  progress_pct?: number;
+  downloaded_mb?: number;
+  total_mb?: number;
+  stage?: string;
 }
 
 export interface ModelsListResponse {
@@ -400,6 +404,17 @@ export interface RepairStep {
 export interface RepairResult {
   ok: boolean;
   steps: RepairStep[];
+}
+
+export interface RepairStatus {
+  running: boolean;
+  ok: boolean | null;
+  progress_pct: number;
+  current_step_index: number;
+  total_steps: number;
+  current_step_label: string;
+  steps: RepairStep[];
+  error?: string;
 }
 
 export interface CudaStatus {
