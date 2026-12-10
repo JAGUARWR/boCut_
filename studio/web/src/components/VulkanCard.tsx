@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, Cpu, Download, Loader2, RotateCcw, Zap } from "lucide-react";
+import { CheckCircle2, Cpu, Download, RotateCcw, Zap } from "lucide-react";
 import { api } from "../api";
 import type { VulkanStatus } from "../types";
 

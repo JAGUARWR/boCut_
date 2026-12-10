@@ -90,7 +90,6 @@ export const ClipLivePreview: React.FC<Props> = ({
   const isSplitCam = config.crop_mode === "split" && config.source_mode !== "movies";
 
   const marginV = Math.max(40, Math.min(900, Number(config.sub_margin_v ?? 400)));
-  const subBottomPct = Math.max(6, Math.min(78, (marginV / 1920) * 100));
   const previewFontPx = Math.max(11, Math.min(22, Math.round((Number(config.sub_size || 96) / 96) * 15)));
 
   const sampleWords = config.sub_caps
