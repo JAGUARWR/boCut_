@@ -1,4 +1,4 @@
-use crate::process::hidden_command;
+use crate::process::{hidden_command, run_tracked_output};
 use serde::Serialize;
 use std::path::Path;
 
@@ -112,12 +112,12 @@ pub fn loudness_segments(
     if !duration.is_finite() || duration <= 0.0 {
         return Err("Длительность видео должна быть больше нуля".to_string());
     }
-    let result = hidden_command(ffmpeg)
+    let mut command = hidden_command(ffmpeg);
+    command
         .args(["-hide_banner", "-i"])
         .arg(source)
-        .args(["-af", "silencedetect=noise=-30dB:d=0.4", "-f", "null", "-"])
-        .output()
-        .map_err(|error| format!("Не удалось запустить анализ пауз: {error}"))?;
+        .args(["-af", "silencedetect=noise=-30dB:d=0.4", "-f", "null", "-"]);
+    let result = run_tracked_output(command, "Не удалось запустить анализ пауз")?;
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr);
         let detail = stderr
