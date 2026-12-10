@@ -196,6 +196,25 @@ class PrioritizeReq(BaseModel):
     force_now: bool = False
 
 
+class DownloaderProbeReq(BaseModel):
+    url: str
+
+
+class DownloaderStartReq(BaseModel):
+    url: str
+    mode: str = "video"
+    quality: str = "max"
+    start_time: str | None = None
+    end_time: str | None = None
+    filename: str | None = None
+    title: str | None = None
+    thumbnail: str | None = None
+
+
+class DownloaderOpenFolderReq(BaseModel):
+    path: str | None = None
+
+
 def _tail_text_file(path: Path, max_lines: int = 120) -> str:
     if not path.is_file():
         return ""
@@ -307,7 +326,21 @@ def create_app(
         try:
             yield
         finally:
-            poller.stop()
+            try:
+                poller.stop()
+            except Exception:
+                pass
+            if hasattr(manager, "stop_all_active_processes"):
+                try:
+                    manager.stop_all_active_processes()
+                except Exception:
+                    pass
+            try:
+                from studio.server import media_loader
+
+                media_loader.stop_all_downloads()
+            except Exception:
+                pass
 
     app = FastAPI(title="boCut Studio API", version=runtime.APP_VERSION, lifespan=lifespan)
 
@@ -1929,6 +1962,65 @@ def create_app(
 
         threading.Thread(target=_worker, name="vulkan-install", daemon=True).start()
         return {"ok": True, "started": True, **vulkan_status()}
+
+    # ------------------------------------------------------ standalone loader
+    @app.post("/api/downloader/probe")
+    def downloader_probe(req: DownloaderProbeReq) -> dict:
+        from studio.server import media_loader
+
+        try:
+            return media_loader.probe_media(req.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)[-400:])
+
+    @app.post("/api/downloader/start")
+    def downloader_start(req: DownloaderStartReq) -> dict:
+        from studio.server import media_loader
+
+        try:
+            task = media_loader.start_download(
+                url=req.url,
+                mode=req.mode,
+                quality=req.quality,
+                start_time=req.start_time,
+                end_time=req.end_time,
+                filename=req.filename,
+                title=req.title,
+                thumbnail=req.thumbnail,
+            )
+            return {"ok": True, "task": task, "downloads_dir": str(paths.downloads_dir())}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)[-400:])
+
+    @app.get("/api/downloader/tasks")
+    def downloader_tasks() -> dict:
+        from studio.server import media_loader
+
+        return {
+            "tasks": media_loader.list_tasks(),
+            "downloads_dir": str(paths.downloads_dir()),
+        }
+
+    @app.post("/api/downloader/cancel/{task_id}")
+    def downloader_cancel(task_id: str) -> dict:
+        from studio.server import media_loader
+
+        task = media_loader.cancel_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Задача загрузки не найдена")
+        return {"ok": True, "task": task}
+
+    @app.post("/api/downloader/open-folder")
+    def downloader_open_folder(req: DownloaderOpenFolderReq | None = Body(default=None)) -> dict:
+        from studio.server import media_loader
+
+        target = req.path if req is not None else None
+        opened = media_loader.open_downloads_folder(target)
+        return {"ok": True, "folder": str(paths.downloads_dir()), "opened_path": opened}
 
     @app.get("/api/models")
     def list_local_models() -> dict:

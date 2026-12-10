@@ -5,6 +5,7 @@ import { ClipEditorModal } from "./components/ClipEditorModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ClipPlayerModal } from "./components/ClipPlayerModal";
 import { ClipsGrid } from "./components/ClipsGrid";
+import { DownloaderView } from "./components/DownloaderView";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { ProjectsView } from "./components/ProjectsView";
 import { PublishModal } from "./components/PublishModal";
@@ -763,6 +764,8 @@ export default function App() {
             errorMsg={errorMsg}
           />
       )}
+
+      {tab === "downloader" && <DownloaderView />}
 
       {tab === "projects" && (
         <ProjectsView

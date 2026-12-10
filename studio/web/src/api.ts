@@ -10,6 +10,8 @@ import type {
   Clip,
   ClipEditorData,
   CudaStatus,
+  DownloaderProbeResult,
+  DownloaderTask,
   HealthInfo,
   ModelsListResponse,
   Preset,
@@ -506,6 +508,36 @@ export const api = {
   cudaInstall: () => req<CudaStatus>("/api/cuda/install", { method: "POST" }),
   vulkanStatus: () => req<VulkanStatus>("/api/vulkan/status"),
   vulkanInstall: () => req<VulkanStatus>("/api/vulkan/install", { method: "POST" }),
+  downloaderProbe: (url: string) =>
+    req<DownloaderProbeResult>("/api/downloader/probe", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+  downloaderStart: (payload: {
+    url: string;
+    mode: "video" | "audio" | "thumbnail";
+    quality?: string;
+    start_time?: string;
+    end_time?: string;
+    filename?: string;
+    title?: string;
+    thumbnail?: string;
+  }) =>
+    req<{ ok: boolean; task: DownloaderTask; downloads_dir: string }>("/api/downloader/start", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  downloaderTasks: () =>
+    req<{ tasks: DownloaderTask[]; downloads_dir: string }>("/api/downloader/tasks"),
+  downloaderCancel: (taskId: string) =>
+    req<{ ok: boolean; task: DownloaderTask }>(`/api/downloader/cancel/${encodeURIComponent(taskId)}`, {
+      method: "POST",
+    }),
+  downloaderOpenFolder: (path?: string) =>
+    req<{ ok: boolean; folder: string; opened_path: string }>("/api/downloader/open-folder", {
+      method: "POST",
+      body: JSON.stringify({ path: path || null }),
+    }),
   getModels: () => req<ModelsListResponse>("/api/models"),
   downloadModel: (key: string) =>
     req<{ model: ModelsListResponse["models"][number] }>(`/api/models/${encodeURIComponent(key)}/download`, {

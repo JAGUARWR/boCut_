@@ -434,6 +434,40 @@ export interface CudaStatus {
   already_ready?: boolean;
 }
 
+export interface DownloaderQualityOption {
+  id: string;
+  label: string;
+}
+
+export interface DownloaderProbeResult {
+  url: string;
+  title: string;
+  uploader: string;
+  duration: number;
+  thumbnail: string;
+  qualities: DownloaderQualityOption[];
+}
+
+export interface DownloaderTask {
+  id: string;
+  url: string;
+  title: string;
+  mode: "video" | "audio" | "thumbnail";
+  quality: string;
+  start_time: string;
+  end_time: string;
+  filename: string;
+  thumbnail: string;
+  status: "queued" | "running" | "done" | "error" | "cancelled";
+  progress_pct: number;
+  speed: string;
+  eta: string;
+  stage: string;
+  output_path: string;
+  error: string;
+  created_at: string;
+}
+
 export interface VulkanStatus {
   installed: boolean;
   installing: boolean;
@@ -450,6 +484,40 @@ export interface VulkanStatus {
   started?: boolean;
   already_running?: boolean;
   already_ready?: boolean;
+}
+
+export interface DownloaderQualityOption {
+  id: string;
+  label: string;
+}
+
+export interface DownloaderProbeResult {
+  url: string;
+  title: string;
+  uploader: string;
+  duration: number;
+  thumbnail: string;
+  qualities: DownloaderQualityOption[];
+}
+
+export interface DownloaderTask {
+  id: string;
+  url: string;
+  title: string;
+  mode: "video" | "audio" | "thumbnail";
+  quality: string;
+  start_time: string;
+  end_time: string;
+  filename: string;
+  thumbnail: string;
+  status: "queued" | "running" | "done" | "error" | "cancelled";
+  progress_pct: number;
+  speed: string;
+  eta: string;
+  stage: string;
+  output_path: string;
+  error: string;
+  created_at: string;
 }
 
 export interface StudioSettings {
