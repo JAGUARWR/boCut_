@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import gc
+import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
 
 from core import models_manager
+from core.runtime import CancelledError
 
 
 class E5Embedder:
@@ -18,7 +20,7 @@ class E5Embedder:
         onnx_path: Path | str | None = None,
         tokenizer_path: Path | str | None = None,
         *,
-        max_length: int = 256,
+        max_length: int = 192,
         log_fn: Callable[[str], None] | None = None,
         cancel_event=None,
     ) -> None:
@@ -39,7 +41,9 @@ class E5Embedder:
 
         sess_opts = ort.SessionOptions()
         sess_opts.inter_op_num_threads = 1
-        sess_opts.intra_op_num_threads = max(1, min(4, (getattr(ort, "get_available_providers", lambda: [])() and 2) or 2))
+        # Не даём ONNX забрать все ядра: иначе UI и рендер конкурируют за CPU.
+        sess_opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+        sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         self._session = ort.InferenceSession(
             str(onnx_p),
             sess_options=sess_opts,
@@ -53,15 +57,26 @@ class E5Embedder:
         *,
         prefix: str = "passage: ",
         batch_size: int = 32,
+        cancel_event=None,
+        on_batch: Callable[[int, int], None] | None = None,
     ) -> np.ndarray:
-        """Кодирует тексты в L2-нормализованные векторы (N, D)."""
+        """Кодирует тексты в L2-нормализованные векторы (N, D).
+
+        Батчи фиксированного размера, отмена проверяется перед каждым батчем.
+        """
         if not texts:
             return np.zeros((0, 384), dtype=np.float32)
 
         prefixed = [f"{prefix}{t.strip()}" for t in texts]
         all_vecs: list[np.ndarray] = []
+        total_batches = (len(prefixed) + batch_size - 1) // batch_size
 
-        for start in range(0, len(prefixed), batch_size):
+        for batch_idx, start in enumerate(range(0, len(prefixed), batch_size), start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Умный поиск отменён пользователем")
+            if on_batch is not None:
+                on_batch(batch_idx, total_batches)
+
             batch = prefixed[start : start + batch_size]
             encoded = self._tokenizer.encode_batch(batch)
             input_ids = np.array([e.ids for e in encoded], dtype=np.int64)

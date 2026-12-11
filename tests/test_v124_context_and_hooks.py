@@ -16,7 +16,7 @@ from core.transcriber import Word
 class _FakeEmbedder:
     """Детерминированный лёгкий эмбеддер для тестов без ONNX-весов."""
 
-    def encode(self, texts: list[str], prefix: str = "passage: ") -> np.ndarray:
+    def encode(self, texts: list[str], prefix: str = "passage: ", **kwargs) -> np.ndarray:
         vecs = np.zeros((len(texts), 16), dtype=np.float32)
         for idx, t in enumerate(texts):
             low = t.lower()
