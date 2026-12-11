@@ -1,6 +1,6 @@
-﻿import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CheckCircle2, ChevronDown, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
-import { api, nativePickFile, nativePickFolder } from "../api";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Check, CheckCircle2, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, Loader2, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
+import { api, nativePickFolder } from "../api";
 import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, RepairStatus, StudioSettings, ZernioAccount } from "../types";
 import { HelpTip } from "./HelpTip";
 import { CudaCard } from "./CudaCard";
@@ -28,7 +28,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [savedMsg, setSavedMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
   const [ytLoading, setYtLoading] = useState(false);
-  const [ytAuthBusy, setYtAuthBusy] = useState(false);
   const [ytMsg, setYtMsg] = useState("");
   const [ytErr, setYtErr] = useState("");
   const [botBusy, setBotBusy] = useState(false);
@@ -704,91 +703,22 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           </div>
         </section>
 
-        {/* YouTube */}
+        {/* Загрузка видео (yt-dlp) */}
         <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <h2 className="text-sm font-semibold text-white">YouTube</h2>
-              <span
-                className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
-                  health?.youtube_auth_ok
-                    ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
-                    : "bg-slate-800/60 border-[#2A3045] text-slate-400"
-                }`}
-              >
-                {health?.youtube_auth_ok ? "✅ YouTube подключён" : "Не подключён"}
-              </span>
-            </div>
+            <h2 className="text-sm font-semibold text-white">Загрузка видео (yt-dlp)</h2>
             {health?.ytdlp_version && (
               <span className="text-[11px] text-slate-400">yt-dlp: {health.ytdlp_version}</span>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={ytAuthBusy}
-              onClick={async () => {
-                setYtAuthBusy(true);
-                setYtMsg("");
-                setYtErr("");
-                try {
-                  const res = await api.youtubeLogin();
-                  await load();
-                  await onHealthRefresh(false);
-                  if (!res.logged_in) {
-                    setYtErr(res.error || "Вход в YouTube не завершён — авторизуйтесь в открытом окне перед закрытием.");
-                    return;
-                  }
-                  setYtMsg(`✅ Вход в YouTube выполнен (сохранено куки: ${res.cookies_count})`);
-                } catch (e) {
-                  setYtErr((e as Error).message);
-                } finally {
-                  setYtAuthBusy(false);
-                }
-              }}
-              className="px-4 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-semibold text-xs flex items-center gap-2 transition disabled:opacity-50"
-            >
-              {ytAuthBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
-              {ytAuthBusy
-                ? "Открываем окно входа…"
-                : health?.youtube_auth_ok
-                ? "🔑 Перевойти в YouTube"
-                : "🔑 Войти в YouTube"}
-            </button>
-
-            {health?.youtube_auth_ok && (
-              <button
-                type="button"
-                disabled={ytAuthBusy}
-                onClick={async () => {
-                  setYtAuthBusy(true);
-                  setYtMsg("");
-                  setYtErr("");
-                  try {
-                    await api.youtubeLogout();
-                    await load();
-                    await onHealthRefresh(false);
-                    setYtMsg("Сессия YouTube очищена");
-                  } catch (e) {
-                    setYtErr((e as Error).message);
-                  } finally {
-                    setYtAuthBusy(false);
-                  }
-                }}
-                className="px-3 py-2 rounded-xl bg-[#09090B] hover:bg-[#1A1F2E] border border-white/[0.07] text-xs text-slate-300 flex items-center gap-1.5 transition"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Выйти
-              </button>
-            )}
-
             {ytMsg && <span className="text-xs text-[#D4D4D8]">{ytMsg}</span>}
             {ytErr && <span className="text-xs text-[#E57373]">{ytErr}</span>}
 
             <button
               type="button"
-              disabled={ytLoading || ytAuthBusy}
+              disabled={ytLoading}
               onClick={handleUpdateYtdlp}
               className="px-3 py-2 rounded-xl bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5 transition disabled:opacity-50"
               title="Скачать свежую версию yt-dlp.exe без переустановки boCut"
@@ -833,68 +763,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               />
             </div>
           </div>
-
-          <p className="text-[11px] text-slate-400">
-            Обычно YouTube скачивается автоматически. Если появилась проверка на бота — нажмите «Войти в YouTube» один раз.
-          </p>
-
-          <details className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3">
-            <summary className="cursor-pointer text-xs font-medium text-slate-300 flex items-center justify-between select-none">
-              <span>Расширенные настройки (вручную)</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
-            </summary>
-            <div className="pt-3 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="flex items-center gap-1.5 text-[11px] text-slate-400 mb-1">
-                    <span>Куки из браузера</span>
-                    <HelpTip title="Куки из браузера (DPAPI)">
-                      В современных Chrome и Edge на Windows прямое чтение куки обычно заблокировано защитой DPAPI (App-Bound Encryption). Рекомендуем оставить «Выкл» и использовать кнопку «🔑 Войти в YouTube» выше или файл cookies.txt.
-                    </HelpTip>
-                  </label>
-                  <select
-                    value={form.YTDLP_COOKIES_BROWSER || ""}
-                    onChange={(e) => updateField("YTDLP_COOKIES_BROWSER", e.target.value)}
-                    className="w-full bg-[#111113] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
-                  >
-                    <option value="">Выкл (рекомендуется)</option>
-                    <option value="firefox">firefox</option>
-                    <option value="edge">edge (Windows DPAPI может блокировать)</option>
-                    <option value="chrome">chrome (Windows DPAPI может блокировать)</option>
-                    <option value="brave">brave</option>
-                    <option value="opera">opera</option>
-                  </select>
-                  {["chrome", "edge", "brave", "opera"].includes((form.YTDLP_COOKIES_BROWSER || "").toLowerCase()) && (
-                    <p className="mt-1 text-[11px] text-[#D4D4D8]">
-                      ⚠️ В новых Chrome/Edge на Windows чтение куки обычно заблокировано DPAPI — лучше «Выкл» и кнопка «🔑 Войти в YouTube».
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Файл cookies.txt</label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={form.YTDLP_COOKIES_FILE}
-                      onChange={(e) => updateField("YTDLP_COOKIES_FILE", e.target.value)}
-                      placeholder="Путь к cookies.txt"
-                      className="flex-1 bg-[#111113] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const p = await nativePickFile("Выберите cookies.txt");
-                        if (p) updateField("YTDLP_COOKIES_FILE", p);
-                      }}
-                      className="px-2.5 rounded-lg bg-[#1C2130] border border-white/[0.07] text-xs text-slate-200"
-                    >
-                      <FolderUp className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </details>
         </section>
 
         {/* Telegram Bot */}

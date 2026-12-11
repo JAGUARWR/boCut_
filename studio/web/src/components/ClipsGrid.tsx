@@ -10,7 +10,6 @@ import {
   Flame,
   FolderOpen,
   FolderUp,
-  KeyRound,
   Loader2,
   Pencil,
   Play,
@@ -26,7 +25,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { api, isYoutubeAuthError } from "../api";
+import { api } from "../api";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { HelpTip } from "./HelpTip";
 
@@ -65,7 +64,6 @@ interface Props {
   zernioOk: boolean;
   audioTracks?: AudioTrackInfo[];
   audioTracksLoading?: boolean;
-  onYoutubeLoggedIn?: () => void;
   errorMsg: string;
   batchRerender?: BatchRerenderStatus | null;
   assets?: AssetsInfo | null;
@@ -162,7 +160,6 @@ export const ClipsGrid: React.FC<Props> = ({
   zernioOk,
   audioTracks = [],
   audioTracksLoading = false,
-  onYoutubeLoggedIn,
   errorMsg,
   batchRerender,
   assets,
@@ -200,14 +197,11 @@ export const ClipsGrid: React.FC<Props> = ({
   const [queueExpanded, setQueueExpanded] = useState(true);
   const [queueBusy, setQueueBusy] = useState(false);
   const [reportCopied, setReportCopied] = useState(false);
-  const [ytAuthBusy, setYtAuthBusy] = useState(false);
-  const [ytAuthErr, setYtAuthErr] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
   const [lowSpeedWarning, setLowSpeedWarning] = useState(false);
   const lowSpeedSinceRef = useRef<number | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
-  const needYtAuth = project?.status === "error" && isYoutubeAuthError(project.error_text);
   const dlMetrics = parseDownloadMetrics(project?.stage || "");
 
   useEffect(() => {
@@ -239,28 +233,6 @@ export const ClipsGrid: React.FC<Props> = ({
     setRenaming(false);
     setRenameVal(project?.title || "");
   }, [project?.id, project?.title]);
-
-  const handleYoutubeLoginRetry = async () => {
-    setYtAuthBusy(true);
-    setYtAuthErr("");
-    try {
-      const res = await api.youtubeLogin();
-      if (!res.logged_in) {
-        setYtAuthErr(res.error || "Вход в YouTube не завершён — авторизуйтесь в окне перед закрытием.");
-        return;
-      }
-      onYoutubeLoggedIn?.();
-      if (project && canResume) {
-        onResumeProject(false);
-      } else {
-        onStartProject();
-      }
-    } catch (e) {
-      setYtAuthErr((e as Error).message);
-    } finally {
-      setYtAuthBusy(false);
-    }
-  };
 
   const handleCopyErrorReport = async () => {
     let text = "";
@@ -797,32 +769,14 @@ export const ClipsGrid: React.FC<Props> = ({
                 </div>
               )}
 
-              {needYtAuth ? (
-                <div className="rounded-xl border border-white/[0.12] bg-[#18181B] p-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs text-[#D4D4D8] leading-snug max-w-xl">
-                    YouTube запросил проверку на бота. Войдите один раз — дальше приложение будет подтягивать всё само.
-                    {ytAuthErr && <div className="text-[#E57373] mt-1">{ytAuthErr}</div>}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={ytAuthBusy}
-                    onClick={handleYoutubeLoginRetry}
-                    className="shrink-0 px-4 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 text-[#09090B] font-semibold text-xs flex items-center gap-1.5 transition"
-                  >
-                    {ytAuthBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
-                    {ytAuthBusy ? "Открываем окно входа…" : "🔑 Войти в YouTube"}
-                  </button>
-                </div>
-              ) : (
-                <div
-                  className={`text-[11px] break-words leading-snug font-mono ${
-                    project.status === "error" ? "text-[#E57373]" : "text-slate-300"
-                  }`}
-                  title={project.error_text || project.stage || project.status}
-                >
-                  {project.error_text || project.stage || project.status}
-                </div>
-              )}
+              <div
+                className={`text-[11px] break-words leading-snug font-mono ${
+                  project.status === "error" ? "text-[#E57373]" : "text-slate-300"
+                }`}
+                title={project.error_text || project.stage || project.status}
+              >
+                {project.error_text || project.stage || project.status}
+              </div>
               {(project.status === "error" || project.status === "failed") && (
                 <div className="pt-1">
                   <button

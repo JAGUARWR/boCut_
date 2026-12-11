@@ -47,8 +47,7 @@ class YouTubeBotCheckError(RuntimeError):
 
 
 YOUTUBE_AUTH_HINT_MSG = (
-    "YouTube запросил проверку на бота. Нажмите кнопку «🔑 Войти в YouTube» внутри программы "
-    "(чтение куки напрямую из Chrome/Edge заблокировано Windows)."
+    "YouTube ограничил загрузку (проверка на бота). Смените IP или прокси и повторите позже."
 )
 
 

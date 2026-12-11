@@ -26,6 +26,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   retention_video: "random",
   retention_videos: [],
   retention_height_pct: 50,
+  uniquify_mode: "off",
   audio_stream_index: null,
   movie_autocrop: true,
   movie_split_mode: "parts",
@@ -180,6 +181,10 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     retention_videos: retentionEnabled ? retentionVideos : [],
     retention_preset: retentionEnabled ? retentionPreset : "",
     retention_height_pct: Math.max(35, Math.min(65, Math.round(safeNum(merged.retention_height_pct, 50)))),
+    uniquify_mode:
+      merged.uniquify_mode === "light" || merged.uniquify_mode === "light_no_zoom"
+        ? merged.uniquify_mode
+        : "off",
     subtitle_y_pct:
       src.subtitle_y_pct == null
         ? null

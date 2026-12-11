@@ -1131,6 +1131,26 @@ export const SetupWizardModal: React.FC<Props> = ({
                   )}
 
                   <div>
+                    <label className="block text-xs text-[#9CA3AF] mb-1.5">Уникализация клипов</label>
+                    <select
+                      value={draft.uniquify_mode || "off"}
+                      onChange={(e) =>
+                        patch({
+                          uniquify_mode: e.target.value as StudioConfig["uniquify_mode"],
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.08] text-xs text-[#F3F4F6]"
+                    >
+                      <option value="off">Выкл</option>
+                      <option value="light">Лёгкая (с авто-зумом)</option>
+                      <option value="light_no_zoom">Лёгкая (без зума)</option>
+                    </select>
+                    <p className="mt-1 text-[11px] text-[#6B7280] leading-snug">
+                      Меняет метаданные под смартфон, микро-скорость, цвет и звук в один проход — почти не нагружает ПК
+                    </p>
+                  </div>
+
+                  <div>
                     <label className="block text-xs text-[#9CA3AF] mb-1.5">Качество скачивания исходника</label>
                     <div className="grid grid-cols-3 gap-2">
                       {(["720p", "1080p", "max"] as const).map((q) => (
