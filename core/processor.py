@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
-from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime
+from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime, uniquifier
 from core.runtime import CancelledError
 from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
@@ -546,6 +546,7 @@ def build_filter_complex(
     banner_key_color: str | None = None,
     retention_height_pct: int = 50,
     layout: str | None = None,
+    uniquify: uniquifier.UniquifyPlan | None = None,
 ) -> str:
     """Собирает graph фильтров для кадра 1080x1920."""
     eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
@@ -718,6 +719,20 @@ def build_filter_complex(
         last = "[ov]"
     else:
         last = "[base]"
+
+    # Уникализация: микрозум/цвет/сетка ДО субтитров, скорость/FPS — после.
+    # При uniquify=None строки не добавляются, граф остаётся прежним.
+    pre = uniquifier.video_prefix_filters(uniquify)
+    post = uniquifier.video_suffix_filters(uniquify)
+    if pre:
+        parts.append(f"{last}{pre}[u_pre]")
+        last = "[u_pre]"
+
+    # Скорость/FPS — ДО субтитров: ASS уже пересчитан в шкалу
+    # (t - trim_start) / speed, значит и кадры, и события должны жить в ней.
+    if post:
+        parts.append(f"{last}{post}[u_post]")
+        last = "[u_post]"
 
     if subtitles:
         ass = f"{last}ass={_escape_filter_path(subtitles)}"
@@ -895,6 +910,8 @@ def build_command(
     retention_height_pct: int = 50,
     retention_start_sec: float | None = None,
     layout: str | None = None,
+    uniquify_mode: str = "off",
+    uniquify_plan: uniquifier.UniquifyPlan | None = None,
 ) -> list[str]:
     args = [
         ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
@@ -906,6 +923,11 @@ def build_command(
     ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
     if not Path(ffprobe).is_file():
         ffprobe = shutil.which("ffprobe") or "ffprobe"
+
+    plan = uniquify_plan
+    if plan is None and uniquifier.normalize_mode(uniquify_mode) != "off":
+        plan = uniquifier.make_plan(uniquify_mode, segment.duration)
+    uniq_af = uniquifier.audio_filters(plan)
 
     eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
     next_idx = 1
@@ -949,6 +971,7 @@ def build_command(
         banner_key_color=resolved_key_color,
         retention_height_pct=retention_height_pct,
         layout=layout,
+        uniquify=plan,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
     cens_list = normalize_censor_intervals(censor_intervals, segment.duration)
@@ -956,8 +979,12 @@ def build_command(
     a_spec = f"0:a:{int(audio_stream_index)}" if audio_stream_index is not None else "0:a"
     a_spec_opt = f"{a_spec}?"
 
+    def _main_audio_filter() -> str:
+        base = audio_filter or build_audio_filter(None, segment.duration)
+        return f"{base},{uniq_af}" if uniq_af else base
+
     if has_censor:
-        main_af = audio_filter or build_audio_filter(None, segment.duration)
+        main_af = _main_audio_filter()
         mute_chain = ",".join(
             f"volume=enable='between(t,{s:.3f},{e:.3f})':volume=0" for s, e in cens_list
         )
@@ -975,7 +1002,7 @@ def build_command(
         if has_censor:
             main_a_src = "[a_cens]"
         else:
-            main_af = audio_filter or build_audio_filter(None, segment.duration)
+            main_af = _main_audio_filter()
             graph += f";[{a_spec}]{main_af}[a_norm]"
             main_a_src = "[a_norm]"
         graph += (
@@ -1003,7 +1030,7 @@ def build_command(
         if has_censor:
             duck_src = f"[a_cens]{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
         else:
-            main_af = audio_filter or build_audio_filter(None, segment.duration)
+            main_af = _main_audio_filter()
             duck_src = f"[{a_spec}]{main_af},{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
         graph += (
             f";{duck_src}"
@@ -1032,15 +1059,30 @@ def build_command(
         args += ["-preset", ffmpeg_preset or "veryfast", "-crf", "21"]
     if ffmpeg_threads > 0:
         args += ["-threads", str(ffmpeg_threads)]
-    args += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
-    if audio_filter and not mix_audio and not has_censor and not pause_mode:
-        args += ["-af", audio_filter]
-    out_duration = segment.duration + banner_dur
+    args += [
+        "-c:a", "aac",
+        "-b:a", uniquifier.audio_bitrate(plan),
+        "-ar", str(uniquifier.sample_rate(plan)),
+        "-ac", "2",
+    ]
+    plain_af = audio_filter or ""
+    if uniq_af:
+        plain_af = f"{plain_af},{uniq_af}" if plain_af else uniq_af
+    if plain_af and not mix_audio and not has_censor and not pause_mode:
+        args += ["-af", plain_af]
+    base_duration = segment.duration
+    out_duration = base_duration + banner_dur
+    if plan is not None and plan.active:
+        trimmed = max(0.1, base_duration - plan.trim_start - plan.trim_end)
+        # trim/atrim уже точно ограничивают потоки. Выходной -t должен быть
+        # в шкале после setpts= PTS/speed, иначе замедленный клип обрежется.
+        out_duration = trimmed / max(0.01, plan.speed) + banner_dur + 0.05
+    args += uniquifier.metadata_args(plan)
     args += [
         "-pix_fmt", "yuv420p",
         # Зацикленный баннер бесконечен: -t ограничивает выход длиной клипа (+ пауза мидролла).
         "-t", f"{out_duration:.3f}",
-        "-movflags", "+faststart",
+        "-movflags", uniquifier.movflags(plan),
         "-progress", "pipe:1",
         "-y", str(out_path),
     ]
@@ -1288,6 +1330,8 @@ def render_clips(
     retention_height_pct: int = 50,
     retention_videos: list[str] | None = None,
     retention_enabled: bool = True,
+    uniquify_mode: str = "off",
+    uniquify_seed: int | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -1388,6 +1432,10 @@ def render_clips(
     errors: list[str] = []
     state = {"done": 0, "cancelled": False, "hw_failed": False}
     lock = threading.Lock()
+    uniq_mode = uniquifier.normalize_mode(uniquify_mode)
+    uniq_base_seed = uniquify_seed
+    if uniq_mode != "off" and uniq_base_seed is None:
+        uniq_base_seed = random.randrange(1_000_000)
 
     def work(index: int, segment: Segment) -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -1408,6 +1456,13 @@ def render_clips(
             f"Клип {index + 1}/{total}: {format_ts(segment.start)} - {format_ts(segment.end)} "
             f"({segment.duration:.1f} сек)"
         )
+        uniq_plan = uniquifier.make_plan(
+            uniq_mode,
+            segment.duration,
+            seed=(uniq_base_seed + index) if uniq_base_seed is not None else None,
+        )
+        if uniq_plan is not None:
+            log(uniquifier.log_line(uniq_plan))
         source = Path(clip_sources[index]) if clip_sources else Path(input_path)
         ffprobe_bin = str(Path(ffmpeg).with_name("ffprobe.exe"))
         if not Path(ffprobe_bin).is_file():
@@ -1461,7 +1516,11 @@ def render_clips(
         def _attempt_render(enc_name: str, preset_name: str | None) -> None:
             cens_i = censor_intervals_list[index] if censor_intervals_list else None
             raw_sub = subtitle_paths[index] if subtitle_paths else None
-            safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(raw_sub)
+            uniq_sub: Path | None = None
+            if uniq_plan is not None and uniq_plan.active and raw_sub is not None:
+                uniq_sub = out_dir / f".uniq_sub_{index:03d}_{uuid.uuid4().hex[:6]}.ass"
+                uniquifier.adjust_ass_file(raw_sub, uniq_plan, uniq_sub)
+            safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(uniq_sub or raw_sub)
             safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
             # Пользовательский мультивыбор приоритетнее одиночного пресета
             # во всех режимах, а не только в full_retention.
@@ -1485,6 +1544,7 @@ def render_clips(
                 retention_video=clip_ret_video,
                 audio_stream_index=audio_stream_index,
                 retention_height_pct=retention_height_pct,
+                uniquify_plan=uniq_plan,
             )
             try:
                 renderer.render_clip(
@@ -1499,6 +1559,8 @@ def render_clips(
             finally:
                 if tmp_sub_cleanup is not None:
                     tmp_sub_cleanup.unlink(missing_ok=True)
+                if uniq_sub is not None:
+                    uniq_sub.unlink(missing_ok=True)
 
         try:
             _attempt_render_with_fallback(

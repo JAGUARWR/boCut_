@@ -33,6 +33,7 @@ def default_studio_config() -> dict:
         "retention_video": "random",        # '' | 'random' | '<filename>'
         "retention_videos": [],             # список выбранных имён файлов залипалок
         "retention_height_pct": 50,         # 35..65 (%)
+        "uniquify_mode": "off",             # off | light | light_no_zoom
         "audio_stream_index": None,
         "movie_autocrop": True,
         "movie_split_mode": "parts",        # highlights | parts
@@ -362,6 +363,9 @@ def build_job_config(
         retention_preset = None
         ret_videos = []
         ret_video = ""
+    uniquify_mode = str(cfg.get("uniquify_mode") or "off").strip().lower()
+    if uniquify_mode not in ("off", "light", "light_no_zoom"):
+        uniquify_mode = "off"
     try:
         ret_height_pct = max(35, min(65, int(cfg.get("retention_height_pct", 50))))
     except (TypeError, ValueError):
@@ -536,6 +540,7 @@ def build_job_config(
         retention_videos=ret_videos,
         retention_height_pct=ret_height_pct,
         retention_enabled=retention_enabled,
+        uniquify_mode=uniquify_mode,
         audio_stream_index=audio_stream_index,
         movie_autocrop=is_movies and bool(cfg.get("movie_autocrop", True)),
         movie_split_mode=str(cfg.get("movie_split_mode") or "parts") if is_movies else "highlights",
