@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import shutil
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -37,7 +38,34 @@ YUNET_URL = (
 )
 
 
-def _download_file(url: str, dest: Path, label: str) -> None:
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+DEFAULT_RETRIES = 5
+DEFAULT_BACKOFF = 3.0
+
+
+def _cleanup_partial(paths: tuple[Path, ...]) -> None:
+    """Убирает недокачанные файлы, чтобы следующая попытка не продолжила битый архив."""
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:  # файл занят антивирусом и т.п. — не валим загрузку
+            print(f"[vendor] Не удалось удалить {path}: {exc}")
+
+
+def _download_file(
+    url: str,
+    dest: Path,
+    label: str,
+    retries: int = DEFAULT_RETRIES,
+    backoff: float = DEFAULT_BACKOFF,
+) -> None:
+    """Скачивает файл с ретраями на временные сбои (5xx, 429, таймауты, обрывы).
+
+    retries — общее число попыток, backoff — базовая пауза в секундах
+    (3, 6, 12, 24, ...). Постоянные клиентские ошибки (4xx) не повторяются.
+    """
+    attempts = max(1, int(retries))
+    base_delay = max(0.0, float(backoff))
     proxy = _system_proxy()
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
@@ -45,15 +73,50 @@ def _download_file(url: str, dest: Path, label: str) -> None:
     client_kwargs: dict = {"follow_redirects": True, "timeout": 300.0}
     if proxy:
         client_kwargs["proxy"] = proxy
-    with httpx.Client(**client_kwargs) as client:
-        with client.stream("GET", url, headers={"User-Agent": "boCut-Installer/1.0"}) as resp:
-            resp.raise_for_status()
-            with tmp.open("wb") as fh:
-                for chunk in resp.iter_bytes(chunk_size=1024 * 256):
-                    if chunk:
-                        fh.write(chunk)
-    tmp.replace(dest)
-    print(f"[vendor] Готово: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} МБ)")
+
+    last_error: Exception | None = None
+    _cleanup_partial((tmp,))  # хвост от прерванного прошлого запуска
+    for attempt in range(1, attempts + 1):
+        if attempt > 1:
+            # Перед повтором убираем и .part, и целевой файл: иначе после
+            # обрыва на диск попадёт битый архив.
+            _cleanup_partial((tmp, dest))
+        try:
+            with httpx.Client(**client_kwargs) as client:
+                with client.stream("GET", url, headers={"User-Agent": "boCut-Installer/1.0"}) as resp:
+                    resp.raise_for_status()
+                    with tmp.open("wb") as fh:
+                        for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                            if chunk:
+                                fh.write(chunk)
+            tmp.replace(dest)
+            print(f"[vendor] Готово: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} МБ)")
+            return
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status not in RETRY_STATUSES:
+                print(f"[vendor] {label}: HTTP {status}, повтор не поможет")
+                raise
+            last_error = exc
+            reason = f"HTTP {status}"
+        except httpx.TransportError as exc:
+            # Сюда входят TimeoutException, RemoteProtocolError, обрывы соединения.
+            last_error = exc
+            reason = f"{type(exc).__name__}: {exc}"
+
+        if attempt >= attempts:
+            break
+        delay = base_delay * (2 ** (attempt - 1))
+        print(
+            f"[vendor] Попытка {attempt}/{attempts} для {label} не удалась ({reason}). "
+            f"Повтор через {delay:.0f} с"
+        )
+        time.sleep(delay)
+
+    print(f"[vendor] Не удалось скачать {label} за {attempts} попыток")
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError(f"Не удалось скачать {label}: {url}")
 
 
 def _find_local_exe(name: str) -> Path | None:
