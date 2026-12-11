@@ -21,9 +21,9 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   webcam_locked: false,
   separator: false,
   sep_color: "white",
-  retention_enabled: true,
+  retention_enabled: false,
   retention_preset: "",
-  retention_video: "random",
+  retention_video: "",
   retention_videos: [],
   retention_height_pct: 50,
   uniquify_mode: "off",
@@ -106,6 +106,33 @@ export const EMPTY_RETENTION: Pick<
   retention_video: "",
   retention_videos: [],
 };
+
+export const CROP_MODE_LABELS: Record<string, string> = {
+  auto: "Умный кроп",
+  blur: "Размытый фон",
+  center: "Центр кадра",
+  split: "Вебка + экран",
+  full_retention: "Фулл + залипалка",
+};
+
+export function cropModeLabel(mode: unknown): string {
+  return CROP_MODE_LABELS[String(mode || "")] || "Не выбрано";
+}
+
+export function uniquifyLabel(mode: unknown): string {
+  if (mode === "light") return "Лёгкая (авто-зум)";
+  if (mode === "light_no_zoom") return "Лёгкая (без зума)";
+  return "Выкл";
+}
+
+/** Короткая человеческая сводка залипалки для чипов на главном экране. */
+export function retentionSummary(cfg: Partial<StudioConfig> | null | undefined): string {
+  if (!cfg || cfg.retention_enabled === false) return "Выкл";
+  if (!hasRetentionSelection(cfg)) return "Не выбран";
+  const videos = Array.isArray(cfg.retention_videos) ? cfg.retention_videos.length : 0;
+  if (videos > 0) return `${videos} ${videos === 1 ? "ролик" : videos < 5 ? "ролика" : "роликов"}`;
+  return "Включена";
+}
 
 /** Есть ли реально выбранная залипалка (без учёта legacy-"random"). */
 export function hasRetentionSelection(

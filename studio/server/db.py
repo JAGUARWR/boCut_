@@ -582,6 +582,7 @@ class StudioDB:
                 "crop_mode": "split",
                 "cam_top": True,
                 "cam_pct": 35,
+                "retention_enabled": True,
                 "retention_preset": "ring_escape",
                 "sub_style": "Караоке",
                 "sub_caps": True,

@@ -331,7 +331,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
               type="button"
               disabled={loading}
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 transition"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 transition"
             >
               <ImageUp className="w-3.5 h-3.5" />
               Загрузить скриншот
@@ -340,7 +340,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
               type="button"
               disabled={loading}
               onClick={() => void handlePasteFromClipboard()}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
             >
               <ClipboardPaste className="w-3.5 h-3.5" />
               Вставить из буфера (Ctrl+V)
@@ -351,7 +351,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
                   type="button"
                   disabled={loading}
                   onClick={() => void handleFetchFromSource(baseTime ?? undefined)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
                 >
                   {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
                   {isUrlSource ? "Взять кадр по ссылке" : "Взять кадр из видео"}
@@ -360,7 +360,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
                   type="button"
                   disabled={loading}
                   onClick={handleAutoDetect}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
                 >
                   <Wand2 className="w-3.5 h-3.5" />
                   Авто-вебка
@@ -370,7 +370,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
                     type="button"
                     disabled={loading}
                     onClick={handleNextFrame}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium bg-[#1B1F2E] hover:bg-[#242A3E] border border-[#2B3248] disabled:opacity-50 text-slate-200 transition"
                   >
                     <SkipForward className="w-3.5 h-3.5" />
                     Другой кадр (+5 мин)
@@ -390,7 +390,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
                   setRegion(p.region);
                   setStatus(`Выбран угол: ${p.label}`);
                 }}
-                className="px-2 py-1 rounded-md text-[11px] bg-[#161A26] hover:bg-[#212638] border border-[#262C40] text-slate-300 transition"
+                className="px-2 py-1 rounded-md text-[13px] bg-[#161A26] hover:bg-[#212638] border border-[#262C40] text-slate-300 transition"
               >
                 {p.label}
               </button>
@@ -453,7 +453,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
                   height: `${region[3] * 100}%`,
                 }}
               >
-                <span className="pointer-events-none absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[#FAFAFA] text-[#09090B] text-[10px] font-bold whitespace-nowrap">
+                <span className="pointer-events-none absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[#FAFAFA] text-[#09090B] text-[12.5px] font-bold whitespace-nowrap">
                   Вебка ({Math.round(region[2] * 100)}%×{Math.round(region[3] * 100)}%)
                 </span>
                 <div
@@ -464,7 +464,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
               </div>
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-3 text-slate-300 text-xs py-8 max-w-lg text-center">
+            <div className="flex flex-col items-center gap-3 text-slate-300 text-[13px] py-8 max-w-lg text-center">
               {loading ? (
                 <>
                   <Loader2 className="w-6 h-6 animate-spin text-[#F4F4F5]" />
@@ -473,17 +473,17 @@ export const WebcamPickerModal: React.FC<Props> = ({
               ) : (
                 <div className="w-full rounded-xl border border-dashed border-white/[0.14] bg-[#111113] p-6 space-y-3">
                   <ClipboardPaste className="w-7 h-7 mx-auto text-[#A1A1AA]" />
-                  <div className="text-xs font-medium text-[#F4F4F5]">
+                  <div className="text-[13px] font-medium text-[#F4F4F5]">
                     Сделайте скриншот всего кадра 16:9 (Win+Shift+S) и нажмите Ctrl+V, либо выберите файл
                   </div>
-                  <div className="text-[11px] text-[#71717A]">
+                  <div className="text-[13px] text-[#A1A1AA]">
                     Также можно перетащить PNG/JPG сюда, выбрать быстрый угол сверху или нажать «Взять кадр по ссылке».
                   </div>
                   <div className="pt-1 flex justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="px-3.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold inline-flex items-center gap-1.5"
+                      className="px-3.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5"
                     >
                       <ImageUp className="w-3.5 h-3.5" />
                       Выбрать файл
@@ -495,16 +495,16 @@ export const WebcamPickerModal: React.FC<Props> = ({
           )}
 
           {aspectWarning && (
-            <div className="mt-2.5 w-full rounded-lg border border-white/[0.12] bg-[#18181B] px-3 py-1.5 text-[11px] text-[#D4D4D8]">
+            <div className="mt-2.5 w-full rounded-lg border border-white/[0.12] bg-[#18181B] px-3 py-1.5 text-[13px] text-[#D4D4D8]">
               {aspectWarning}
             </div>
           )}
 
-          <div className="mt-3 w-full flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="mt-3 w-full flex flex-wrap items-center justify-between gap-2 text-[13px]">
             <span className={error ? "text-[#E57373]" : "text-slate-300"}>
               {error || status || "Зажмите левую кнопку мыши и растяните рамку вокруг вебки."}
             </span>
-            <span className="font-mono text-[11px] text-slate-400">
+            <span className="font-mono text-[13px] text-slate-400">
               x={region[0].toFixed(2)} y={region[1].toFixed(2)} w={region[2].toFixed(2)} h={region[3].toFixed(2)}
             </span>
           </div>
@@ -515,7 +515,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
+            className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
           >
             Отмена
           </button>
@@ -523,7 +523,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
             type="button"
             disabled={loading}
             onClick={handleApplyClick}
-            className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 transition"
+            className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 transition"
           >
             <Check className="w-3.5 h-3.5" />
             Применить вебку

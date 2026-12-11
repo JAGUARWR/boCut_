@@ -730,6 +730,16 @@ def main() -> None:
             background_color="#09090B",
         )
         js_api.bind(window)
+
+        def _shutdown_for_update() -> None:
+            """Мягкий выход после запуска установщика обновления."""
+            server.should_exit = True
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+        fastapi_app.state.shutdown_cb = _shutdown_for_update
         try:
             boot_marker.write_text(datetime.now(UTC).isoformat(), encoding="utf-8")
         except Exception:

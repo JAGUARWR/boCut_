@@ -132,7 +132,7 @@ export const SendToBotModal: React.FC<Props> = ({
             </div>
             <div>
               <h3 className="text-sm font-semibold text-white">Отправить проект в Telegram-бота</h3>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[13px] text-slate-400">
                 Сохраняет клипы в «📂 Мои проекты» бота и мгновенно выгружает их по Bot API
               </p>
             </div>
@@ -148,7 +148,7 @@ export const SendToBotModal: React.FC<Props> = ({
 
         <div className="p-5 overflow-y-auto space-y-4">
           {error && (
-            <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-3.5 py-2.5 text-xs text-[#E57373] flex items-center justify-between gap-2">
+            <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-3.5 py-2.5 text-[13px] text-[#E57373] flex items-center justify-between gap-2">
               <span>{error}</span>
               {(error.includes("TG_BOT_TOKEN") || error.includes("TG_ALLOWED_USER_IDS")) && (
                 <button
@@ -164,7 +164,7 @@ export const SendToBotModal: React.FC<Props> = ({
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            <label className="block text-[13px] font-medium text-slate-300 mb-1.5">
               Название проекта в каталоге бота
             </label>
             <input
@@ -173,12 +173,12 @@ export const SendToBotModal: React.FC<Props> = ({
               disabled={Boolean(job)}
               onChange={(e) => setProjectName(e.target.value)}
               placeholder="Например: Evelone — Лучшие моменты стрима"
-              className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white focus:outline-none focus:border-sky-500 disabled:opacity-60"
+              className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white focus:outline-none focus:border-sky-500 disabled:opacity-60"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            <label className="block text-[13px] font-medium text-slate-300 mb-1.5">
               Шаблон хештегов и описания (добавится к каждому клипу)
             </label>
             <textarea
@@ -187,17 +187,17 @@ export const SendToBotModal: React.FC<Props> = ({
               disabled={Boolean(job)}
               onChange={(e) => setHashtagsTemplate(e.target.value)}
               placeholder="#shorts #reels #нарезка"
-              className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white focus:outline-none focus:border-sky-500 disabled:opacity-60"
+              className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white focus:outline-none focus:border-sky-500 disabled:opacity-60"
             />
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-300">
+              <span className="text-[13px] font-medium text-slate-300">
                 Готовые клипы ({selectedIds.length} из {readyClips.length})
               </span>
               {!job && (
-                <div className="flex items-center gap-2 text-[11px]">
+                <div className="flex items-center gap-2 text-[13px]">
                   <button
                     type="button"
                     onClick={() => setSelectedIds(readyClips.map((c) => c.id))}
@@ -218,7 +218,7 @@ export const SendToBotModal: React.FC<Props> = ({
             </div>
             <div className="max-h-52 overflow-y-auto rounded-xl border border-white/[0.07] bg-[#09090B] divide-y divide-[#1A1F2E]">
               {readyClips.length === 0 ? (
-                <div className="p-4 text-center text-xs text-slate-500">
+                <div className="p-4 text-center text-[13px] text-slate-500">
                   В проекте пока нет готовых MP4-клипов.
                 </div>
               ) : (
@@ -228,7 +228,7 @@ export const SendToBotModal: React.FC<Props> = ({
                   return (
                     <label
                       key={clip.id}
-                      className="flex items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-[#151A26] cursor-pointer"
+                      className="flex items-center justify-between gap-3 px-3 py-2 text-[13px] hover:bg-[#151A26] cursor-pointer"
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <input
@@ -238,12 +238,12 @@ export const SendToBotModal: React.FC<Props> = ({
                           onChange={() => toggleClip(clip.id)}
                           className="accent-sky-500 rounded"
                         />
-                        <span className="text-slate-500 font-mono text-[11px] shrink-0">
+                        <span className="text-slate-500 font-mono text-[13px] shrink-0">
                           #{clip.index_num + 1}
                         </span>
                         <span className="text-slate-200 truncate">{clip.title}</span>
                       </span>
-                      <span className="shrink-0 text-[11px]">
+                      <span className="shrink-0 text-[13px]">
                         {jobItem ? (
                           jobItem.status === "sent" ? (
                             <span className="text-[#D4D4D8]">✓ Отправлен</span>
@@ -273,7 +273,7 @@ export const SendToBotModal: React.FC<Props> = ({
 
           {job && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex items-center justify-between text-[13px]">
                 <span className="font-medium text-white flex items-center gap-1.5">
                   {job.status === "done" && <CheckCircle2 className="w-4 h-4 text-[#D4D4D8]" />}
                   {job.status === "running" && <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />}
@@ -308,7 +308,7 @@ export const SendToBotModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleCancel}
-              className="px-4 py-2 rounded-xl bg-red-600/80 hover:bg-red-500 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+              className="px-4 py-2 rounded-xl bg-red-600/80 hover:bg-red-500 text-[13px] font-semibold text-white inline-flex items-center gap-1.5"
             >
               <StopCircle className="w-3.5 h-3.5" />
               Остановить
@@ -317,7 +317,7 @@ export const SendToBotModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-[#1B2030] hover:bg-[#23283A] text-xs font-medium text-slate-300"
+              className="px-4 py-2 rounded-xl bg-[#1B2030] hover:bg-[#23283A] text-[13px] font-medium text-slate-300"
             >
               {job ? "Закрыть" : "Отмена"}
             </button>
@@ -327,7 +327,7 @@ export const SendToBotModal: React.FC<Props> = ({
               type="button"
               disabled={starting || selectedIds.length === 0}
               onClick={handleStart}
-              className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition"
+              className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-[13px] font-semibold text-white inline-flex items-center gap-1.5 transition"
             >
               {starting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -604,6 +604,35 @@ export interface Streamer {
   created_at: string;
 }
 
+export interface UpdateStatus {
+  status:
+    | "idle"
+    | "checking"
+    | "available"
+    | "up_to_date"
+    | "downloading"
+    | "verifying"
+    | "ready"
+    | "installing"
+    | "error";
+  current_version: string;
+  latest_version: string;
+  release_notes: string;
+  release_url?: string;
+  asset_name: string;
+  asset_url?: string;
+  asset_size: number;
+  is_patch: boolean;
+  checksums_url?: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  error: string;
+  installer_path?: string;
+  can_install: boolean;
+  busy: boolean;
+}
+
 declare global {
   interface Window {
     pywebview?: {

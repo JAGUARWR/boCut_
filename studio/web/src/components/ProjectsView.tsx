@@ -61,14 +61,14 @@ export const ProjectsView: React.FC<Props> = ({
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-lg font-bold text-white">История проектов</h1>
-            <p className="text-xs text-slate-400">
+            <p className="text-[13px] text-slate-400">
               Проекты, нарезки и распознанные субтитры хранятся в studio.db
             </p>
           </div>
           <button
             type="button"
             onClick={onRefresh}
-            className="px-3 py-1.5 rounded-xl bg-[#111113] hover:bg-[#1C2130] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-xl bg-[#111113] hover:bg-[#1C2130] border border-white/[0.07] text-[13px] text-slate-200 flex items-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Обновить
@@ -76,7 +76,7 @@ export const ProjectsView: React.FC<Props> = ({
         </div>
 
         {renameErr && (
-          <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-xl px-3 py-2">
+          <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-xl px-3 py-2">
             {renameErr}
           </div>
         )}
@@ -115,7 +115,7 @@ export const ProjectsView: React.FC<Props> = ({
                             value={draftTitle}
                             onChange={(e) => setDraftTitle(e.target.value)}
                             autoFocus
-                            className="flex-1 bg-[#09090B] border border-white/[0.16] rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+                            className="flex-1 bg-[#09090B] border border-white/[0.16] rounded-lg px-2 py-1 text-[13px] text-white focus:outline-none"
                           />
                           <button
                             type="submit"
@@ -147,7 +147,7 @@ export const ProjectsView: React.FC<Props> = ({
                         </>
                       )}
                       <span
-                        className={`text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${
+                        className={`text-[13px] px-2 py-0.5 rounded-full border shrink-0 ${
                           p.status === "ready"
                             ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
                             : p.status === "error" || p.status === "failed"
@@ -162,13 +162,13 @@ export const ProjectsView: React.FC<Props> = ({
                           : STATUS_LABEL[p.status] || p.status}
                       </span>
                     </div>
-                    <div className="text-xs text-slate-400 truncate">{p.source_url_or_path}</div>
+                    <div className="text-[13px] text-slate-400 truncate">{p.source_url_or_path}</div>
                     {p.output_dir && (
-                      <div className="text-[11px] text-slate-500 truncate" title={p.output_dir}>
+                      <div className="text-[13px] text-slate-500 truncate" title={p.output_dir}>
                         Папка: {p.output_dir}
                       </div>
                     )}
-                    <div className="text-[11px] text-slate-500 flex items-center gap-3">
+                    <div className="text-[13px] text-slate-500 flex items-center gap-3">
                       <span>Клипов: {p.ready_count ?? 0} / {p.clip_count ?? 0}</span>
                       <span>
                         Источник:{" "}
@@ -188,7 +188,7 @@ export const ProjectsView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => void onPrioritizeProject(p.id, true)}
-                          className="px-2.5 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold text-[#09090B] inline-flex items-center gap-1"
+                          className="px-2.5 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold text-[#09090B] inline-flex items-center gap-1"
                           title="Поставит текущую задачу на паузу с сохранением прогресса и сразу начнёт эту"
                         >
                           <Zap className="w-3.5 h-3.5" />
@@ -198,7 +198,7 @@ export const ProjectsView: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => void onPrioritizeProject(p.id, false)}
-                            className="px-2.5 py-1.5 rounded-xl bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-xs font-medium text-slate-200 inline-flex items-center gap-1"
+                            className="px-2.5 py-1.5 rounded-xl bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-[13px] font-medium text-slate-200 inline-flex items-center gap-1"
                             title="Переместить в начало очереди"
                           >
                             <ArrowUpToLine className="w-3.5 h-3.5" />
@@ -219,7 +219,7 @@ export const ProjectsView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => onResumeProject(p.id)}
-                        className="px-3 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-medium flex items-center gap-1.5"
+                        className="px-3 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-medium flex items-center gap-1.5"
                         title="Продолжить с места остановки"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
@@ -229,7 +229,7 @@ export const ProjectsView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => onOpenProject(p.id)}
-                      className="px-3 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-medium flex items-center gap-1.5"
+                      className="px-3 py-1.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-medium flex items-center gap-1.5"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                       Открыть

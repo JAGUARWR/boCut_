@@ -26,6 +26,7 @@ import type {
   Streamer,
   StudioConfig,
   StudioSettings,
+  UpdateStatus,
   VulkanStatus,
   ZernioAccount,
 } from "./types";
@@ -619,6 +620,10 @@ export const api = {
       `/api/streamers/${streamerId}/cut-latest`,
       { method: "POST" }
     ),
+  getUpdateStatus: () => req<UpdateStatus>("/api/update/status"),
+  checkUpdate: () => req<UpdateStatus>("/api/update/check", { method: "POST" }),
+  downloadUpdate: () => req<UpdateStatus>("/api/update/download", { method: "POST" }),
+  installUpdate: () => req<{ ok: boolean; installing: boolean }>("/api/update/install", { method: "POST" }),
 };
 
 export async function nativePickVideo(): Promise<string | null> {

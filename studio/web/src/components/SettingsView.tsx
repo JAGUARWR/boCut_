@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CheckCircle2, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, Loader2, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
+import { Check, CheckCircle2, Copy, Cpu, Download, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, Loader2, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
 import { api, nativePickFolder } from "../api";
 import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, RepairStatus, StudioSettings, ZernioAccount } from "../types";
+import type { UpdateController } from "../hooks/useUpdateStatus";
 import { HelpTip } from "./HelpTip";
 import { CudaCard } from "./CudaCard";
 import { VulkanCard } from "./VulkanCard";
@@ -9,6 +10,7 @@ import { VulkanCard } from "./VulkanCard";
 interface Props {
   health: HealthInfo | null;
   onHealthRefresh: (refreshHw?: boolean) => Promise<HealthInfo | null | void>;
+  update?: UpdateController;
 }
 
 const PERF_MODES: Array<{
@@ -22,7 +24,7 @@ const PERF_MODES: Array<{
   { id: "max", label: "Максимум", hint: "Полная мощность GPU и CPU без ограничений" },
 ];
 
-export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
+export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update }) => {
   const [form, setForm] = useState<StudioSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
@@ -424,14 +426,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         value={(value || "").includes("•") ? "" : value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={saved ? `Ключ сохранён (${value || "••••"}) — введите новый для замены` : placeholder}
-        className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+        className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
       />
       {saved && (
         <button
           type="button"
           disabled={saving}
           onClick={onClear}
-          className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[11px] text-slate-300 hover:text-[#E57373]"
+          className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-300 hover:text-[#E57373]"
           title="Очистить сохранённый ключ"
         >
           Очистить
@@ -446,7 +448,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-lg font-bold text-white">Настройки boCut Studio</h1>
-            <p className="text-xs text-slate-400">
+            <p className="text-[13px] text-slate-400">
               Локальный режим работает без ключей. API-ключи и бот — опционально.
             </p>
           </div>
@@ -454,7 +456,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             type="button"
             disabled={sysChecking}
             onClick={() => void handleCheckSystem()}
-            className="px-3 py-1.5 rounded-xl bg-[#111113] hover:bg-[#18181B] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5 transition disabled:opacity-60"
+            className="px-3 py-1.5 rounded-xl bg-[#111113] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-200 flex items-center gap-1.5 transition disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${sysChecking ? "animate-spin" : ""}`} />
             {sysChecking ? "Проверка системы…" : "Проверить систему"}
@@ -465,7 +467,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           <div className="rounded-xl border border-white/[0.07] bg-[#111113] px-3.5 py-2.5 space-y-1.5">
             {sysCheckProgress ? (
               <>
-                <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
+                <div className="flex items-center justify-between text-[13px] text-[#A1A1AA]">
                   <span className="truncate">{sysCheckProgress.stage}</span>
                   <span className="tabular-nums text-[#F4F4F5]">{sysCheckProgress.pct}%</span>
                 </div>
@@ -477,7 +479,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 </div>
               </>
             ) : sysCheckResult ? (
-              <div className={`text-xs flex items-center gap-1.5 ${sysCheckResult.ok ? "text-[#D4D4D8]" : "text-[#E57373]"}`}>
+              <div className={`text-[13px] flex items-center gap-1.5 ${sysCheckResult.ok ? "text-[#D4D4D8]" : "text-[#E57373]"}`}>
                 {sysCheckResult.ok ? (
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 ) : (
@@ -503,8 +505,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               { label: "Zernio (Reels)", val: health.zernio_ok ? "Готов" : "Не настроен", ok: health.zernio_ok },
             ].map((s) => (
               <div key={s.label} className="rounded-xl border border-white/[0.07] bg-[#111113] p-3">
-                <div className="text-[11px] text-slate-400">{s.label}</div>
-                <div className={`text-xs font-semibold mt-0.5 ${s.ok ? "text-[#D4D4D8]" : "text-[#E57373]"}`}>
+                <div className="text-[13px] text-slate-400">{s.label}</div>
+                <div className={`text-[13px] font-semibold mt-0.5 ${s.ok ? "text-[#D4D4D8]" : "text-[#E57373]"}`}>
                   {s.val}
                 </div>
               </div>
@@ -526,26 +528,26 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               </HelpTip>
             </h2>
             {hw?.plan?.summary && (
-              <span className="text-[11px] font-medium text-[#D4D4D8]">{hw.plan.summary}</span>
+              <span className="text-[13px] font-medium text-[#D4D4D8]">{hw.plan.summary}</span>
             )}
           </div>
 
           {hw && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs bg-[#09090B] border border-white/[0.07] rounded-xl p-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[13px] bg-[#09090B] border border-white/[0.07] rounded-xl p-3">
               <div>
-                <div className="text-[10px] uppercase tracking-wider text-slate-500">Процессор</div>
+                <div className="text-[12.5px] uppercase tracking-wider text-slate-500">Процессор</div>
                 <div className="text-slate-200 font-medium truncate" title={hw.cpu_name}>
                   {hw.cpu_name} ({hw.cpu_physical_cores} яд. / {hw.cpu_logical_cores} пот.)
                 </div>
               </div>
               <div>
-                <div className="text-[10px] uppercase tracking-wider text-slate-500">Оперативная память</div>
+                <div className="text-[12.5px] uppercase tracking-wider text-slate-500">Оперативная память</div>
                 <div className="text-slate-200 font-medium">
                   Свободно {hw.ram_available_gb} из {hw.ram_total_gb} ГБ RAM
                 </div>
               </div>
               <div>
-                <div className="text-[10px] uppercase tracking-wider text-slate-500">Видеокарта</div>
+                <div className="text-[12.5px] uppercase tracking-wider text-slate-500">Видеокарта</div>
                 <div className="text-slate-200 font-medium truncate">
                   {hw.gpu_name
                     ? hw.gpu_vram_total_gb > 0
@@ -557,12 +559,12 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 </div>
               </div>
               <div>
-                <div className="text-[10px] uppercase tracking-wider text-slate-500">Энкодеры FFmpeg</div>
+                <div className="text-[12.5px] uppercase tracking-wider text-slate-500">Энкодеры FFmpeg</div>
                 <div className="flex flex-wrap gap-1 mt-0.5">
                   {hw.encoder_badges.map((b) => (
                     <span
                       key={b}
-                      className="px-1.5 py-0.5 rounded bg-[#181C27] border border-[#262C3F] text-[10px] text-slate-200"
+                      className="px-1.5 py-0.5 rounded bg-[#181C27] border border-[#262C3F] text-[12.5px] text-slate-200"
                     >
                       {b}
                     </span>
@@ -586,15 +588,15 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                       : "bg-[#09090B] border-white/[0.07] text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  <div className="text-xs font-semibold">{m.label}</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{m.hint}</div>
+                  <div className="text-[13px] font-semibold">{m.label}</div>
+                  <div className="text-[12.5px] text-slate-400 mt-0.5 leading-snug">{m.hint}</div>
                 </button>
               );
             })}
           </div>
 
           {hw?.plan && (
-            <div className="text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[13px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
               <span>
                 Текущее распределение: <strong className="text-white">{hw.plan.summary}</strong>
                 {hw.plan.ffmpeg_threads > 0 ? ` · потоки FFmpeg ≤ ${hw.plan.ffmpeg_threads}` : ""}
@@ -616,7 +618,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               Автопостинг Instagram Reels (Zernio)
             </h2>
             <span
-              className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+              className={`text-[13px] font-medium px-2 py-0.5 rounded-full border ${
                 zernioAccounts.length > 0 || health?.zernio_ok
                   ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
                   : "bg-[#18181B] border-[#E57373]/35 text-[#E57373]"
@@ -632,7 +634,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
             <div className="md:col-span-2">
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-[13px] text-slate-400 mb-1">
                 ZERNIO_API_KEY{" "}
                 {(form.ZERNIO_API_KEY_SET || form.ZERNIO_API_KEY_configured) && (
                   <span className="text-[#D4D4D8]">· сохранён</span>
@@ -648,7 +650,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                       ? `Ключ сохранён (${form.ZERNIO_API_KEY || "••••"}) — введите новый для замены`
                       : "Вставьте API-ключ Zernio (zk_…)"
                   }
-                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-white/[0.12]"
+                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100 outline-none focus:border-white/[0.12]"
                 />
                 <button
                   type="button"
@@ -663,7 +665,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleClearSecret("ZERNIO_API_KEY")}
-                    className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[11px] text-slate-300 hover:text-[#E57373]"
+                    className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-300 hover:text-[#E57373]"
                     title="Очистить сохранённый ключ"
                   >
                     Очистить
@@ -675,7 +677,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               type="button"
               disabled={zernioBusy}
               onClick={handleCheckZernio}
-              className="px-3.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.06] border border-white/[0.12] text-xs font-medium text-[#F4F4F5] flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              className="px-3.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.06] border border-white/[0.12] text-[13px] font-medium text-[#F4F4F5] flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${zernioBusy ? "animate-spin" : ""}`} />
               Проверить подключение
@@ -684,7 +686,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
 
           {zernioStatusMsg && (
             <p
-              className={`text-[11px] ${
+              className={`text-[13px] ${
                 zernioAccounts.length > 0 ? "text-[#D4D4D8]" : "text-[#D4D4D8]"
               }`}
             >
@@ -692,7 +694,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             </p>
           )}
 
-          <div className="rounded-lg bg-[#09090B] border border-white/[0.07] p-3 text-[11px] text-slate-400 space-y-1">
+          <div className="rounded-lg bg-[#09090B] border border-white/[0.07] p-3 text-[13px] text-slate-400 space-y-1">
             <div className="text-slate-300 font-medium">Как подключить за 2 минуты:</div>
             <div>1. Зарегистрируйтесь на zernio.com и создайте API-ключ в разделе API Keys.</div>
             <div>2. В личном кабинете Zernio подключите ваш Instagram (Business или Creator).</div>
@@ -708,19 +710,19 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-white">Загрузка видео (yt-dlp)</h2>
             {health?.ytdlp_version && (
-              <span className="text-[11px] text-slate-400">yt-dlp: {health.ytdlp_version}</span>
+              <span className="text-[13px] text-slate-400">yt-dlp: {health.ytdlp_version}</span>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {ytMsg && <span className="text-xs text-[#D4D4D8]">{ytMsg}</span>}
-            {ytErr && <span className="text-xs text-[#E57373]">{ytErr}</span>}
+            {ytMsg && <span className="text-[13px] text-[#D4D4D8]">{ytMsg}</span>}
+            {ytErr && <span className="text-[13px] text-[#E57373]">{ytErr}</span>}
 
             <button
               type="button"
               disabled={ytLoading}
               onClick={handleUpdateYtdlp}
-              className="px-3 py-2 rounded-xl bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-xs text-slate-200 flex items-center gap-1.5 transition disabled:opacity-50"
+              className="px-3 py-2 rounded-xl bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-200 flex items-center gap-1.5 transition disabled:opacity-50"
               title="Скачать свежую версию yt-dlp.exe без переустановки boCut"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${ytLoading ? "animate-spin" : ""}`} />
@@ -730,7 +732,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
             <div>
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-400 mb-1">
+              <label className="flex items-center gap-1.5 text-[13px] text-slate-400 mb-1">
                 <span>Максимальное качество загрузки</span>
                 <HelpTip title="Качество скачиваемого видео">
                   По умолчанию скачивается не выше 1080p — этого достаточно для Shorts/Reels 1080×1920 и экономит трафик и время (4K не выкачивается зря).
@@ -739,7 +741,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               <select
                 value={form.YTDLP_MAX_QUALITY || "1080p"}
                 onChange={(e) => updateField("YTDLP_MAX_QUALITY", e.target.value as "720p" | "1080p" | "max")}
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               >
                 <option value="720p">720p (быстрее)</option>
                 <option value="1080p">1080p (по умолчанию)</option>
@@ -747,7 +749,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               </select>
             </div>
             <div>
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-400 mb-1">
+              <label className="flex items-center gap-1.5 text-[13px] text-slate-400 mb-1">
                 <span>Авто быстрый VOD-режим длинных видео (мин)</span>
                 <HelpTip title="Быстрый режим для длинных видео">
                   Если видео в режиме «Видео / YouTube» длиннее порога (по умолчанию 25 мин), boCut сначала скачает только звук, найдёт лучшие моменты и вырежет только нужные фрагменты. Поставьте 0, чтобы отключить.
@@ -759,7 +761,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 max={300}
                 value={form.YTDLP_AUTO_VOD_MINUTES ?? "25"}
                 onChange={(e) => updateField("YTDLP_AUTO_VOD_MINUTES", e.target.value)}
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               />
             </div>
           </div>
@@ -769,13 +771,13 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         <section className="rounded-xl border border-white/[0.07] bg-[#111113] p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white">Telegram-бот (необязательно)</h2>
-            <span className={`text-xs font-medium ${health?.bot_running ? "text-[#D4D4D8]" : "text-slate-400"}`}>
+            <span className={`text-[13px] font-medium ${health?.bot_running ? "text-[#D4D4D8]" : "text-slate-400"}`}>
               {health?.bot_running ? "Работает" : "Остановлен"}
             </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-[13px] text-slate-400 mb-1">
                 TG_BOT_TOKEN{" "}
                 {(form.TG_BOT_TOKEN_SET || form.TG_BOT_TOKEN_configured) && (
                   <span className="text-[#D4D4D8]">· сохранён</span>
@@ -791,26 +793,26 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                       ? `Ключ сохранён (${form.TG_BOT_TOKEN || "••••"}) — введите новый для замены`
                       : "Токен от @BotFather"
                   }
-                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
                 />
                 {(form.TG_BOT_TOKEN_SET || form.TG_BOT_TOKEN_configured) && (
                   <button
                     type="button"
                     disabled={saving}
                     onClick={() => void handleClearSecret("TG_BOT_TOKEN")}
-                    className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[11px] text-slate-300 hover:text-[#E57373]"
+                    className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-300 hover:text-[#E57373]"
                     title="Очистить сохранённый токен"
                   >
                     Очистить
                   </button>
                 )}
               </div>
-              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#A1A1AA]">
+              <div className="mt-1.5 flex items-center gap-1.5 text-[13px] text-[#A1A1AA]">
                 <span>Создать токен:</span>
                 <button
                   type="button"
                   onClick={() => handleCopyBotHandle("@BotFather")}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[#F4F4F5] font-mono text-[11px] transition-colors"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[#F4F4F5] font-mono text-[13px] transition-colors"
                   title="Скопировать @BotFather"
                 >
                   {copiedBotHandle === "@BotFather" ? (
@@ -821,7 +823,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   ) : (
                     <>
                       <span>@BotFather</span>
-                      <Copy className="w-3 h-3 text-[#71717A]" />
+                      <Copy className="w-3 h-3 text-[#A1A1AA]" />
                     </>
                   )}
                 </button>
@@ -837,20 +839,20 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               </div>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">TG_ALLOWED_USER_IDS</label>
+              <label className="block text-[13px] text-slate-400 mb-1">TG_ALLOWED_USER_IDS</label>
               <input
                 type="text"
                 value={form.TG_ALLOWED_USER_IDS}
                 onChange={(e) => updateField("TG_ALLOWED_USER_IDS", e.target.value)}
                 placeholder="user_id через запятую"
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               />
-              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#A1A1AA]">
+              <div className="mt-1.5 flex items-center gap-1.5 text-[13px] text-[#A1A1AA]">
                 <span>Узнать свой user_id:</span>
                 <button
                   type="button"
                   onClick={() => handleCopyBotHandle("@Getmyid_bot")}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[#F4F4F5] font-mono text-[11px] transition-colors"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[#F4F4F5] font-mono text-[13px] transition-colors"
                   title="Скопировать @Getmyid_bot"
                 >
                   {copiedBotHandle === "@Getmyid_bot" ? (
@@ -861,7 +863,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   ) : (
                     <>
                       <span>@Getmyid_bot</span>
-                      <Copy className="w-3 h-3 text-[#71717A]" />
+                      <Copy className="w-3 h-3 text-[#A1A1AA]" />
                     </>
                   )}
                 </button>
@@ -881,7 +883,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             type="button"
             disabled={botBusy}
             onClick={handleToggleBot}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
+            className={`px-3 py-1.5 rounded-xl text-[13px] font-medium flex items-center gap-1.5 transition-colors ${
               health?.bot_running
                 ? "bg-red-700 hover:bg-red-600 text-white"
                 : "bg-[#1C2130] hover:bg-[#272D40] text-[#F4F4F5] border border-white/[0.12]"
@@ -897,21 +899,21 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white">Хранение данных (HDD)</h2>
             {health && (
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[13px] text-slate-400">
                 Свободно: HDD {health.free_storage_gb} ГБ · Система {health.free_system_gb} ГБ
               </span>
             )}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">STORAGE_ROOT</label>
+              <label className="block text-[13px] text-slate-400 mb-1">STORAGE_ROOT</label>
               <div className="flex gap-1.5">
                 <input
                   type="text"
                   value={form.STORAGE_ROOT}
                   onChange={(e) => updateField("STORAGE_ROOT", e.target.value)}
                   placeholder="Папка на HDD"
-                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                  className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
                 />
                 <button
                   type="button"
@@ -919,20 +921,20 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     const p = await nativePickFolder();
                     if (p) updateField("STORAGE_ROOT", p);
                   }}
-                  className="px-2.5 rounded-lg bg-[#1C2130] border border-white/[0.07] text-xs text-slate-200"
+                  className="px-2.5 rounded-lg bg-[#1C2130] border border-white/[0.07] text-[13px] text-slate-200"
                 >
                   <FolderUp className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">OUTPUT_DIR (опционально)</label>
+              <label className="block text-[13px] text-slate-400 mb-1">OUTPUT_DIR (опционально)</label>
               <input
                 type="text"
                 value={form.OUTPUT_DIR}
                 onChange={(e) => updateField("OUTPUT_DIR", e.target.value)}
                 placeholder="Пусто = STORAGE_ROOT/output"
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               />
             </div>
           </div>
@@ -964,13 +966,13 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                   setCacheBusy(false);
                 }
               }}
-              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-xs text-[#D4D4D8] hover:text-[#E57373] inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#D4D4D8] hover:text-[#E57373] inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
               {cacheBusy ? "Очистка…" : "Очистить кэш"}
             </button>
           </div>
-          <div className="text-xs text-slate-300 flex flex-wrap items-center gap-3">
+          <div className="text-[13px] text-slate-300 flex flex-wrap items-center gap-3">
             <span>
               Занято:{" "}
               <strong>{((cacheStats?.total_bytes ?? 0) / (1024 ** 3)).toFixed(2)} ГБ</strong>{" "}
@@ -978,14 +980,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               <strong>{cacheStats?.count ?? 0}</strong>
             </span>
             {cacheStats?.path && (
-              <span className="text-[11px] text-slate-500 truncate max-w-full" title={cacheStats.path}>
+              <span className="text-[13px] text-slate-500 truncate max-w-full" title={cacheStats.path}>
                 ({cacheStats.path})
               </span>
             )}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-[13px] text-slate-400 mb-1">
                 Максимум кэша, ГБ (0 = без лимита)
               </label>
               <input
@@ -994,11 +996,11 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 step={1}
                 value={form.SOURCE_CACHE_MAX_GB ?? "20"}
                 onChange={(e) => updateField("SOURCE_CACHE_MAX_GB", e.target.value)}
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-[13px] text-slate-400 mb-1">
                 Хранить дней (0 = бессрочно)
               </label>
               <input
@@ -1007,24 +1009,24 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 step={1}
                 value={form.SOURCE_CACHE_TTL_DAYS ?? "7"}
                 onChange={(e) => updateField("SOURCE_CACHE_TTL_DAYS", e.target.value)}
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               />
             </div>
           </div>
-          {cacheMsg && <div className="text-xs text-[#D4D4D8]">{cacheMsg}</div>}
+          {cacheMsg && <div className="text-[13px] text-[#D4D4D8]">{cacheMsg}</div>}
         </section>
 
         {/* Уникализация по умолчанию */}
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
           <div>
             <h2 className="text-sm font-semibold text-white">Уникализация клипов по умолчанию</h2>
-            <p className="text-xs text-[#A1A1AA]">
+            <p className="text-[13px] text-[#A1A1AA]">
               Применяется к новым проектам. На экране запуска режим можно переопределить для конкретной нарезки.
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Режим для новых проектов</label>
+              <label className="block text-[13px] text-slate-400 mb-1">Режим для новых проектов</label>
               <select
                 value={form.UNIQUIFY_MODE_DEFAULT || "off"}
                 onChange={(e) =>
@@ -1033,7 +1035,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                     e.target.value as StudioSettings["UNIQUIFY_MODE_DEFAULT"]
                   )
                 }
-                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               >
                 <option value="off">Выкл</option>
                 <option value="light">Лёгкая (с авто-зумом)</option>
@@ -1041,7 +1043,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               </select>
             </div>
           </div>
-          <p className="text-[11px] text-slate-500 leading-snug">
+          <p className="text-[13px] text-slate-500 leading-snug">
             Меняет метаданные под смартфон, микро-скорость, цвет и звук в один проход — почти не нагружает ПК.
           </p>
         </section>
@@ -1050,18 +1052,18 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
           <div>
             <h2 className="text-sm font-semibold text-white">Локальные модели</h2>
-            <p className="text-xs text-[#A1A1AA]">
+            <p className="text-[13px] text-[#A1A1AA]">
               Модель эмбеддингов E5 уже встроена в приложение, а модели Whisper скачиваются один раз в локальный кэш при первом использовании.
             </p>
           </div>
           <div className="space-y-1.5">
-            <label className="block text-[11px] text-slate-400">Модель распознавания речи (Whisper)</label>
+            <label className="block text-[13px] text-slate-400">Модель распознавания речи (Whisper)</label>
             <select
               value={form.WHISPER_MODEL || "auto"}
               onChange={(e) =>
                 updateField("WHISPER_MODEL", e.target.value as StudioSettings["WHISPER_MODEL"])
               }
-              className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+              className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
             >
               <option value="auto">Авто (по видеокарте)</option>
               <option value="small">small (быстро, для CPU и слабых GPU)</option>
@@ -1069,7 +1071,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               <option value="large-v3-turbo">large-v3-turbo (максимальная точность русского)</option>
             </select>
             {modelsInfo?.whisper && (
-              <div className="text-[11px] text-[#A1A1AA] tabular-nums">
+              <div className="text-[13px] text-[#A1A1AA] tabular-nums">
                 Сейчас: {modelsInfo.whisper.effective}
                 {modelsInfo.whisper.gpu_name
                   ? ` · ${modelsInfo.whisper.gpu_name} (${Math.round(modelsInfo.whisper.vram_mb / 1024)} ГБ)`
@@ -1102,14 +1104,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-xs font-medium text-[#FAFAFA] truncate">
+                    <div className="text-[13px] font-medium text-[#FAFAFA] truncate">
                       {m.name} (~{m.approx_mb} МБ)
                     </div>
-                    <div className="text-[11px] text-[#71717A] tabular-nums">{statusText}</div>
-                    {m.error && <div className="text-[11px] text-[#E57373] truncate">{m.error}</div>}
+                    <div className="text-[13px] text-[#A1A1AA] tabular-nums">{statusText}</div>
+                    {m.error && <div className="text-[13px] text-[#E57373] truncate">{m.error}</div>}
                   </div>
                   {m.bundled ? (
-                    <span className="shrink-0 px-2.5 py-1 rounded-md bg-[#18181B] border border-white/[0.07] text-[11px] text-[#D4D4D8]">
+                    <span className="shrink-0 px-2.5 py-1 rounded-md bg-[#18181B] border border-white/[0.07] text-[13px] text-[#D4D4D8]">
                       Встроена (готова)
                     </span>
                   ) : m.status === "installed" ? (
@@ -1129,7 +1131,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                           setModelBusyKey(null);
                         }
                       }}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 disabled:opacity-50"
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] text-zinc-200 disabled:opacity-50"
                     >
                       Удалить
                     </button>
@@ -1150,7 +1152,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                           setModelBusyKey(null);
                         }
                       }}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
                     >
                       {busy && <Loader2 className="w-3 h-3 animate-spin" />}
                       {isDownloading && pct > 0
@@ -1179,7 +1181,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-white">Сеть и прокси (необязательно)</h2>
-              <p className="text-xs text-[#A1A1AA]">
+              <p className="text-[13px] text-[#A1A1AA]">
                 Если YouTube не открывается или выдаёт DNS-ошибку, укажите локальный прокси VPN или нажмите «Проверить» для автопоиска портов (7890, 10808, 2080, 1080).
               </p>
             </div>
@@ -1190,20 +1192,20 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               value={form.CUSTOM_PROXY ?? ""}
               onChange={(e) => updateField("CUSTOM_PROXY", e.target.value)}
               placeholder="http://127.0.0.1:7890 или socks5://127.0.0.1:10808"
-              className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-zinc-600"
+              className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100 placeholder:text-zinc-600"
             />
             <button
               type="button"
               disabled={proxyTesting}
               onClick={() => void handleTestProxy()}
-              className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-zinc-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] font-medium text-zinc-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               {proxyTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
               Проверить
             </button>
           </div>
           {proxyTestMsg && (
-            <div className={`text-xs ${proxyTestMsg.ok ? "text-emerald-400" : "text-[#E57373]"}`}>
+            <div className={`text-[13px] ${proxyTestMsg.ok ? "text-emerald-400" : "text-[#E57373]"}`}>
               {proxyTestMsg.text}
             </div>
           )}
@@ -1218,12 +1220,133 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           }}
         />
 
+        {/* Обновления */}
+        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Обновления</h2>
+              <p className="text-[13px] text-[#A1A1AA]">
+                Текущая версия v{update?.status?.current_version || health?.app_version || "1.4.2"}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={update?.busy || update?.status?.status === "checking"}
+              onClick={() => void update?.check()}
+              className="shrink-0 px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] font-medium text-[#FAFAFA] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+            >
+              {update?.status?.status === "checking" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              Проверить обновления
+            </button>
+          </div>
+
+          {(() => {
+            const st = update?.status;
+            if (!st || st.status === "idle") {
+              return <div className="text-[13px] text-[#9CA3AF]">Проверка ещё не выполнялась.</div>;
+            }
+            if (st.status === "checking") {
+              return <div className="text-[13px] text-[#A1A1AA]">Проверяю GitHub…</div>;
+            }
+            if (st.status === "up_to_date") {
+              return (
+                <div className="text-[13px] text-[#D4D4D8] inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-[#9CA3AF]" />
+                  Установлена последняя версия
+                </div>
+              );
+            }
+            if (st.status === "error") {
+              return (
+                <div className="text-[13px] text-[#E57373] leading-relaxed">
+                  {st.error || "Не удалось проверить обновления"}
+                </div>
+              );
+            }
+
+            const sizeMb = st.asset_size ? Math.max(1, Math.round(st.asset_size / (1024 * 1024))) : 0;
+            const downloading = st.status === "downloading" || st.status === "verifying";
+            const ready = st.status === "ready";
+            const percent = Math.max(0, Math.min(100, Math.round(st.percent || 0)));
+            const blocked = !st.can_install || Boolean(update?.busy);
+            return (
+              <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-[#F4F4F5]">
+                      Доступна v{st.latest_version}
+                      {sizeMb ? ` · ${sizeMb} МБ` : ""}
+                    </div>
+                    <div className="text-[12.5px] text-[#9CA3AF]">
+                      {st.is_patch ? "Лёгкий патч: модели и FFmpeg не перекачиваются" : "Полный установщик"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={downloading || st.status === "installing" || (ready && blocked) || Boolean(update?.busy && !ready)}
+                    onClick={() => {
+                      if (ready) void update?.install();
+                      else if (st.status === "available") void update?.download();
+                    }}
+                    title={ready && blocked ? "Дождитесь окончания рендера" : undefined}
+                    className="shrink-0 px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:pointer-events-none transition-colors"
+                  >
+                    {ready ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    {ready ? "Установить и перезапустить" : downloading ? "Скачивание…" : "Скачать обновление"}
+                  </button>
+                </div>
+
+                {downloading && (
+                  <div className="space-y-1">
+                    <div className="h-1 w-full rounded-full bg-[#27272A] overflow-hidden">
+                      <div
+                        className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+                        style={{ width: `${percent}%` }}
+                      />
+                    </div>
+                    <div className="text-[12.5px] text-[#A1A1AA] tabular-nums">
+                      {st.status === "verifying" ? "Проверка SHA-256…" : `${percent}%`}
+                    </div>
+                  </div>
+                )}
+
+                {st.release_notes && (
+                  <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed whitespace-pre-line line-clamp-3">
+                    {st.release_notes}
+                  </p>
+                )}
+
+                {ready && blocked && (
+                  <div className="text-[12.5px] text-[#A1A1AA]">
+                    Дождитесь завершения текущей задачи перед обновлением.
+                  </div>
+                )}
+                {st.status === "installing" && (
+                  <div className="text-[12.5px] text-[#A1A1AA]">Установщик запущен, приложение перезапустится.</div>
+                )}
+              </div>
+            );
+          })()}
+
+          {update?.error && (
+            <div className="text-[12.5px] text-[#E57373] leading-relaxed">{update.error}</div>
+          )}
+        </section>
+
         {/* Диагностика и починка */}
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-white">Диагностика и починка</h2>
-              <p className="text-xs text-[#A1A1AA]">
+              <p className="text-[13px] text-[#A1A1AA]">
                 Останавливает зависшие процессы FFmpeg/yt-dlp, обновляет yt-dlp.exe и правила загрузки, сбрасывает битый кэш WebView2 и проверяет сеть и кодеры.
               </p>
             </div>
@@ -1231,7 +1354,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               type="button"
               disabled={repairBusy}
               onClick={() => void handleRepairSystem()}
-              className="shrink-0 px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-[#FAFAFA] flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className="shrink-0 px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] font-medium text-[#FAFAFA] flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               {repairBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
               {repairBusy ? "Выполняю…" : "Починить"}
@@ -1241,7 +1364,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 space-y-2">
               {(repairBusy || repairStatus?.running) && repairStatus && (
                 <div className="space-y-1.5 pb-1">
-                  <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
+                  <div className="flex items-center justify-between text-[13px] text-[#A1A1AA]">
                     <span className="truncate">
                       Шаг {repairStatus.current_step_index} из {repairStatus.total_steps} ·{" "}
                       {repairStatus.current_step_label || "Выполняется…"}
@@ -1261,7 +1384,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
                 </div>
               )}
               {(repairResult?.steps || []).map((step) => (
-                <div key={step.id} className="flex items-start gap-2 text-xs">
+                <div key={step.id} className="flex items-start gap-2 text-[13px]">
                   {step.ok ? (
                     <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#D4D4D8]" />
                   ) : (
@@ -1278,7 +1401,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         </section>
 
         {errMsg && (
-          <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-xl p-3">
+          <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-xl p-3">
             {errMsg}
           </div>
         )}
@@ -1288,7 +1411,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="px-5 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold flex items-center gap-2 disabled:opacity-50"
+            className="px-5 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold flex items-center gap-2 disabled:opacity-50"
           >
             <Save className="w-4 h-4" />
             {saving ? "Сохранение…" : "Сохранить настройки в .env"}
@@ -1297,7 +1420,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             type="button"
             disabled={diagCopying}
             onClick={() => void handleCopyDiagnostics()}
-            className="px-4 py-2.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-zinc-200 flex items-center gap-2 disabled:opacity-50"
+            className="px-4 py-2.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] font-medium text-zinc-200 flex items-center gap-2 disabled:opacity-50"
           >
             {diagCopying ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -1309,7 +1432,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             {diagCopied ? "Отчёт скопирован" : "Скопировать отчёт об ошибке"}
           </button>
           {savedMsg && (
-            <span className="text-xs text-[#D4D4D8] flex items-center gap-1">
+            <span className="text-[13px] text-[#D4D4D8] flex items-center gap-1">
               <CheckCircle2 className="w-4 h-4" />
               {savedMsg}
             </span>

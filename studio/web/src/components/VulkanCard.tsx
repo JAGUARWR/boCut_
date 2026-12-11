@@ -116,14 +116,14 @@ export const VulkanCard: React.FC<Props> = ({ onChanged }) => {
             <Zap className="w-4 h-4" />
             Ускорение речи на GPU (AMD / Intel Vulkan)
           </h2>
-          <p className="text-xs text-[#A1A1AA] mt-1 leading-snug">
+          <p className="text-[13px] text-[#A1A1AA] mt-1 leading-snug">
             Опциональный движок <span className="text-[#E4E4E7]">whisper.cpp (Vulkan)</span> для видеокарт{" "}
             {status.gpu_name ? status.gpu_name : "AMD и Intel"}. При сбое автоматически откатывается на CPU.
           </p>
         </div>
 
         {installed ? (
-          <span className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#18181B] border border-white/[0.12] text-xs text-[#F3F4F6]">
+          <span className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#18181B] border border-white/[0.12] text-[13px] text-[#F3F4F6]">
             <CheckCircle2 className="w-3.5 h-3.5" />
             {vulkanActive ? "Vulkan активен" : "Vulkan установлен (CPU)"}
           </span>
@@ -131,7 +131,7 @@ export const VulkanCard: React.FC<Props> = ({ onChanged }) => {
           <button
             type="button"
             onClick={() => void handleInstall()}
-            className="shrink-0 px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+            className="shrink-0 px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition"
           >
             <Download className="w-3.5 h-3.5" />
             {status.error ? "Повторить" : "Установить ускорение AMD / Intel GPU (Vulkan)"}
@@ -141,7 +141,7 @@ export const VulkanCard: React.FC<Props> = ({ onChanged }) => {
 
       {installing && (
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
+          <div className="flex items-center justify-between text-[13px] text-[#A1A1AA]">
             <span className="truncate">{status.stage || "Загрузка Vulkan whisper.cpp…"}</span>
             <span className="tabular-nums text-[#F3F4F6]">{pct}%</span>
           </div>
@@ -156,7 +156,7 @@ export const VulkanCard: React.FC<Props> = ({ onChanged }) => {
 
       {installed && (
         <div className="space-y-2 pt-1">
-          <div className="text-[11px] text-[#A1A1AA]">Движок распознавания речи</div>
+          <div className="text-[13px] text-[#A1A1AA]">Движок распознавания речи</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {(
               [
@@ -177,17 +177,17 @@ export const VulkanCard: React.FC<Props> = ({ onChanged }) => {
                       : "bg-[#09090B] border-white/[0.07] text-[#A1A1AA] hover:text-[#E4E4E7]"
                   }`}
                 >
-                  <div className="text-xs font-medium flex items-center gap-1.5">
+                  <div className="text-[13px] font-medium flex items-center gap-1.5">
                     {val === "auto" ? <Zap className="w-3.5 h-3.5" /> : <Cpu className="w-3.5 h-3.5" />}
                     {title}
                   </div>
-                  <div className="text-[10px] text-[#71717A] mt-0.5">{desc}</div>
+                  <div className="text-[12.5px] text-[#A1A1AA] mt-0.5">{desc}</div>
                 </button>
               );
             })}
           </div>
           {status.binary_path && (
-            <div className="text-[11px] text-[#6B7280] font-mono truncate" title={status.binary_path}>
+            <div className="text-[13px] text-[#9CA3AF] font-mono truncate" title={status.binary_path}>
               {status.binary_path}
             </div>
           )}
@@ -195,7 +195,7 @@ export const VulkanCard: React.FC<Props> = ({ onChanged }) => {
       )}
 
       {err && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#E8A0A0]">
+        <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#E8A0A0]">
           <span className="min-w-0 break-words">{err}</span>
           {!installing && !installed && (
             <button

@@ -82,14 +82,14 @@ export const CudaCard: React.FC = () => {
             <Zap className="w-4 h-4" />
             Ускорение речи на GPU (NVIDIA CUDA)
           </h2>
-          <p className="text-xs text-[#A1A1AA] mt-1 leading-snug">
+          <p className="text-[13px] text-[#A1A1AA] mt-1 leading-snug">
             Устанавливается автоматически при первой нарезке или вручную здесь. Файлы сохраняются в папку
             данных приложения и не входят в установщик.
           </p>
         </div>
 
         {ready ? (
-          <span className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#18181B] border border-white/[0.12] text-xs text-[#F3F4F6]">
+          <span className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#18181B] border border-white/[0.12] text-[13px] text-[#F3F4F6]">
             <CheckCircle2 className="w-3.5 h-3.5" />
             Активно (CUDA)
           </span>
@@ -97,7 +97,7 @@ export const CudaCard: React.FC = () => {
           <button
             type="button"
             onClick={() => void handleInstall()}
-            className="shrink-0 px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+            className="shrink-0 px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition"
           >
             <Download className="w-3.5 h-3.5" />
             {status?.error ? "Повторить" : "Установить CUDA для GPU"}
@@ -106,14 +106,14 @@ export const CudaCard: React.FC = () => {
       </div>
 
       {!status && !err && (
-        <div className="text-xs text-[#71717A] inline-flex items-center gap-1.5">
+        <div className="text-[13px] text-[#A1A1AA] inline-flex items-center gap-1.5">
           <Loader2 className="w-3.5 h-3.5 animate-spin" />
           Проверяю видеокарту…
         </div>
       )}
 
       {status && !hasGpu && (
-        <div className="text-xs text-[#9CA3AF] inline-flex items-center gap-1.5">
+        <div className="text-[13px] text-[#9CA3AF] inline-flex items-center gap-1.5">
           <Cpu className="w-3.5 h-3.5" />
           Видеокарта NVIDIA не обнаружена — распознавание работает на CPU
         </div>
@@ -121,7 +121,7 @@ export const CudaCard: React.FC = () => {
 
       {installing && (
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
+          <div className="flex items-center justify-between text-[13px] text-[#A1A1AA]">
             <span className="truncate">{status?.stage || "Загрузка CUDA…"}</span>
             <span className="tabular-nums text-[#F3F4F6]">{pct}%</span>
           </div>
@@ -135,13 +135,13 @@ export const CudaCard: React.FC = () => {
       )}
 
       {ready && status?.dll_dir && (
-        <div className="text-[11px] text-[#6B7280] font-mono truncate" title={status.dll_dir}>
+        <div className="text-[13px] text-[#9CA3AF] font-mono truncate" title={status.dll_dir}>
           {status.dll_dir}
         </div>
       )}
 
       {err && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#E8A0A0]">
+        <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#E8A0A0]">
           <span className="min-w-0 break-words">{err}</span>
           {hasGpu && !installing && (
             <button

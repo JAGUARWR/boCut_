@@ -9,7 +9,7 @@ on:
       version:
         description: 'App version (e.g. 1.1.7)'
         required: false
-        default: '1.4.2'
+        default: '1.5.0'
 
 permissions:
   contents: write
@@ -284,6 +284,47 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           Get-ChildItem 'dist\installer'
 
+      - name: Build lightweight update installer
+        shell: pwsh
+        run: |
+          $isccPath = $null
+          $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if ($cmd) { $isccPath = $cmd.Source }
+          if (-not $isccPath) {
+            foreach ($cand in @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $cand) { $isccPath = $cand; break }
+            }
+          }
+          if (-not $isccPath) { throw "Inno Setup compiler (ISCC.exe) not found" }
+          & $isccPath "/DAppVersion=${{ steps.ver.outputs.version }}" "packaging\installer-update.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Update ISCC failed with exit code $LASTEXITCODE" }
+          $update = "dist\installer\boCut-Studio-${{ steps.ver.outputs.version }}-Update.exe"
+          if (-not (Test-Path $update)) { throw "Update installer was not created: $update" }
+          $updateMb = [math]::Round((Get-Item $update).Length / 1MB, 1)
+          Write-Host "Update installer size: $updateMb MB"
+          if ($updateMb -gt 800) { throw "Update installer is unexpectedly large: $updateMb MB" }
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $files = @(
+            "dist\installer\boCut-Studio-$ver-Setup.exe",
+            "dist\installer\boCut-Studio-$ver-Update.exe"
+          )
+          $lines = @()
+          foreach ($file in $files) {
+            if (-not (Test-Path $file)) { throw "Missing installer: $file" }
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLower()
+            $lines += "$hash  $([System.IO.Path]::GetFileName($file))"
+          }
+          $checksums = "dist\installer\checksums.txt"
+          Set-Content -Path $checksums -Value $lines -Encoding ascii
+          Get-Content $checksums
+
       - name: Upload installer artifact (workflow_dispatch)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
@@ -295,5 +336,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/installer/boCut-Studio-${{ steps.ver.outputs.version }}-Setup.exe
+          files: |
+            dist/installer/boCut-Studio-${{ steps.ver.outputs.version }}-Setup.exe
+            dist/installer/boCut-Studio-${{ steps.ver.outputs.version }}-Update.exe
+            dist/installer/checksums.txt
           generate_release_notes: true

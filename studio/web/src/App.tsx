@@ -18,6 +18,7 @@ import { type NavTab, SidebarConfig } from "./components/SidebarConfig";
 import { StreamersView } from "./components/StreamersView";
 import { Drawer } from "./components/ui";
 import { WebcamPickerModal } from "./components/WebcamPickerModal";
+import { useUpdateStatus } from "./hooks/useUpdateStatus";
 import { WysiwygPreview } from "./components/WysiwygPreview";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, RepairResult, StudioConfig } from "./types";
 
@@ -37,9 +38,9 @@ const FALLBACK_CONFIG: StudioConfig = {
   webcam_locked: false,
   separator: false,
   sep_color: "white",
-  retention_enabled: true,
+  retention_enabled: false,
   retention_preset: "",
-  retention_video: "random",
+  retention_video: "",
   retention_videos: [],
   retention_height_pct: 50,
   audio_stream_index: null,
@@ -116,7 +117,14 @@ export default function App() {
   const [audioTracksLoading, setAudioTracksLoading] = useState(false);
   const [batchRerender, setBatchRerender] = useState<BatchRerenderStatus | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
+  const updater = useUpdateStatus();
   const initialBootPickedRef = useRef(false);
+
+  // Тихая фоновая проверка обновлений после запуска: ошибки сети не мешают UI.
+  useEffect(() => {
+    void updater.check();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const refreshHealth = async (refreshHw = false): Promise<HealthInfo | null> => {
     try {
@@ -652,7 +660,7 @@ export default function App() {
 
   if (!sessionReady) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#09090B] text-xs text-[#71717A]">
+      <div className="h-screen w-screen flex items-center justify-center bg-[#09090B] text-[13px] text-[#A1A1AA]">
         Инициализация защищённой сессии boCut Studio…
       </div>
     );
@@ -664,6 +672,7 @@ export default function App() {
         tab={tab}
         onTabChange={setTab}
         health={health}
+        update={updater}
       />
 
       {tab === "studio" && (
@@ -827,7 +836,7 @@ export default function App() {
       )}
 
       {tab === "settings" && (
-        <SettingsView health={health} onHealthRefresh={refreshHealth} />
+        <SettingsView health={health} onHealthRefresh={refreshHealth} update={updater} />
       )}
 
       <Drawer
@@ -1024,7 +1033,7 @@ export default function App() {
       />
 
       {publishNotice && (
-        <div className="fixed bottom-4 right-4 z-40 px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/[0.12] text-xs text-[#D4D4D8] shadow-2xl flex items-center gap-3">
+        <div className="fixed bottom-4 right-4 z-40 px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/[0.12] text-[13px] text-[#D4D4D8] shadow-2xl flex items-center gap-3">
           <span>{publishNotice}</span>
           <button
             type="button"

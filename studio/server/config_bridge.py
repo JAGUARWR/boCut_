@@ -39,9 +39,9 @@ def default_studio_config() -> dict:
         "webcam_locked": False,
         "separator": False,
         "sep_color": "white",
-        "retention_enabled": True,          # False = залипалка выключена явно
+        "retention_enabled": False,         # False = залипалка выключена явно
         "retention_preset": "",             # '' | ring_escape | duplicator_traps | ...
-        "retention_video": "random",        # '' | 'random' | '<filename>'
+        "retention_video": "",              # '' | 'random' | '<filename>'
         "retention_videos": [],             # список выбранных имён файлов залипалок
         "retention_height_pct": 50,         # 35..65 (%)
         "uniquify_mode": _default_uniquify_mode(),
@@ -165,7 +165,7 @@ def _normalize_retention(cfg: dict) -> dict:
     «Фулл + Залипалка» без выбора оставляем базовый стиль, чтобы низ кадра
     не был пустым.
     """
-    enabled = _as_bool(cfg.get("retention_enabled"), True)
+    enabled = _as_bool(cfg.get("retention_enabled"), False)
     cfg["retention_enabled"] = bool(enabled)
     raw = cfg.get("retention_videos")
     videos = [str(v).strip() for v in raw if str(v or "").strip()] if isinstance(raw, (list, tuple)) else []

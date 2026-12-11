@@ -50,7 +50,7 @@ export const RepairModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-[#71717A] hover:text-[#FAFAFA] hover:bg-[#18181B] transition"
+            className="p-1 rounded-lg text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#18181B] transition"
           >
             <X className="w-4 h-4" />
           </button>
@@ -58,14 +58,14 @@ export const RepairModal: React.FC<Props> = ({
 
         <div className="p-4 space-y-3">
           {busy && (
-            <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-4 flex items-center gap-3 text-xs text-[#D4D4D8]">
+            <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-4 flex items-center gap-3 text-[13px] text-[#D4D4D8]">
               <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[#FAFAFA]" />
               <span>Останавливаю зависшие процессы, обновляю yt-dlp и проверяю окружение…</span>
             </div>
           )}
 
           {error && !busy && (
-            <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 text-xs text-[#E57373]">
+            <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 text-[13px] text-[#E57373]">
               {error}
             </div>
           )}
@@ -73,7 +73,7 @@ export const RepairModal: React.FC<Props> = ({
           {result && !busy && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 space-y-2.5">
               {result.steps.map((step) => (
-                <div key={step.id} className="flex items-start gap-2.5 text-xs">
+                <div key={step.id} className="flex items-start gap-2.5 text-[13px]">
                   {step.ok ? (
                     <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#D4D4D8]" />
                   ) : (
@@ -94,7 +94,7 @@ export const RepairModal: React.FC<Props> = ({
             type="button"
             disabled={diagBusy}
             onClick={() => void handleCopyDiag()}
-            className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-[#E4E4E7] inline-flex items-center gap-1.5 disabled:opacity-50 transition"
+            className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] font-medium text-[#E4E4E7] inline-flex items-center gap-1.5 disabled:opacity-50 transition"
           >
             {diagBusy ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -111,7 +111,7 @@ export const RepairModal: React.FC<Props> = ({
               type="button"
               disabled={busy}
               onClick={onRetry}
-              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-xs font-medium text-[#E4E4E7] inline-flex items-center gap-1.5 disabled:opacity-50 transition"
+              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] font-medium text-[#E4E4E7] inline-flex items-center gap-1.5 disabled:opacity-50 transition"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
               Повторить
@@ -119,7 +119,7 @@ export const RepairModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-xs font-semibold text-[#09090B] transition"
+              className="px-3.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[13px] font-semibold text-[#09090B] transition"
             >
               Закрыть
             </button>

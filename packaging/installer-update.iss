@@ -1,0 +1,93 @@
+; Лёгкий патч-установщик обновления boCut Studio.
+; Собирается рядом с полным Setup.exe и прикрепляется к GitHub Release.
+; Использует тот же AppId и папку установки, что и installer.iss, поэтому
+; ставится поверх уже установленной версии и сохраняет пользовательские данные.
+;
+; В патч НЕ входят тяжёлые статические файлы (модели, ffmpeg/ffprobe, deno,
+; yt-dlp): они уже лежат у пользователя и не должны перекачиваться при каждом
+; обновлении. Полный Setup.exe по-прежнему содержит всё необходимое.
+
+#ifndef AppVersion
+  #define AppVersion "1.5.0"
+#endif
+#ifndef AppSourceDir
+  #define AppSourceDir "..\dist\boCut Studio"
+#endif
+#ifndef AppOutputDir
+  #define AppOutputDir "..\dist\installer"
+#endif
+#ifndef AppOutputName
+  #define AppOutputName "boCut-Studio-" + AppVersion + "-Update"
+#endif
+#ifndef AppExeName
+  #define AppExeName "boCut Studio.exe"
+#endif
+
+[Setup]
+; Тот же AppId, что и в installer.iss: обновление ставится поверх и не создаёт
+; вторую копию приложения.
+AppId={{8D6E7F34-5D4C-4F6B-9E8A-12B3C4D5E6F7}
+AppName=boCut Studio
+AppVersion={#AppVersion}
+AppVerName=boCut Studio v{#AppVersion}
+AppPublisher=boCut
+DefaultDirName={code:GetDefaultInstallDir}
+DefaultGroupName=boCut Studio
+DisableProgramGroupPage=yes
+DisableDirPage=auto
+LicenseFile=..\LICENSE
+PrivilegesRequired=lowest
+OutputDir={#AppOutputDir}
+OutputBaseFilename={#AppOutputName}
+SetupIconFile=..\assets\icon.ico
+Compression=lzma2/normal
+; В патче нет *.bin (модели исключены), поэтому solid-блок безопасен.
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\{#AppExeName}
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+; Установщик сам закрывает запущенное приложение и перезапускает его после
+; обновления (те же флаги передаёт core/updater.py при /SILENT-запуске).
+CloseApplications=force
+CloseApplicationsFilter=*.exe
+RestartApplications=yes
+
+[Languages]
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Files]
+; Код приложения, Python-зависимости и studio/web/dist — всё, кроме тяжёлых
+; статических файлов. Исключённые файлы остаются от предыдущей установки.
+Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "_internal\models\*,_internal\bin\ffmpeg.exe,_internal\bin\ffprobe.exe,_internal\bin\deno.exe,_internal\bin\yt-dlp.exe,*.bin"
+
+[Run]
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,boCut Studio}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsAsciiString(const S: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 1 to Length(S) do
+  begin
+    if Ord(S[I]) > 127 then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+function GetDefaultInstallDir(Param: string): string;
+var
+  LocalApp: string;
+begin
+  LocalApp := ExpandConstant('{localappdata}');
+  if IsAsciiString(LocalApp) then
+    Result := LocalApp + '\Programs\boCut Studio'
+  else
+    Result := 'C:\Users\Public\boCut\app';
+end;
