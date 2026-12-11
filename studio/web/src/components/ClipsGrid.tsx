@@ -375,6 +375,23 @@ export const ClipsGrid: React.FC<Props> = ({
                 +
               </button>
             )}
+            <label className="ml-1 inline-flex items-center gap-1 text-[11px] text-[#71717A]">
+              <span>Уникализация</span>
+              <select
+                value={config.uniquify_mode || "off"}
+                onChange={(e) =>
+                  onConfigChange({
+                    uniquify_mode: e.target.value as StudioConfig["uniquify_mode"],
+                  })
+                }
+                title="Меняет метаданные под смартфон, микро-скорость, цвет и звук в один проход — почти не нагружает ПК"
+                className="px-1.5 py-1 rounded-md bg-[#18181B] border border-white/[0.07] text-[11px] text-[#D4D4D8]"
+              >
+                <option value="off">Выкл</option>
+                <option value="light">Лёгкая (авто-зум)</option>
+                <option value="light_no_zoom">Лёгкая (без зума)</option>
+              </select>
+            </label>
           </div>
 
           {selectedPreset && (

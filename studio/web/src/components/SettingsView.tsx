@@ -1014,6 +1014,38 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
           {cacheMsg && <div className="text-xs text-[#D4D4D8]">{cacheMsg}</div>}
         </section>
 
+        {/* Уникализация по умолчанию */}
+        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Уникализация клипов по умолчанию</h2>
+            <p className="text-xs text-[#A1A1AA]">
+              Применяется к новым проектам. На экране запуска режим можно переопределить для конкретной нарезки.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Режим для новых проектов</label>
+              <select
+                value={form.UNIQUIFY_MODE_DEFAULT || "off"}
+                onChange={(e) =>
+                  updateField(
+                    "UNIQUIFY_MODE_DEFAULT",
+                    e.target.value as StudioSettings["UNIQUIFY_MODE_DEFAULT"]
+                  )
+                }
+                className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-xs text-slate-100"
+              >
+                <option value="off">Выкл</option>
+                <option value="light">Лёгкая (с авто-зумом)</option>
+                <option value="light_no_zoom">Лёгкая (без зума)</option>
+              </select>
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500 leading-snug">
+            Меняет метаданные под смартфон, микро-скорость, цвет и звук в один проход — почти не нагружает ПК.
+          </p>
+        </section>
+
         {/* Локальные модели */}
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
           <div>
