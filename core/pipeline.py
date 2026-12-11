@@ -133,6 +133,63 @@ class JobResult:
     duration: float
 
 
+def _find_moment_candidates(
+    words: list,
+    duration: float,
+    config: JobConfig,
+    video_path: Path,
+    *,
+    on_progress: Callable[[str, float | None], None],
+    log: Callable[[str], None],
+    cancel_event=None,
+) -> tuple[list, bool]:
+    """E5-поиск моментов с живым прогрессом и автоматическим фолбэком.
+
+    Любая ошибка E5 (нет модели, OOM, таймаут, битый ONNX) не должна оставлять
+    задачу на 50%: логируем причину и переходим на быстрый локальный поиск.
+    """
+    candidates: list = []
+    used_smart = False
+    if str(getattr(config, "search_engine", "smart") or "smart").lower() == "smart":
+        on_progress("Умный поиск моментов (смысл и хуки E5)…", 0.5)
+        log("Моменты: запускаю умный поиск E5…")
+        try:
+            from core import smart_cutter
+
+            candidates = smart_cutter.find_smart_clips(
+                words,
+                duration,
+                count=config.ai_count,
+                min_len=max(15.0, config.clip_len * 0.45),
+                max_len=max(45.0, config.clip_len * 1.45),
+                source_mode=config.source_mode,
+                smart_fill_mode=getattr(config, "smart_fill_mode", "strict"),
+                media=video_path,
+                log=log,
+                progress=lambda frac: on_progress(
+                    "Умный поиск моментов (E5)…",
+                    0.5 + 0.1 * max(0.0, min(1.0, float(frac))),
+                ),
+                cancel_event=cancel_event,
+            )
+            if candidates:
+                used_smart = True
+                on_progress("Моменты найдены (E5)…", 0.6)
+                log(f"Моменты: E5 отобрал {len(candidates)} клипов")
+        except runtime.CancelledError:
+            raise
+        except Exception as exc:
+            log(f"Умный поиск E5 недоступен ({exc}) — переключаюсь на быстрый поиск…")
+            candidates = []
+
+    if not candidates:
+        on_progress("Локальный автопоиск моментов…", 0.5)
+        candidates = local_analyze.find_local(
+            words, duration, count=config.ai_count, media=video_path,
+            log=log, cancel_event=cancel_event)
+    return candidates, used_smart
+
+
 def run_job(
     config: JobConfig,
     on_progress: Callable[[str, float | None], None] | None = None,
@@ -412,34 +469,15 @@ def run_job(
         else:
             if not words:
                 raise ValueError("В видео не распознана речь — автопоиск невозможен, выберите нарезку по длине")
-            candidates = []
-            if str(getattr(config, "search_engine", "smart") or "smart").lower() == "smart":
-                on_progress("Умный поиск моментов (смысл и хуки E5)…", 0.5)
-                try:
-                    from core import smart_cutter
-
-                    candidates = smart_cutter.find_smart_clips(
-                        words,
-                        duration,
-                        count=config.ai_count,
-                        min_len=max(15.0, config.clip_len * 0.45),
-                        max_len=max(45.0, config.clip_len * 1.45),
-                        source_mode=config.source_mode,
-                        smart_fill_mode=getattr(config, "smart_fill_mode", "strict"),
-                        media=video_path,
-                        log=log,
-                        cancel_event=cancel_event,
-                    )
-                    if candidates:
-                        used_smart = True
-                except Exception as exc:
-                    log(f"Умный поиск E5 недоступен ({exc}) — переключаюсь на быстрый поиск…")
-                    candidates = []
-            if not candidates:
-                on_progress("Локальный автопоиск моментов…", 0.5)
-                candidates = local_analyze.find_local(
-                    words, duration, count=config.ai_count, media=video_path,
-                    log=log, cancel_event=cancel_event)
+            candidates, used_smart = _find_moment_candidates(
+                words,
+                duration,
+                config,
+                video_path,
+                on_progress=on_progress,
+                log=log,
+                cancel_event=cancel_event,
+            )
             if not candidates:
                 raise ValueError("Не нашлось связных фрагментов. Попробуйте режим по длительности.")
             for c in candidates:

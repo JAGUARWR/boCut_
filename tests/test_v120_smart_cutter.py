@@ -27,7 +27,7 @@ class _W:
 class _FakeEmbedder:
     """Детерминированный мок E5Embedder: строит векторы по ключевым словам темы."""
 
-    def encode(self, texts: list[str], *, prefix: str = "passage: ", batch_size: int = 32) -> np.ndarray:
+    def encode(self, texts: list[str], *, prefix: str = "passage: ", batch_size: int = 32, cancel_event=None, on_batch=None) -> np.ndarray:
         vecs: list[np.ndarray] = []
         for t in texts:
             low = t.lower()
@@ -244,7 +244,7 @@ class TestV120SmartCutter(unittest.TestCase):
     def test_centered_dedup_keeps_distinct_episodes_of_same_speaker(self) -> None:
         # Имитируем высокий общий фон одного спикера: cos сырых векторов ~0.85, но после центрирования темы различны
         class _SharedBgEmbedder:
-            def encode(self, texts: list[str], *, prefix: str = "passage: ", batch_size: int = 32) -> np.ndarray:
+            def encode(self, texts: list[str], *, prefix: str = "passage: ", batch_size: int = 32, cancel_event=None, on_batch=None) -> np.ndarray:
                 out: list[np.ndarray] = []
                 for txt in texts:
                     low = txt.lower()
