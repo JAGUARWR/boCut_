@@ -39,6 +39,9 @@ from core import (
     webcam_detect,
     youtube_auth,
 )
+from core import (
+    updater as core_updater,
+)
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
 from studio.server import repair as server_repair
@@ -271,6 +274,24 @@ def _build_diagnostics_report() -> str:
     return scrubbed
 
 
+def _schedule_process_exit(app: FastAPI, delay: float = 0.8) -> None:
+    """Мягко завершает приложение после ответа API установки обновления."""
+
+    def _do_exit() -> None:
+        callback = getattr(app.state, "shutdown_cb", None)
+        if callable(callback):
+            try:
+                callback()
+                return
+            except Exception:
+                log.exception("Не удалось мягко завершить приложение после обновления")
+        os._exit(0)
+
+    timer = threading.Timer(delay, _do_exit)
+    timer.daemon = True
+    timer.start()
+
+
 def create_app(
     db: StudioDB | None = None,
     job_manager: JobManager | None = None,
@@ -278,11 +299,13 @@ def create_app(
     tg_exporter: TgExporter | None = None,
     api_token: str | None = None,
     server_port: int | None = None,
+    update_manager: core_updater.UpdateManager | None = None,
 ) -> FastAPI:
     paths.configure()
     studio_db = db or StudioDB()
     manager = job_manager or JobManager(studio_db)
     exporter = tg_exporter or TgExporter(studio_db)
+    updater = update_manager or core_updater.UpdateManager()
     poller = streamers.StreamerPoller(
         studio_db,
         manager,
@@ -384,6 +407,7 @@ def create_app(
     app.state.api_token = resolved_token
     app.state.db = studio_db
     app.state.jobs = manager
+    app.state.updater = updater
     app.state.tg_exporter = exporter
     app.state.streamer_poller = poller
     app.state.bot_proc = None
@@ -1832,6 +1856,53 @@ def create_app(
     @app.post("/api/settings")
     def put_settings(payload: dict[str, Any]) -> dict:
         return {"settings": save_settings_payload(payload)}
+
+    # --------------------------------------------------------------- updates
+    def _jobs_busy() -> bool:
+        try:
+            if hasattr(manager, "is_busy"):
+                return bool(manager.is_busy())
+            return getattr(manager, "_active_project_id", None) is not None
+        except Exception:
+            return False
+
+    def _update_payload() -> dict[str, Any]:
+        state = updater.snapshot()
+        busy = _jobs_busy()
+        state["busy"] = busy
+        state["can_install"] = state.get("status") == "ready" and not busy
+        return state
+
+    @app.get("/api/update/status")
+    def update_status() -> dict[str, Any]:
+        return _update_payload()
+
+    @app.post("/api/update/check")
+    def update_check() -> dict[str, Any]:
+        updater.check()
+        return _update_payload()
+
+    @app.post("/api/update/download")
+    def update_download() -> dict[str, Any]:
+        try:
+            updater.start_download()
+        except core_updater.UpdateError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return _update_payload()
+
+    @app.post("/api/update/install")
+    def update_install() -> dict[str, Any]:
+        if _jobs_busy():
+            raise HTTPException(
+                status_code=409,
+                detail="Дождитесь завершения текущей задачи перед обновлением",
+            )
+        try:
+            updater.install()
+        except core_updater.UpdateError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        _schedule_process_exit(app)
+        return {"ok": True, "installing": True}
 
     @app.get("/api/onboarding/drives")
     def onboarding_drives() -> dict:
