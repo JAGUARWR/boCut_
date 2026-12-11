@@ -559,6 +559,7 @@ export interface StudioSettings {
   SOURCE_CACHE_MAX_GB?: string;
   SOURCE_CACHE_TTL_DAYS?: string;
   PERFORMANCE_MODE: "auto" | "balanced" | "quiet" | "max";
+  UNIQUIFY_MODE_DEFAULT?: "off" | "light" | "light_no_zoom";
 }
 
 export interface BotExportItem {

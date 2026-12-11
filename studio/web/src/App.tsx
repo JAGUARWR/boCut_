@@ -368,6 +368,10 @@ export default function App() {
       ...FALLBACK_CONFIG,
       ...preset.config,
       ...retentionPatchFromPreset(preset.config),
+      // Пресет без uniquify_mode не должен сбрасывать выбор пользователя
+      // на экране запуска обратно в "off".
+      uniquify_mode:
+        preset.config.uniquify_mode ?? config.uniquify_mode ?? FALLBACK_CONFIG.uniquify_mode,
     });
     setActivePresetId(preset.id);
     setConfig(merged);
@@ -733,6 +737,9 @@ export default function App() {
                   ...FALLBACK_CONFIG,
                   ...p.config,
                   ...retentionPatchFromPreset(p.config),
+                  // Стандартный пресет без uniquify_mode не затирает выбор.
+                  uniquify_mode:
+                    p.config.uniquify_mode ?? config.uniquify_mode ?? FALLBACK_CONFIG.uniquify_mode,
                 })
               )
             }

@@ -214,6 +214,8 @@ export const SetupWizardModal: React.FC<Props> = ({
       ...draft,
       ...preset.config,
       ...retentionPatchFromPreset(preset.config),
+      // Пресет без uniquify_mode не должен сбрасывать текущий выбор.
+      uniquify_mode: preset.config.uniquify_mode ?? draft.uniquify_mode,
     });
     setDraft(
       next.source_mode === "movies"

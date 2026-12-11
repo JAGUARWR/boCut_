@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -9,9 +10,11 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from core import processor, runtime, uniquifier
 from core.processor import Segment
+from studio.server import config_bridge
 from studio.server.config_bridge import build_job_config
 
 
@@ -167,6 +170,52 @@ class TestAssAdjust(unittest.TestCase):
         self.assertEqual(plan.trim_start, 0.0)
         self.assertEqual(plan.trim_end, 0.0)
         self.assertIsInstance(uniquifier.adjust_ass_text(self.ASS, plan), str)
+
+
+class TestUniquifierDefaults(unittest.TestCase):
+    def test_default_from_settings_env_reaches_job_config(self) -> None:
+        with mock.patch.dict(os.environ, {"UNIQUIFY_MODE_DEFAULT": "light"}):
+            cfg = config_bridge.default_studio_config()
+            self.assertEqual(cfg["uniquify_mode"], "light")
+            with tempfile.TemporaryDirectory() as td:
+                job = build_job_config(
+                    "src.mp4",
+                    {},
+                    SimpleNamespace(
+                        ffmpeg="ffmpeg", ffprobe="ffprobe", encoder="libx264", hardware=None
+                    ),
+                    Path(td) / "out",
+                )
+        self.assertEqual(job.uniquify_mode, "light")
+
+    def test_save_settings_updates_default_and_env(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env_path = Path(td) / ".env"
+            with mock.patch.dict(os.environ, {}, clear=False):
+                with mock.patch.object(config_bridge.paths, "configure", lambda: None):
+                    saved = config_bridge.save_settings_payload(
+                        {"UNIQUIFY_MODE_DEFAULT": "light_no_zoom"}, env_path=env_path
+                    )
+                self.assertEqual(saved["UNIQUIFY_MODE_DEFAULT"], "light_no_zoom")
+                self.assertEqual(
+                    config_bridge.default_studio_config()["uniquify_mode"], "light_no_zoom"
+                )
+                self.assertTrue(env_path.is_file())
+                self.assertIn("UNIQUIFY_MODE_DEFAULT", env_path.read_text(encoding="utf-8"))
+
+    def test_standard_preset_without_mode_keeps_explicit_choice(self) -> None:
+        merged = config_bridge.merge_studio_config(
+            {"uniquify_mode": "light"},
+            {"crop_mode": "auto", "sub_model": "small", "retention_preset": ""},
+        )
+        self.assertEqual(merged["uniquify_mode"], "light")
+
+    def test_custom_preset_restores_saved_mode(self) -> None:
+        merged = config_bridge.merge_studio_config(
+            {"uniquify_mode": "light"},
+            {"uniquify_mode": "light_no_zoom"},
+        )
+        self.assertEqual(merged["uniquify_mode"], "light_no_zoom")
 
 
 class TestConfigBridgeAndFfmpeg(unittest.TestCase):

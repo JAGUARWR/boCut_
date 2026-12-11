@@ -10,6 +10,17 @@ from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
 from utils import env_file
 
+_UNIQUIFY_MODES = ("off", "light", "light_no_zoom")
+
+
+def normalize_uniquify_mode(value: Any) -> str:
+    raw = str(value or "off").strip().lower()
+    return raw if raw in _UNIQUIFY_MODES else "off"
+
+
+def _default_uniquify_mode() -> str:
+    return normalize_uniquify_mode(os.environ.get("UNIQUIFY_MODE_DEFAULT"))
+
 
 def default_studio_config() -> dict:
     return {
@@ -33,7 +44,7 @@ def default_studio_config() -> dict:
         "retention_video": "random",        # '' | 'random' | '<filename>'
         "retention_videos": [],             # список выбранных имён файлов залипалок
         "retention_height_pct": 50,         # 35..65 (%)
-        "uniquify_mode": "off",             # off | light | light_no_zoom
+        "uniquify_mode": _default_uniquify_mode(),
         "audio_stream_index": None,
         "movie_autocrop": True,
         "movie_split_mode": "parts",        # highlights | parts
@@ -363,9 +374,7 @@ def build_job_config(
         retention_preset = None
         ret_videos = []
         ret_video = ""
-    uniquify_mode = str(cfg.get("uniquify_mode") or "off").strip().lower()
-    if uniquify_mode not in ("off", "light", "light_no_zoom"):
-        uniquify_mode = "off"
+    uniquify_mode = normalize_uniquify_mode(cfg.get("uniquify_mode"))
     try:
         ret_height_pct = max(35, min(65, int(cfg.get("retention_height_pct", 50))))
     except (TypeError, ValueError):
@@ -615,6 +624,7 @@ _PLAIN_KEYS = (
     "CUSTOM_PROXY",
     "WHISPER_MODEL",
     "WHISPER_BACKEND",
+    "UNIQUIFY_MODE_DEFAULT",
 )
 
 
@@ -645,6 +655,7 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
         out["WHISPER_MODEL"] = "auto"
     if not out.get("WHISPER_BACKEND"):
         out["WHISPER_BACKEND"] = "auto"
+    out["UNIQUIFY_MODE_DEFAULT"] = normalize_uniquify_mode(out.get("UNIQUIFY_MODE_DEFAULT"))
 
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):
@@ -663,6 +674,8 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
             val = str(payload[key]).strip()
             if key == "PERFORMANCE_MODE":
                 val = hardware.normalize_performance_mode(val)
+            elif key == "UNIQUIFY_MODE_DEFAULT":
+                val = normalize_uniquify_mode(val)
             updates[key] = val
 
     payload_secrets = [k for k in payload if is_secret_field(k) and not k.endswith(("_SET", "_configured", "_clear")) and not k.startswith("clear_")]
@@ -681,7 +694,12 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
 
     if updates:
         env_file.update_env_file(updates, env_path=env_path)
-        for env_k in ("WHISPER_BACKEND", "WHISPER_MODEL", "PERFORMANCE_MODE"):
+        for env_k in (
+            "WHISPER_BACKEND",
+            "WHISPER_MODEL",
+            "PERFORMANCE_MODE",
+            "UNIQUIFY_MODE_DEFAULT",
+        ):
             if env_k in updates:
                 os.environ[env_k] = updates[env_k]
         if "ZERNIO_API_KEY" in updates:
