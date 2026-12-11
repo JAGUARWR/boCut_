@@ -1,9 +1,12 @@
 ﻿import React, { useEffect, useRef, useState } from "react";
 import {
+  Ban,
   BookmarkPlus,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
+  Crop,
   Database,
   Film,
   Layers,
@@ -15,15 +18,19 @@ import {
   Sparkles,
   Type,
   X,
+  ZoomIn,
 } from "lucide-react";
 import { api } from "../api";
 import type { AssetsInfo, Preset, RetentionVideoItem, StudioConfig } from "../types";
 import {
   EMPTY_RETENTION,
+  cropModeLabel,
+  hasRetentionSelection,
   isRetentionMode,
   normalizeStudioConfig,
   retentionPatchFromPreset,
-  safeNum,
+  retentionSummary,
+  uniquifyLabel,
 } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
@@ -47,14 +54,47 @@ interface Props {
   onLaunch: (config: StudioConfig) => Promise<void>;
 }
 
-type WizardStep = "frame" | "subs" | "overlay" | "slicing";
+type WizardStep = "frame" | "retention" | "subs" | "slicing" | "uniquify";
 
 const STEPS: Array<{ id: WizardStep; label: string; icon: React.ReactNode }> = [
-  { id: "frame", label: "Формат и кадр", icon: <Film className="w-4 h-4" /> },
-  { id: "subs", label: "Субтитры", icon: <Type className="w-4 h-4" /> },
-  { id: "overlay", label: "Залипалка и баннер", icon: <Layers className="w-4 h-4" /> },
-  { id: "slicing", label: "Нарезка", icon: <Scissors className="w-4 h-4" /> },
+  { id: "frame", label: "Кадр и вебка", icon: <Film className="w-4 h-4" /> },
+  { id: "retention", label: "Залипалка", icon: <Layers className="w-4 h-4" /> },
+  { id: "subs", label: "Субтитры и оформление", icon: <Type className="w-4 h-4" /> },
+  { id: "slicing", label: "Клипы и нарезка", icon: <Scissors className="w-4 h-4" /> },
+  { id: "uniquify", label: "Уникализация", icon: <Sparkles className="w-4 h-4" /> },
 ];
+
+/** Простая мини-схема 9:16 для карточек кадра. */
+const FrameGlyph: React.FC<{ mode: string }> = ({ mode }) => (
+  <div
+    aria-hidden="true"
+    className="h-16 w-10 shrink-0 rounded-md border border-white/[0.12] bg-[#0B0B0D] p-1 flex flex-col gap-0.5"
+  >
+    {mode === "split" ? (
+      <>
+        <div className="h-[38%] rounded-[2px] bg-white/[0.2]" />
+        <div className="flex-1 rounded-[2px] bg-white/[0.08]" />
+      </>
+    ) : mode === "full_retention" ? (
+      <>
+        <div className="flex-1 rounded-[2px] bg-white/[0.1]" />
+        <div className="h-[32%] rounded-[2px] bg-white/[0.22]" />
+      </>
+    ) : mode === "blur" ? (
+      <div className="flex-1 rounded-[2px] bg-white/[0.06] flex items-center justify-center">
+        <div className="h-full w-[62%] rounded-[2px] bg-white/[0.18]" />
+      </div>
+    ) : mode === "center" ? (
+      <div className="flex-1 flex items-center justify-center">
+        <div className="h-[58%] w-[58%] rounded-[2px] border border-white/[0.32]" />
+      </div>
+    ) : (
+      <div className="flex-1 rounded-[2px] border border-dashed border-white/[0.2] flex items-center justify-center">
+        <div className="h-2.5 w-2.5 rounded-full border border-white/[0.4]" />
+      </div>
+    )}
+  </div>
+);
 
 export const SetupWizardModal: React.FC<Props> = ({
   open,
@@ -75,6 +115,7 @@ export const SetupWizardModal: React.FC<Props> = ({
   const isRerender = mode === "rerender";
   const visibleSteps = isRerender ? STEPS.filter((s) => s.id !== "slicing") : STEPS;
   const [step, setStep] = useState<WizardStep>("frame");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [draft, setDraft] = useState<StudioConfig>(() => normalizeStudioConfig(initialConfig));
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState("");
@@ -108,6 +149,7 @@ export const SetupWizardModal: React.FC<Props> = ({
     setPreviewRetention("");
     setPresetMenuOpen(false);
     setLocalActivePresetId(activePresetId || "");
+    setShowAdvanced(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -230,6 +272,17 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   const handleLaunch = async () => {
     setLaunchError("");
+    // «Фулл + залипалка» без выбранного ролика дал бы пустой низ кадра.
+    if (
+      draft.source_mode !== "movies" &&
+      draft.crop_mode === "full_retention" &&
+      draft.retention_enabled !== false &&
+      !hasRetentionSelection(draft)
+    ) {
+      setStep("retention");
+      setLaunchError("Выберите хотя бы один ролик залипалки или выключите её на шаге 2.");
+      return;
+    }
     setLaunching(true);
     try {
       const payload: StudioConfig = { ...draft };
@@ -247,8 +300,6 @@ export const SetupWizardModal: React.FC<Props> = ({
     }
   };
 
-  const retentionList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
-  const retentionVer = assets?.retention_preview_version || "1";
   const activePreviewRetention =
     previewRetention ||
     (Array.isArray(draft.retention_videos) && draft.retention_videos.length > 0
@@ -284,6 +335,26 @@ export const SetupWizardModal: React.FC<Props> = ({
     { name: "Оранжевый", hex: "#FB923C" },
   ];
 
+  const stepHint = (id: WizardStep): string => {
+    switch (id) {
+      case "frame":
+        return cropModeLabel(draft.crop_mode);
+      case "retention":
+        return retentionSummary(draft);
+      case "subs":
+        return draft.sub_style || "Выкл";
+      case "slicing":
+        return `${draft.clip_len} с · ${draft.ai_count} клипов`;
+      case "uniquify":
+        return uniquifyLabel(draft.uniquify_mode || "off");
+      default:
+        return "";
+    }
+  };
+
+  const stepIndex = visibleSteps.findIndex((s) => s.id === step);
+  const isLastStep = stepIndex === visibleSteps.length - 1;
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <div className="w-full max-w-5xl rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden max-h-[92vh]">
@@ -296,12 +367,12 @@ export const SetupWizardModal: React.FC<Props> = ({
                 ? `Настройка перерендера клипов (${targetClipCount})`
                 : "Настройка проекта перед запуском"}
             </h2>
-            <div className="text-xs text-[#9CA3AF] truncate mt-0.5">{source}</div>
+            <div className="text-[13px] text-[#9CA3AF] truncate mt-0.5">{source}</div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
             {cacheInfo?.cached && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#4CC38A]/12 border border-[#4CC38A]/30 text-xs text-[#4CC38A]">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#4CC38A]/12 border border-[#4CC38A]/30 text-[13px] text-[#4CC38A]">
                 <Database className="w-3.5 h-3.5" />
                 Видео уже в кэше — запустится без повторной загрузки
                 {cacheInfo.height ? ` (${cacheInfo.height}p)` : ""}
@@ -320,10 +391,10 @@ export const SetupWizardModal: React.FC<Props> = ({
 
         {/* 2-Column Body */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-[1fr_320px] min-h-0 overflow-hidden">
-          {/* Left: 4 Steps */}
+          {/* Left: 5 steps */}
           <div className="flex flex-col min-h-0 border-r border-white/[0.08]">
             {/* Step Tabs */}
-            <div className="px-6 pt-4 pb-3 border-b border-white/[0.08] flex flex-wrap gap-2">
+            <div className="px-6 pt-4 pb-3 border-b border-white/[0.08] flex flex-wrap gap-1.5">
               {visibleSteps.map((s, idx) => {
                 const active = step === s.id;
                 return (
@@ -331,17 +402,27 @@ export const SetupWizardModal: React.FC<Props> = ({
                     key={s.id}
                     type="button"
                     onClick={() => setStep(s.id)}
-                    className={`px-3 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-2 border transition-colors ${
+                    aria-current={active ? "step" : undefined}
+                    className={`flex-1 min-w-[118px] px-3 py-2 rounded-xl text-left border transition-colors ${
                       active
-                        ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                        : "bg-transparent border-white/[0.06] text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-white/[0.04]"
+                        ? "bg-[#18181B] border-white/[0.18]"
+                        : "bg-transparent border-white/[0.06] hover:bg-white/[0.04]"
                     }`}
                   >
-                    <span className={active ? "text-[#F4F4F5]" : "text-[#6B7280]"}>
-                      {idx + 1}.
+                    <span
+                      className={`flex items-center gap-1.5 text-[13px] font-medium ${
+                        active ? "text-[#F4F4F5]" : "text-[#A1A1AA]"
+                      }`}
+                    >
+                      <span className={active ? "text-[#F4F4F5] tabular-nums" : "text-[#9CA3AF] tabular-nums"}>
+                        {idx + 1}
+                      </span>
+                      {s.icon}
+                      <span className="truncate">{s.label}</span>
                     </span>
-                    {s.icon}
-                    <span>{s.label}</span>
+                    <span className="block mt-0.5 pl-[22px] text-[12.5px] text-[#9CA3AF] truncate">
+                      {stepHint(s.id)}
+                    </span>
                   </button>
                 );
               })}
@@ -352,7 +433,7 @@ export const SetupWizardModal: React.FC<Props> = ({
               {step === "frame" && (
                 <>
                   <div>
-                    <label className="block text-xs text-[#9CA3AF] mb-2">Тип контента</label>
+                    <label className="block text-[13px] text-[#9CA3AF] mb-2">Тип контента</label>
                     <div className="grid grid-cols-3 gap-2">
                       {(
                         [
@@ -372,7 +453,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                               patch({ source_mode: val });
                             }
                           }}
-                          className={`px-3 py-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                          className={`px-3 py-2.5 rounded-xl border text-[13px] font-medium transition-colors ${
                             draft.source_mode === val
                               ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
                               : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
@@ -385,17 +466,17 @@ export const SetupWizardModal: React.FC<Props> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs text-[#9CA3AF] mb-2">Режим кадра 9:16</label>
-                    <div className="grid grid-cols-2 gap-2">
+                    <label className="block text-[13px] text-[#A1A1AA] mb-2">Режим кадра 9:16</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {(
                         [
-                          ["auto", "Умный кроп (трекинг лица)", "Камера следует за спикером"],
-                          ["blur", "16:9 на размытом фоне", "Сохраняет весь широкий кадр"],
-                          ["center", "Центральный кроп", "Быстрая обрезка по центру"],
-                          ["full_retention", "Фулл + Залипалка", "Сверху ролик целиком, снизу залипалка"],
+                          ["auto", "Авто", "Умный кроп следит за лицом спикера"],
                           ...(draft.source_mode !== "movies"
-                            ? ([["split", "Вебка + экран", "Отдельная зона веб-камеры"]] as const)
+                            ? ([["split", "Вебка + экран", "Верх — вебка, низ — экран или игра"]] as const)
                             : []),
+                          ["blur", "Размытый фон", "Весь широкий кадр на размытом фоне"],
+                          ["center", "Центр", "Быстрая обрезка по центру"],
+                          ["full_retention", "Фулл + залипалка", "Сверху кадр целиком, снизу залипалка"],
                         ] as const
                       ).map(([val, title, desc]) => (
                         <button
@@ -408,49 +489,37 @@ export const SetupWizardModal: React.FC<Props> = ({
                             });
                             if (!isRetentionMode(val)) setPreviewRetention("");
                           }}
-                          className={`p-3 rounded-xl border text-left transition-colors ${
+                          aria-pressed={draft.crop_mode === val}
+                          className={`flex items-start gap-3 p-3 rounded-xl border text-left transition-colors ${
                             draft.crop_mode === val
-                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                              ? "bg-[#18181B] border-white/[0.2]"
+                              : "bg-[#09090B] border-white/[0.08] hover:border-white/[0.16]"
                           }`}
                         >
-                          <div className="text-xs font-medium text-[#F3F4F6]">{title}</div>
-                          <div className="text-[11px] text-[#6B7280] mt-0.5">{desc}</div>
+                          <FrameGlyph mode={val} />
+                          <span className="min-w-0">
+                            <span className="block text-[13px] font-medium text-[#F4F4F5]">{title}</span>
+                            <span className="block mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">{desc}</span>
+                          </span>
                         </button>
                       ))}
                     </div>
                   </div>
 
-                  {isRetentionMode(draft.crop_mode) && (
-                    <RetentionVideoControls
-                      retentionVideo={draft.retention_video || "random"}
-                      retentionVideos={draft.retention_videos}
-                      retentionHeightPct={draft.retention_height_pct ?? 50}
-                      retentions={retentionsList}
-                      presets={assets?.retention_presets || []}
-                      previewKey={activePreviewRetention}
-                      onPreviewChange={setPreviewRetention}
-                      cropMode={draft.crop_mode}
-                      retentionEnabled={draft.retention_enabled !== false}
-                      onChange={patch}
-                      onRetentionsUpdated={setLocalRetentions}
-                    />
-                  )}
-
                   {draft.crop_mode === "split" && draft.source_mode !== "movies" && (
                     <div className="p-4 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-[#F3F4F6]">Зона веб-камеры</span>
+                        <span className="text-[13px] font-medium text-[#F3F4F6]">Зона веб-камеры</span>
                         <button
                           type="button"
                           onClick={onOpenWebcamPicker}
-                          className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-xs text-[#F3F4F6]"
+                          className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#F3F4F6]"
                         >
                           Выбрать на кадре / по скриншоту (Ctrl+V)
                         </button>
                       </div>
                       <div>
-                        <div className="text-[11px] text-[#9CA3AF] mb-1.5">Быстрый выбор угла (работает до скачивания видео)</div>
+                        <div className="text-[13px] text-[#9CA3AF] mb-1.5">Быстрый выбор угла (работает до скачивания видео)</div>
                         <div className="grid grid-cols-5 gap-1.5">
                           {(
                             [
@@ -477,7 +546,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                     webcam_region: preset.region,
                                   })
                                 }
-                                className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium transition-colors ${
+                                className={`px-2 py-1.5 rounded-lg border text-[13px] font-medium transition-colors ${
                                   isSelected
                                     ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
                                     : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
@@ -490,7 +559,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-4">
-                        <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                        <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
                           <input
                             type="checkbox"
                             checked={draft.cam_top}
@@ -500,7 +569,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                           Вебка сверху
                         </label>
                         <div className="flex-1 flex items-center gap-2">
-                          <span className="text-xs text-[#9CA3AF] shrink-0">Доля вебки:</span>
+                          <span className="text-[13px] text-[#9CA3AF] shrink-0">Доля вебки:</span>
                           <input
                             type="range"
                             min={20}
@@ -509,7 +578,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                             onChange={(e) => patch({ cam_pct: Number(e.target.value) })}
                             className="flex-1"
                           />
-                          <span className="text-xs text-[#F3F4F6] tabular-nums w-9 text-right">
+                          <span className="text-[13px] text-[#F3F4F6] tabular-nums w-9 text-right">
                             {draft.cam_pct}%
                           </span>
                         </div>
@@ -519,7 +588,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                   {draft.source_mode === "movies" && (
                     <div className="space-y-3">
-                      <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                      <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
                         <input
                           type="checkbox"
                           checked={draft.movie_autocrop !== false}
@@ -531,8 +600,8 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                       <div className="p-3.5 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-[#F4F4F5]">Плашка номера части</span>
-                          <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                          <span className="text-[13px] font-medium text-[#F4F4F5]">Плашка номера части</span>
+                          <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
                             <input
                               type="checkbox"
                               checked={draft.part_badge_enabled !== false && draft.movie_part_badge !== false}
@@ -552,17 +621,17 @@ export const SetupWizardModal: React.FC<Props> = ({
                           <div className="space-y-3 pt-1">
                             <div className="grid grid-cols-2 gap-3">
                               <div>
-                                <label className="block text-[11px] text-[#9CA3AF] mb-1">Текст</label>
+                                <label className="block text-[13px] text-[#9CA3AF] mb-1">Текст</label>
                                 <input
                                   type="text"
                                   value={draft.part_badge_prefix ?? "Часть"}
                                   onChange={(e) => patch({ part_badge_prefix: e.target.value })}
                                   placeholder="Часть"
-                                  className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-xs text-[#F4F4F5]"
+                                  className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[13px] text-[#F4F4F5]"
                                 />
                               </div>
                               <div>
-                                <label className="block text-[11px] text-[#9CA3AF] mb-1">Начать с №</label>
+                                <label className="block text-[13px] text-[#9CA3AF] mb-1">Начать с №</label>
                                 <input
                                   type="number"
                                   min={1}
@@ -571,13 +640,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                                     const num = Math.max(1, Number(e.target.value) || 1);
                                     patch({ part_start_number: num, movie_start_part: num });
                                   }}
-                                  className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-xs text-[#F4F4F5] tabular-nums"
+                                  className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[13px] text-[#F4F4F5] tabular-nums"
                                 />
                               </div>
                             </div>
 
                             <div>
-                              <div className="flex justify-between text-[11px] mb-1 tabular-nums">
+                              <div className="flex justify-between text-[13px] mb-1 tabular-nums">
                                 <span className="text-[#9CA3AF]">Положение Y (можно перетащить на превью)</span>
                                 <span className="text-[#F4F4F5]">{draft.part_badge_y ?? 140} px</span>
                               </div>
@@ -593,7 +662,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                             </div>
 
                             <div>
-                              <label className="block text-[11px] text-[#9CA3AF] mb-1">Выравнивание по горизонтали</label>
+                              <label className="block text-[13px] text-[#9CA3AF] mb-1">Выравнивание по горизонтали</label>
                               <div className="grid grid-cols-3 gap-1.5">
                                 {(
                                   [
@@ -606,7 +675,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                     key={al}
                                     type="button"
                                     onClick={() => patch({ part_badge_x_align: al, part_badge_x: null })}
-                                    className={`px-2 py-1.5 rounded-lg border text-xs transition-colors ${
+                                    className={`px-2 py-1.5 rounded-lg border text-[13px] transition-colors ${
                                       (draft.part_badge_x_align || "center") === al && draft.part_badge_x == null
                                         ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
                                         : "bg-[#111113] border-white/[0.08] text-[#9CA3AF]"
@@ -623,28 +692,96 @@ export const SetupWizardModal: React.FC<Props> = ({
                     </div>
                   )}
 
-                  <HookControls
-                    mode="wizard"
-                    value={draft}
-                    fonts={fonts}
-                    sampleText={sampleHookText}
-                    onSampleTextChange={setSampleHookText}
-                    onChange={patch}
-                  />
                 </>
+              )}
+
+              {step === "retention" && (
+                <div className="space-y-4">
+                  <div>
+                    <div className="text-[13px] font-medium text-[#F4F4F5]">Нужна ли залипалка снизу?</div>
+                    <p className="mt-1 text-[13px] text-[#9CA3AF] leading-relaxed">
+                      Короткий ролик внизу кадра. Если не уверены, оставьте «Нет»: клип будет чище.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { on: true, title: "Да", desc: "Ролик или стиль внизу кадра" },
+                        { on: false, title: "Нет", desc: "Чистый кадр без нижней вставки" },
+                      ] as const
+                    ).map((opt) => {
+                      const retentionOn = draft.retention_enabled !== false;
+                      const active = opt.on ? retentionOn : !retentionOn;
+                      return (
+                        <button
+                          key={String(opt.on)}
+                          type="button"
+                          onClick={() => {
+                            if (opt.on) {
+                              patch({
+                                retention_enabled: true,
+                                ...(isRetentionMode(draft.crop_mode) ? {} : { crop_mode: "full_retention" }),
+                              });
+                            } else {
+                              patch({ ...EMPTY_RETENTION });
+                              setPreviewRetention("");
+                            }
+                          }}
+                          className={`p-3 rounded-xl border text-left transition-colors ${
+                            active
+                              ? "bg-[#18181B] border-white/[0.18] text-[#F4F4F5]"
+                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:border-white/[0.16]"
+                          }`}
+                        >
+                          <div className="text-[13px] font-medium">{opt.title}</div>
+                          <div className="mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">{opt.desc}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                    Если кадр был другим, при включении выберем «Фулл + залипалка». Поменять раскладку можно на
+                    первом шаге.
+                  </p>
+
+                  {draft.retention_enabled !== false && (
+                    <RetentionVideoControls
+                      retentionVideo={draft.retention_video || ""}
+                      retentionVideos={draft.retention_videos}
+                      retentionHeightPct={draft.retention_height_pct ?? 50}
+                      retentions={retentionsList}
+                      presets={assets?.retention_presets || []}
+                      previewKey={activePreviewRetention}
+                      onPreviewChange={setPreviewRetention}
+                      cropMode={draft.crop_mode}
+                      retentionEnabled
+                      onChange={patch}
+                      onRetentionsUpdated={setLocalRetentions}
+                    />
+                  )}
+
+                  {draft.retention_enabled === false && (
+                    <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 text-[13px] text-[#9CA3AF] leading-relaxed">
+                      Залипалка выключена. Ничего не отмечено и в рендер не попадёт. Включите «Да», чтобы выбрать
+                      стиль или загрузить своё видео.
+                    </div>
+                  )}
+                </div>
               )}
 
               {step === "subs" && (
                 <>
                   <div>
-                    <label className="block text-xs text-[#9CA3AF] mb-2">Режим субтитров</label>
+                    <label className="block text-[13px] text-[#9CA3AF] mb-2">Режим субтитров</label>
                     <div className="grid grid-cols-3 gap-2">
                       {(["Караоке", "Фразы", "Выкл"] as const).map((st) => (
                         <button
                           key={st}
                           type="button"
                           onClick={() => patch({ sub_style: st })}
-                          className={`px-3 py-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                          className={`px-3 py-2.5 rounded-xl border text-[13px] font-medium transition-colors ${
                             draft.sub_style === st
                               ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
                               : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
@@ -659,11 +796,11 @@ export const SetupWizardModal: React.FC<Props> = ({
                   {draft.sub_style !== "Выкл" && (
                     <div className="grid grid-cols-2 gap-4">
                       <div>
-                        <label className="block text-xs text-[#9CA3AF] mb-1.5">Шрифт</label>
+                        <label className="block text-[13px] text-[#9CA3AF] mb-1.5">Шрифт</label>
                         <select
                           value={draft.sub_font}
                           onChange={(e) => patch({ sub_font: e.target.value })}
-                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6]"
+                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6]"
                         >
                           {fonts.map((f) => (
                             <option key={f} value={f}>
@@ -674,11 +811,11 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
 
                       <div>
-                        <label className="block text-xs text-[#9CA3AF] mb-1.5">Модель Whisper</label>
+                        <label className="block text-[13px] text-[#9CA3AF] mb-1.5">Модель Whisper</label>
                         <select
                           value={draft.sub_model}
                           onChange={(e) => patch({ sub_model: e.target.value })}
-                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6]"
+                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6]"
                         >
                           <option value="auto">auto (рекомендуется)</option>
                           <option value="small">small (быстрее)</option>
@@ -688,7 +825,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
 
                       <div>
-                        <div className="flex justify-between text-xs mb-1">
+                        <div className="flex justify-between text-[13px] mb-1">
                           <span className="text-[#9CA3AF]">Размер шрифта</span>
                           <span className="text-[#F3F4F6] tabular-nums">{draft.sub_size} px</span>
                         </div>
@@ -704,7 +841,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
 
                       <div>
-                        <div className="flex justify-between text-xs mb-1">
+                        <div className="flex justify-between text-[13px] mb-1">
                           <span className="text-[#9CA3AF]">Позиция субтитров</span>
                           <span className="text-[#F3F4F6] tabular-nums">
                             {draft.subtitle_y_pct == null ? "Авто" : `${Math.round(draft.subtitle_y_pct)}%`}
@@ -721,7 +858,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                               key={label}
                               type="button"
                               onClick={() => patch({ subtitle_y_pct: value })}
-                              className={`px-2 py-1 rounded-lg border text-[11px] transition-colors ${
+                              className={`px-2 py-1 rounded-lg border text-[13px] transition-colors ${
                                 (draft.subtitle_y_pct ?? null) === value
                                   ? "bg-[#18181B] border-white/[0.18] text-[#F3F4F6]"
                                   : "bg-[#111113] border-white/[0.06] text-[#9CA3AF] hover:text-[#F3F4F6]"
@@ -740,13 +877,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                           onChange={(e) => patch({ subtitle_y_pct: Number(e.target.value) })}
                           className="w-full"
                         />
-                        <p className="text-[10px] text-[#6B7280] mt-1">
+                        <p className="text-[12.5px] text-[#9CA3AF] mt-1">
                           Можно перетащить блок субтитров прямо на превью 9:16
                         </p>
                       </div>
 
                       <div>
-                        <div className="flex justify-between text-xs mb-1">
+                        <div className="flex justify-between text-[13px] mb-1">
                           <span className="text-[#9CA3AF]">Высота по вертикали (safe zone)</span>
                           <span className="text-[#F3F4F6] tabular-nums">{draft.sub_margin_v} px</span>
                         </div>
@@ -762,14 +899,14 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
 
                       <div className="col-span-2">
-                        <label className="block text-xs text-[#9CA3AF] mb-2">Подсветка активного слова</label>
+                        <label className="block text-[13px] text-[#9CA3AF] mb-2">Подсветка активного слова</label>
                         <div className="flex flex-wrap items-center gap-2">
                           {accents.map((a) => (
                             <button
                               key={a.name}
                               type="button"
                               onClick={() => patch({ sub_accent: a.name })}
-                              className={`px-3 py-1.5 rounded-lg border text-xs inline-flex items-center gap-2 transition-colors ${
+                              className={`px-3 py-1.5 rounded-lg border text-[13px] inline-flex items-center gap-2 transition-colors ${
                                 draft.sub_accent === a.name
                                   ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
                                   : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
@@ -782,7 +919,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                               {a.name}
                             </button>
                           ))}
-                          <label className="ml-auto inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                          <label className="ml-auto inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
                             <input
                               type="checkbox"
                               checked={draft.sub_caps}
@@ -804,98 +941,6 @@ export const SetupWizardModal: React.FC<Props> = ({
                     onSampleTextChange={setSampleHookText}
                     onChange={patch}
                   />
-                </>
-              )}
-
-              {step === "overlay" && (
-                <>
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <label className="text-xs text-[#9CA3AF]">Залипалка снизу (Retention)</label>
-                      {draft.retention_preset && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            patch({ ...EMPTY_RETENTION });
-                            setPreviewRetention("");
-                          }}
-                          className="text-xs text-[#9CA3AF] hover:text-[#F3F4F6]"
-                        >
-                          Выключить
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          patch({ ...EMPTY_RETENTION });
-                          setPreviewRetention("");
-                        }}
-                        className={`p-2 rounded-xl border text-center text-xs transition-colors ${
-                          !draft.retention_preset
-                            ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                            : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
-                        }`}
-                      >
-                        <div className="h-12 rounded-lg bg-white/[0.04] flex items-center justify-center text-[11px] mb-1.5">
-                          Без залипалки
-                        </div>
-                        Выкл
-                      </button>
-                      {retentionList.map((rp) => (
-                        <button
-                          key={rp.id}
-                          type="button"
-                          onClick={() => {
-                            patch({
-                              retention_preset: rp.id,
-                              retention_videos: [],
-                              retention_video: "",
-                              retention_enabled: true,
-                            });
-                            setPreviewRetention(rp.id);
-                          }}
-                          className={`p-2 rounded-xl border text-left transition-colors ${
-                            draft.retention_preset === rp.id
-                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
-                          }`}
-                        >
-                          <div className="h-12 rounded-lg overflow-hidden bg-[#0A0C10] mb-1.5 flex items-center justify-center">
-                            <img
-                              src={`/api/retention/preview/${encodeURIComponent(rp.id)}?v=${retentionVer}`}
-                              alt={rp.name}
-                              className="w-full h-full object-contain"
-                            />
-                          </div>
-                          <div className="text-[11px] font-medium truncate text-[#F3F4F6]">{rp.name}</div>
-                        </button>
-                      ))}
-                    </div>
-                    {(Boolean(draft.retention_preset) ||
-                      (Array.isArray(draft.retention_videos) && draft.retention_videos.length > 0) ||
-                      draft.crop_mode === "full_retention") && (() => {
-                      const pct = Math.max(35, Math.min(65, Math.round(safeNum(draft.retention_height_pct, 50))));
-                      return (
-                        <div className="mt-3 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-1">
-                          <div className="flex items-center justify-between text-[11px] text-[#9CA3AF]">
-                            <span>Высота залипалки</span>
-                            <span className="tabular-nums text-[#F3F4F6]">{pct}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={35}
-                            max={65}
-                            step={1}
-                            value={pct}
-                            onChange={(e) => patch({ retention_height_pct: Number(e.target.value) })}
-                            className="w-full accent-[#F3F4F6]"
-                          />
-                        </div>
-                      );
-                    })()}
-                  </div>
 
                   <BannerControls
                     value={draft}
@@ -922,7 +967,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                             key={m}
                             type="button"
                             onClick={() => patch({ movie_split_mode: m })}
-                            className={`flex-1 px-3 py-2 rounded-xl border text-xs font-medium ${
+                            className={`flex-1 px-3 py-2 rounded-xl border text-[13px] font-medium ${
                               (draft.movie_split_mode || "parts") === m
                                 ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
                                 : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
@@ -933,7 +978,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                         ))}
                       </div>
                       <div>
-                        <label className="block text-xs text-[#9CA3AF] mb-1">Длина части (сек)</label>
+                        <label className="block text-[13px] text-[#9CA3AF] mb-1">Длина части (сек)</label>
                         <input
                           type="number"
                           min={20}
@@ -945,24 +990,24 @@ export const SetupWizardModal: React.FC<Props> = ({
                               patch({ movie_part_len: raw, clip_len: raw });
                             }
                           }}
-                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6] tabular-nums"
+                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6] tabular-nums"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs text-[#9CA3AF] mb-1">Начать с части №</label>
+                        <label className="block text-[13px] text-[#9CA3AF] mb-1">Начать с части №</label>
                         <input
                           type="number"
                           min={1}
                           value={draft.movie_start_part ?? 1}
                           onChange={(e) => patch({ movie_start_part: Math.max(1, Number(e.target.value) || 1) })}
-                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6] tabular-nums"
+                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6] tabular-nums"
                         />
                       </div>
                     </div>
                   ) : (
                     <>
                       <div>
-                        <label className="block text-xs text-[#9CA3AF] mb-2">Поиск моментов</label>
+                        <label className="block text-[13px] text-[#9CA3AF] mb-2">Поиск моментов</label>
                         <div className="grid grid-cols-2 gap-2">
                           {(
                             [
@@ -983,10 +1028,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                                   : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
                               }`}
                             >
-                              <div className="text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5">
+                              <div className="text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5">
                                 {title}
                               </div>
-                              <div className="text-[11px] text-[#6B7280] mt-0.5">{desc}</div>
+                              <div className="text-[13px] text-[#9CA3AF] mt-0.5">{desc}</div>
                             </button>
                             );
                           })}
@@ -995,7 +1040,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                       {(draft.mode === "local" || draft.mode === "ai") && (
                         <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-2">
-                          <div className="text-xs text-[#9CA3AF]">Движок автопоиска</div>
+                          <div className="text-[13px] text-[#9CA3AF]">Движок автопоиска</div>
                           <div className="grid grid-cols-2 gap-2">
                             {(
                               [
@@ -1023,8 +1068,8 @@ export const SetupWizardModal: React.FC<Props> = ({
                                       : "bg-[#111113] border-white/[0.06] text-[#9CA3AF]"
                                   }`}
                                 >
-                                  <div className="text-xs font-medium text-[#F3F4F6]">{title}</div>
-                                  <div className="text-[11px] text-[#6B7280] mt-0.5 leading-snug">{desc}</div>
+                                  <div className="text-[13px] font-medium text-[#F3F4F6]">{title}</div>
+                                  <div className="text-[13px] text-[#9CA3AF] mt-0.5 leading-snug">{desc}</div>
                                 </button>
                               );
                             })}
@@ -1032,7 +1077,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                           {(draft.search_engine || "smart") === "smart" && (
                             <div className="pt-2 border-t border-white/[0.06] space-y-2">
-                              <div className="text-xs text-[#9CA3AF]">Стратегия отбора</div>
+                              <div className="text-[13px] text-[#9CA3AF]">Стратегия отбора</div>
                               <div className="grid grid-cols-2 gap-2">
                                 {(
                                   [
@@ -1046,7 +1091,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                       key={fm}
                                       type="button"
                                       onClick={() => patch({ smart_fill_mode: fm })}
-                                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                                      className={`px-3 py-1.5 rounded-lg border text-[13px] font-medium transition-colors ${
                                         active
                                           ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
                                           : "bg-[#111113] border-white/[0.06] text-[#9CA3AF]"
@@ -1057,7 +1102,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                   );
                                 })}
                               </div>
-                              <div className="text-[11px] text-[#71717A] leading-snug">
+                              <div className="text-[13px] text-[#A1A1AA] leading-snug">
                                 {(draft.smart_fill_mode || "strict") === "strict"
                                   ? "Берёт только цепляющие моменты с хорошим хуком и концовкой. Клипов может получиться меньше лимита, зато без воды."
                                   : "Старается набрать ровно столько клипов, сколько указано в лимите — подключит даже спокойные моменты, если ярких не хватило."}
@@ -1069,20 +1114,20 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                       {draft.mode === "timecodes" ? (
                         <div>
-                          <label className="block text-xs text-[#9CA3AF] mb-1.5">
+                          <label className="block text-[13px] text-[#9CA3AF] mb-1.5">
                             Таймкоды (каждый интервал с новой строки)
                           </label>
                           <textarea
                             rows={4}
                             value={draft.timecodes}
                             onChange={(e) => patch({ timecodes: e.target.value })}
-                            className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-[#F3F4F6] font-mono"
+                            className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6] font-mono"
                           />
                         </div>
                       ) : (
                         <div className="grid grid-cols-2 gap-4">
                           <div>
-                            <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                            <div className="flex items-center justify-between gap-2 text-[13px] mb-1">
                               <span className="text-[#9CA3AF]">
                                 {(draft.mode === "local" || draft.mode === "ai") &&
                                 (draft.search_engine || "smart") === "smart"
@@ -1100,7 +1145,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                   const n = Math.max(1, Math.min(50, Number(e.target.value) || 1));
                                   patch({ ai_count: n });
                                 }}
-                                className="w-14 px-1.5 py-0.5 rounded bg-[#09090B] border border-white/[0.1] text-right text-xs text-[#F3F4F6] tabular-nums"
+                                className="w-14 px-1.5 py-0.5 rounded bg-[#09090B] border border-white/[0.1] text-right text-[13px] text-[#F3F4F6] tabular-nums"
                               />
                             </div>
                             <input
@@ -1113,7 +1158,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                             />
                           </div>
                           <div>
-                            <div className="flex justify-between text-xs mb-1">
+                            <div className="flex justify-between text-[13px] mb-1">
                               <span className="text-[#9CA3AF]">Целевая длина клипа</span>
                               <span className="text-[#F3F4F6] tabular-nums">{draft.clip_len} сек</span>
                             </div>
@@ -1132,100 +1177,227 @@ export const SetupWizardModal: React.FC<Props> = ({
                     </>
                   )}
 
-                  <div>
-                    <label className="block text-xs text-[#9CA3AF] mb-1.5">Уникализация клипов</label>
-                    <select
-                      value={draft.uniquify_mode || "off"}
-                      onChange={(e) =>
-                        patch({
-                          uniquify_mode: e.target.value as StudioConfig["uniquify_mode"],
-                        })
-                      }
-                      className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.08] text-xs text-[#F3F4F6]"
+                  <div className="rounded-xl border border-white/[0.08] bg-[#09090B]">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvanced((v) => !v)}
+                      className="w-full flex items-center justify-between gap-2 px-4 py-3 text-[13px] font-medium text-[#D4D4D8] hover:text-[#F4F4F5] transition-colors"
+                      aria-expanded={showAdvanced}
                     >
-                      <option value="off">Выкл</option>
-                      <option value="light">Лёгкая (с авто-зумом)</option>
-                      <option value="light_no_zoom">Лёгкая (без зума)</option>
-                    </select>
-                    <p className="mt-1 text-[11px] text-[#6B7280] leading-snug">
-                      Меняет метаданные под смартфон, микро-скорость, цвет и звук в один проход — почти не нагружает ПК
+                      <span>Расширенные параметры</span>
+                      {showAdvanced ? (
+                        <ChevronUp className="w-4 h-4 text-[#9CA3AF]" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-[#9CA3AF]" />
+                      )}
+                    </button>
+
+                    {showAdvanced && (
+                      <div className="px-4 pb-4 space-y-4 border-t border-white/[0.06] pt-4">
+                        <div>
+                          <div className="text-[13px] text-[#A1A1AA] mb-2">Качество скачивания исходника</div>
+                          <div className="grid grid-cols-3 gap-2">
+                            {(["720p", "1080p", "max"] as const).map((q) => (
+                              <button
+                                key={q}
+                                type="button"
+                                onClick={() => patch({ max_quality: q })}
+                                className={`px-3 py-2 rounded-lg border text-[13px] font-medium ${
+                                  (draft.max_quality || "1080p") === q
+                                    ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
+                                    : "bg-[#111113] border-white/[0.08] text-[#A1A1AA]"
+                                }`}
+                              >
+                                {q === "max" ? "Максимум" : q}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <div className="text-[13px] text-[#A1A1AA] mb-2">Лимит клипов за запуск</div>
+                            <div className="grid grid-cols-4 gap-1.5">
+                              {([
+                                { v: null, label: "Все" },
+                                { v: 10, label: "10" },
+                                { v: 20, label: "20" },
+                                { v: 50, label: "50" },
+                              ] as const).map((opt) => {
+                                const cur = draft.max_clips ?? null;
+                                return (
+                                  <button
+                                    key={String(opt.v)}
+                                    type="button"
+                                    onClick={() => patch({ max_clips: opt.v })}
+                                    className={`px-2 py-2 rounded-lg border text-[13px] font-medium ${
+                                      cur === opt.v
+                                        ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
+                                        : "bg-[#111113] border-white/[0.08] text-[#A1A1AA]"
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="text-[13px] text-[#A1A1AA] mb-2">Потоки рендера</div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {([
+                                { v: 1, label: "1 (стабильно)" },
+                                { v: 2, label: "2 (мощный ПК)" },
+                              ] as const).map((opt) => {
+                                const cur = draft.render_workers ?? 1;
+                                return (
+                                  <button
+                                    key={opt.v}
+                                    type="button"
+                                    onClick={() => patch({ render_workers: opt.v })}
+                                    className={`px-2 py-2 rounded-lg border text-[13px] font-medium ${
+                                      cur === opt.v
+                                        ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
+                                        : "bg-[#111113] border-white/[0.08] text-[#A1A1AA]"
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {step === "uniquify" && (
+                <div className="space-y-5">
+                  <div>
+                    <div className="text-[13px] font-medium text-[#F4F4F5]">Как обработать клипы перед публикацией?</div>
+                    <p className="mt-1 text-[13px] text-[#9CA3AF] leading-relaxed max-w-[65ch]">
+                      Уникализация меняет технические параметры файла, чтобы он меньше походил на исходный рендер.
+                      Всё считается за один проход и почти не нагружает ПК.
                     </p>
                   </div>
 
-                  <div>
-                    <label className="block text-xs text-[#9CA3AF] mb-1.5">Качество скачивания исходника</label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(["720p", "1080p", "max"] as const).map((q) => (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          mode: "off",
+                          icon: <Ban className="w-4 h-4" />,
+                          title: "Выкл",
+                          badge: "",
+                          desc: "Оригинальный рендер без изменений.",
+                          bullets: ["Максимальная скорость", "Файл остаётся как есть"],
+                        },
+                        {
+                          mode: "light",
+                          icon: <ZoomIn className="w-4 h-4" />,
+                          title: "Лёгкая (авто-зум)",
+                          badge: "Рекомендуем",
+                          desc: "Мягкие изменения картинки и звука плюс микрозум.",
+                          bullets: [
+                            "Метаданные смартфона",
+                            "Микро-скорость, цвет и звук",
+                            "Микрозум в один проход",
+                          ],
+                        },
+                        {
+                          mode: "light_no_zoom",
+                          icon: <Crop className="w-4 h-4" />,
+                          title: "Лёгкая (без зума)",
+                          badge: "",
+                          desc: "То же самое, но рамка кадра и вебки остаётся точной.",
+                          bullets: [
+                            "Те же метаданные и звук",
+                            "Без зума: кадр не сдвигается",
+                            "Один проход",
+                          ],
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (draft.uniquify_mode || "off") === opt.mode;
+                      return (
                         <button
-                          key={q}
+                          key={opt.mode}
                           type="button"
-                          onClick={() => patch({ max_quality: q })}
-                          className={`px-3 py-2 rounded-lg border text-xs font-medium ${
-                            (draft.max_quality || "1080p") === q
-                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
+                          onClick={() =>
+                            patch({ uniquify_mode: opt.mode as StudioConfig["uniquify_mode"] })
+                          }
+                          className={`p-3 rounded-xl border text-left transition-colors ${
+                            active
+                              ? "bg-[#18181B] border-white/[0.2]"
+                              : "bg-[#09090B] border-white/[0.08] hover:border-white/[0.16]"
                           }`}
+                          aria-pressed={active}
                         >
-                          {q === "max" ? "Максимум" : q}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={active ? "text-[#F4F4F5]" : "text-[#A1A1AA]"}>{opt.icon}</span>
+                            {opt.badge && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#FAFAFA] text-[#09090B] text-[12.5px] font-medium">
+                                {opt.badge}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-2 text-[13px] font-medium text-[#F4F4F5]">{opt.title}</div>
+                          <div className="mt-1 text-[12.5px] text-[#9CA3AF] leading-relaxed">{opt.desc}</div>
+                          <ul className="mt-2 space-y-1">
+                            {opt.bullets.map((b) => (
+                              <li key={b} className="flex items-start gap-1.5 text-[12.5px] text-[#A1A1AA] leading-relaxed">
+                                <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#9CA3AF]" />
+                                <span>{b}</span>
+                              </li>
+                            ))}
+                          </ul>
                         </button>
-                      ))}
-                    </div>
+                      );
+                    })}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    <div>
-                      <div className="text-xs font-medium text-[#9CA3AF] mb-2">Лимит клипов за запуск</div>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {([
-                          { v: null, label: "Все" },
-                          { v: 10, label: "10" },
-                          { v: 20, label: "20" },
-                          { v: 50, label: "50" },
-                        ] as const).map((opt) => {
-                          const cur = draft.max_clips ?? null;
-                          return (
-                            <button
-                              key={String(opt.v)}
-                              type="button"
-                              onClick={() => patch({ max_clips: opt.v })}
-                              className={`px-2 py-2 rounded-lg border text-xs font-medium ${
-                                cur === opt.v
-                                  ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                                  : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                  <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4">
+                    <div className="text-[13px] font-medium text-[#F4F4F5]">Перед запуском</div>
+                    <dl className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
+                      {(
+                        [
+                          ["Кадр", cropModeLabel(draft.crop_mode)],
+                          ["Залипалка", retentionSummary(draft)],
+                          ["Субтитры", draft.sub_style || "Выкл"],
+                          ["Уникализация", uniquifyLabel(draft.uniquify_mode || "off")],
+                        ] as const
+                      ).map(([label, value]) => (
+                        <div key={label} className="flex items-baseline justify-between gap-3 border-b border-white/[0.06] pb-2 last:border-0 sm:last:border-0">
+                          <dt className="text-[13px] text-[#9CA3AF]">{label}</dt>
+                          <dd className="text-[13px] text-[#F4F4F5] text-right">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
 
-                    <div>
-                      <div className="text-xs font-medium text-[#9CA3AF] mb-2">Потоки рендера</div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {([
-                          { v: 1, label: "1 (стабильно)" },
-                          { v: 2, label: "2 (мощный ПК)" },
-                        ] as const).map((opt) => {
-                          const cur = draft.render_workers ?? 1;
-                          return (
-                            <button
-                              key={opt.v}
-                              type="button"
-                              onClick={() => patch({ render_workers: opt.v })}
-                              className={`px-2 py-2 rounded-lg border text-xs font-medium ${
-                                cur === opt.v
-                                  ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                                  : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      disabled={launching}
+                      onClick={() => void handleLaunch()}
+                      className="mt-4 w-full px-5 py-3 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[14px] font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                    >
+                      {launching ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : isRerender ? (
+                        <RefreshCw className="w-4 h-4" />
+                      ) : (
+                        <Play className="w-4 h-4 fill-current" />
+                      )}
+                      {isRerender
+                        ? `Перерендерить клипы (${targetClipCount})`
+                        : "Запустить скачивание и нарезку"}
+                    </button>
+                    {launchError && (
+                      <div className="mt-2 text-[13px] text-[#E5484D] leading-relaxed">{launchError}</div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1234,7 +1406,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
           {/* Right: Live 9:16 Preview */}
           <div className="p-6 bg-[#09090B] flex flex-col items-center justify-center">
-            <div className="text-xs font-medium text-[#9CA3AF] mb-3">Предпросмотр макета 9:16</div>
+            <div className="text-[13px] font-medium text-[#9CA3AF] mb-3">Предпросмотр макета 9:16</div>
             <ClipLivePreview
               config={draft}
               assets={effectiveAssets}
@@ -1255,13 +1427,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                   value={presetName}
                   onChange={(e) => setPresetName(e.target.value)}
                   placeholder="Название пресета"
-                  className="bg-[#09090B] border border-white/[0.12] rounded-lg px-3 py-1.5 text-xs text-[#F3F4F6] w-48"
+                  className="bg-[#09090B] border border-white/[0.12] rounded-lg px-3 py-1.5 text-[13px] text-[#F3F4F6] w-48"
                   autoFocus
                 />
                 <button
                   type="button"
                   onClick={() => void handleSavePreset()}
-                  className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-xs text-[#F3F4F6] inline-flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-[13px] text-[#F3F4F6] inline-flex items-center gap-1"
                 >
                   <Check className="w-3.5 h-3.5 text-[#F4F4F5]" />
                   Сохранить
@@ -1269,7 +1441,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setSavingPreset(false)}
-                  className="px-2 py-1.5 text-xs text-[#9CA3AF] hover:text-[#F3F4F6]"
+                  className="px-2 py-1.5 text-[13px] text-[#9CA3AF] hover:text-[#F3F4F6]"
                 >
                   Отмена
                 </button>
@@ -1278,7 +1450,7 @@ export const SetupWizardModal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setSavingPreset(true)}
-                className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
               >
                 <BookmarkPlus className="w-3.5 h-3.5 text-[#F4F4F5]" />
                 Сохранить как пресет
@@ -1294,7 +1466,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setPresetMenuOpen((v) => !v)}
-                    className="px-3 py-2 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.12] text-xs text-[#E4E4E7] inline-flex items-center gap-1.5 max-w-[200px] transition-colors"
+                    className="px-3 py-2 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.12] text-[13px] text-[#E4E4E7] inline-flex items-center gap-1.5 max-w-[200px] transition-colors"
                     title="Выбрать сохранённый или базовый пресет"
                   >
                     <span className="truncate">{activePreset ? activePreset.name : "Выбрать пресет"}</span>
@@ -1309,7 +1481,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                     <div className="absolute bottom-full left-0 mb-2 z-50 w-64 max-h-64 overflow-y-auto rounded-xl bg-[#141418] border border-white/[0.14] shadow-2xl p-1.5 space-y-1">
                       {userPresets.length > 0 && (
                         <>
-                          <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider text-[#71717A]">
+                          <div className="px-2 py-0.5 text-[12.5px] uppercase tracking-wider text-[#A1A1AA]">
                             Мои пресеты
                           </div>
                           {userPresets.map((p) => {
@@ -1319,7 +1491,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                 key={p.id}
                                 type="button"
                                 onClick={() => handleApplyPreset(p)}
-                                className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[13px] flex items-center justify-between gap-2 transition-colors ${
                                   selected
                                     ? "bg-[#222228] text-white font-medium"
                                     : "text-[#D4D4D8] hover:bg-white/[0.06]"
@@ -1334,7 +1506,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       )}
                       {builtinPresets.length > 0 && (
                         <>
-                          <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider text-[#71717A]">
+                          <div className="px-2 py-0.5 text-[12.5px] uppercase tracking-wider text-[#A1A1AA]">
                             Базовые пресеты
                           </div>
                           {builtinPresets.map((p) => {
@@ -1344,7 +1516,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                 key={p.id}
                                 type="button"
                                 onClick={() => handleApplyPreset(p)}
-                                className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[13px] flex items-center justify-between gap-2 transition-colors ${
                                   selected
                                     ? "bg-[#222228] text-white font-medium"
                                     : "text-[#D4D4D8] hover:bg-white/[0.06]"
@@ -1364,28 +1536,36 @@ export const SetupWizardModal: React.FC<Props> = ({
             })()}
 
             {presetSavedMsg && (
-              <span className="text-xs text-[#4CC38A]">{presetSavedMsg}</span>
+              <span className="text-[13px] text-[#4CC38A]">{presetSavedMsg}</span>
             )}
-            {launchError && <span className="text-xs text-[#E5484D]">{launchError}</span>}
+            {launchError && <span className="text-[13px] text-[#E5484D]">{launchError}</span>}
           </div>
 
-          <button
-            type="button"
-            disabled={launching}
-            onClick={() => void handleLaunch()}
-            className="px-5 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60"
-          >
-            {launching ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : isRerender ? (
-              <RefreshCw className="w-4 h-4" />
-            ) : (
-              <Play className="w-4 h-4 fill-current" />
+          <div className="flex items-center gap-2">
+            <span className="mr-1 text-[12.5px] text-[#9CA3AF] tabular-nums">
+              Шаг {stepIndex + 1} из {visibleSteps.length}
+            </span>
+            {stepIndex > 0 && (
+              <button
+                type="button"
+                onClick={() => setStep(visibleSteps[stepIndex - 1].id)}
+                className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-[#E4E4E7] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <ChevronRight className="w-4 h-4 rotate-180" />
+                Назад
+              </button>
             )}
-            {isRerender
-              ? `Перерендерить клипы (${targetClipCount})`
-              : "Запустить скачивание и нарезку"}
-          </button>
+            {!isLastStep && (
+              <button
+                type="button"
+                onClick={() => setStep(visibleSteps[stepIndex + 1].id)}
+                className="px-5 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+              >
+                Далее
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

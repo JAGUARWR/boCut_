@@ -37,9 +37,9 @@ const FALLBACK_CONFIG: StudioConfig = {
   webcam_locked: false,
   separator: false,
   sep_color: "white",
-  retention_enabled: true,
+  retention_enabled: false,
   retention_preset: "",
-  retention_video: "random",
+  retention_video: "",
   retention_videos: [],
   retention_height_pct: 50,
   audio_stream_index: null,
@@ -652,7 +652,7 @@ export default function App() {
 
   if (!sessionReady) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#09090B] text-xs text-[#71717A]">
+      <div className="h-screen w-screen flex items-center justify-center bg-[#09090B] text-[13px] text-[#A1A1AA]">
         Инициализация защищённой сессии boCut Studio…
       </div>
     );
@@ -1024,7 +1024,7 @@ export default function App() {
       />
 
       {publishNotice && (
-        <div className="fixed bottom-4 right-4 z-40 px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/[0.12] text-xs text-[#D4D4D8] shadow-2xl flex items-center gap-3">
+        <div className="fixed bottom-4 right-4 z-40 px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/[0.12] text-[13px] text-[#D4D4D8] shadow-2xl flex items-center gap-3">
           <span>{publishNotice}</span>
           <button
             type="button"

@@ -103,6 +103,7 @@ class TestV124FullRetention(unittest.TestCase):
             str(self.tmp / "src.mp4"),
             {
                 "layout": "full_retention",
+                "retention_enabled": True,
                 "retention_video": "random",
                 "retention_height_pct": 60,
             },
@@ -184,7 +185,7 @@ class TestV124FullRetention(unittest.TestCase):
 
         cfg40 = build_job_config(
             str(self.tmp / "src.mp4"),
-            {"ai_count": 40, "retention_videos": ["a.mp4", "b.mp4"]},
+            {"ai_count": 40, "retention_enabled": True, "retention_videos": ["a.mp4", "b.mp4"]},
             self.sysinfo,
             self.tmp / "out",
         )

@@ -84,13 +84,15 @@ class TestYoutubeFallbackChain(unittest.TestCase):
 
 class TestRetentionFeedback(unittest.TestCase):
     def test_default_base_preset_when_full_retention_and_empty(self):
-        cfg = config_bridge.merge_studio_config({"crop_mode": "full_retention", "retention_videos": []})
+        cfg = config_bridge.merge_studio_config(
+            {"crop_mode": "full_retention", "retention_enabled": True, "retention_videos": []}
+        )
         self.assertEqual(cfg["retention_preset"], config_bridge.DEFAULT_RETENTION_PRESET)
         self.assertEqual(cfg["retention_videos"], [config_bridge.DEFAULT_RETENTION_PRESET])
 
     def test_user_selection_is_preserved(self):
         cfg = config_bridge.merge_studio_config(
-            {"crop_mode": "full_retention", "retention_videos": ["my clip.mp4"]}
+            {"crop_mode": "full_retention", "retention_enabled": True, "retention_videos": ["my clip.mp4"]}
         )
         self.assertEqual(cfg["retention_videos"], ["my clip.mp4"])
 

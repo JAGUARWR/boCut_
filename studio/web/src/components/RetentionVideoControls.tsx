@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Eye, Trash2 } from "lucide-react";
+import React, { useRef, useState } from "react";
+import { Eye, Trash2, Upload } from "lucide-react";
 import { api } from "../api";
 import type { RetentionPreset, RetentionVideoItem, StudioConfig } from "../types";
 import { EMPTY_RETENTION, safeNum } from "../utils/configNorm";
@@ -29,7 +29,6 @@ function fmtSize(bytes: number): string {
 }
 
 export function RetentionVideoControls({
-  retentionVideo,
   retentionVideos,
   retentionHeightPct,
   retentions,
@@ -55,15 +54,15 @@ export function RetentionVideoControls({
     : [];
   const selectedSet = new Set(selectedList);
   const activePreviewKey = String(previewKey || "").trim();
+  const isOn = retentionEnabled !== false;
 
-  // Базовые стили идут первыми, чтобы встроенные залипалки было видно сразу.
+  // Сначала готовые стили, затем свои файлы: так видно, что доступно сразу.
   const items = [
     ...safePresets.map((p) => ({
       key: p.id,
       label: p.name,
       isPreset: true,
       size: 0,
-      accent: p.accent,
       hint: p.description,
     })),
     ...safeRetentions.map((r) => ({
@@ -71,20 +70,12 @@ export function RetentionVideoControls({
       label: r.name,
       isPreset: false,
       size: r.size,
-      accent: "",
       hint: "",
     })),
   ];
 
-  const firstPresetId = safePresets[0]?.id || "";
-  const selectedPresetId =
-    selectedList.find((name) => safePresets.some((p) => p.id === name)) ||
-    (safePresets.some((p) => p.id === retentionVideo) ? retentionVideo : "");
-
   const applySelection = (next: string[]) => {
     const presetId = next.find((name) => safePresets.some((p) => p.id === name)) || "";
-    // Выбор всегда перезаписывает оба поля: иначе старый пресет остаётся
-    // в приоритете после переключения на свои файлы (и наоборот).
     onChange({
       retention_videos: next,
       retention_preset: presetId,
@@ -99,21 +90,10 @@ export function RetentionVideoControls({
     );
   };
 
-  const selectAll = () => applySelection(items.map((r) => r.key));
-
   const clearAll = () => {
     onChange({ ...EMPTY_RETENTION });
     onPreviewChange?.("");
   };
-
-  // «Из коробки»: включили «Фулл + Залипалка» и ничего не выбрали — берём базовый стиль.
-  // После явного «Без залипалки» (retentionEnabled === false) не навязываем его снова.
-  useEffect(() => {
-    if (retentionEnabled === false) return;
-    if (cropMode !== "full_retention" || selectedList.length > 0 || !firstPresetId) return;
-    onChange({ retention_videos: [firstPresetId], retention_preset: firstPresetId, retention_enabled: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cropMode, selectedList.length, firstPresetId, retentionEnabled]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -164,47 +144,44 @@ export function RetentionVideoControls({
     }
   };
 
+  if (!isOn) {
+    return (
+      <div className={`${compact ? "p-3" : "p-4"} rounded-xl bg-[#09090B] border border-white/[0.08]`}>
+        <div className="text-[13px] text-[#9CA3AF] leading-relaxed">
+          Залипалка выключена. Нижняя часть кадра остаётся чистой, пока вы не включите её снова.
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`${
-        compact ? "p-3" : "p-4"
-      } rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3`}
+      className={`${compact ? "p-3" : "p-4"} rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-[#F3F4F6]">Залипалка (низ кадра)</span>
-          <span className="px-1.5 py-0.5 rounded bg-[#18181B] border border-white/[0.08] text-[10px] text-[#9CA3AF] tabular-nums">
-            Выбрано: {selectedList.length}
-          </span>
+        <div className="flex items-baseline gap-2">
+          <span className="text-[13px] font-medium text-[#F4F4F5]">Ролики залипалки</span>
+          <span className="text-[12.5px] text-[#9CA3AF] tabular-nums">Выбрано: {selectedList.length}</span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {items.length > 0 && (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={selectAll}
-                className="px-2 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[11px] text-[#9CA3AF] hover:text-[#F3F4F6] disabled:opacity-50"
-              >
-                Выбрать все
-              </button>
-              <button
-                type="button"
-                disabled={busy || selectedList.length === 0}
-                onClick={clearAll}
-                className="px-2 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[11px] text-[#9CA3AF] hover:text-[#F3F4F6] disabled:opacity-50"
-              >
-                Сбросить
-              </button>
-            </>
+            <button
+              type="button"
+              disabled={busy || selectedList.length === 0}
+              onClick={clearAll}
+              className="text-[12.5px] text-[#9CA3AF] hover:text-[#F4F4F5] disabled:opacity-40 transition-colors"
+            >
+              Сбросить
+            </button>
           )}
           <button
             type="button"
             disabled={busy}
             onClick={() => fileRef.current?.click()}
-            className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-xs text-[#F3F4F6] disabled:opacity-50"
+            className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#F4F4F5] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
           >
-            {uploadStatus || "Загрузить свои"}
+            <Upload className="w-3.5 h-3.5" />
+            {uploadStatus || "Загрузить своё"}
           </button>
           <input
             ref={fileRef}
@@ -218,117 +195,103 @@ export function RetentionVideoControls({
       </div>
 
       {items.length > 0 ? (
-        <div className="max-h-56 overflow-y-auto space-y-1 pr-1">
+        <div className="max-h-60 overflow-y-auto space-y-1 pr-1">
           {items.map((r) => {
             const checked = selectedSet.has(r.key);
             const isPreviewed = activePreviewKey === r.key;
             return (
-              <div
+              <label
                 key={r.key}
-                role="button"
-                tabIndex={0}
-                onClick={() => onPreviewChange?.(r.key)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onPreviewChange?.(r.key);
-                  }
-                }}
-                title={onPreviewChange ? "Нажмите на строку, чтобы открыть предпросмотр справа" : (r.hint || r.label)}
-                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
                   isPreviewed
-                    ? "bg-[#191E26] border-[#38BDF8]/55 ring-1 ring-[#38BDF8]/25 text-[#F3F4F6]"
+                    ? "bg-[#16181D] border-white/[0.2]"
                     : checked
-                    ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6] hover:border-white/[0.24]"
-                    : "bg-[#111113] border-white/[0.06] text-[#9CA3AF] hover:border-white/[0.14] hover:text-[#D4D4D8]"
+                    ? "bg-[#141416] border-white/[0.16] hover:border-white/[0.22]"
+                    : "bg-[#111113] border-white/[0.06] hover:border-white/[0.14]"
                 }`}
               >
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    aria-label={`Выбрать ${r.label} для рендера`}
-                    onClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => e.stopPropagation()}
-                    onChange={() => toggleItem(r.key)}
-                    className="rounded accent-[#E4E4E7] shrink-0 cursor-pointer"
-                  />
-                  <span
-                    className="shrink-0 px-1.5 py-0.5 rounded text-[9px] uppercase tracking-wide border"
-                    style={
-                      r.isPreset
-                        ? { borderColor: `${r.accent}55`, color: r.accent || "#9CA3AF" }
-                        : { borderColor: "rgba(255,255,255,0.12)", color: "#9CA3AF" }
-                    }
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  aria-label={`Выбрать ${r.label} для рендера`}
+                  onChange={() => toggleItem(r.key)}
+                  className="rounded accent-[#E4E4E7] shrink-0 cursor-pointer"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] text-[#F4F4F5] truncate">{r.label}</span>
+                  <span className="block text-[12.5px] text-[#9CA3AF] truncate">
+                    {r.isPreset ? "Готовый стиль" : `Свой файл${r.size ? ` · ${fmtSize(r.size)}` : ""}`}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onPreviewChange?.(r.key);
+                  }}
+                  title="Показать в предпросмотре"
+                  aria-label={`Показать ${r.label} в предпросмотре`}
+                  className={`p-1.5 rounded-md transition-colors ${
+                    isPreviewed
+                      ? "text-[#F4F4F5] bg-white/[0.08]"
+                      : "text-[#9CA3AF] hover:text-[#F4F4F5] hover:bg-white/[0.06]"
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                </button>
+                {!r.isPreset && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    title="Удалить залипалку"
+                    aria-label={`Удалить ${r.label}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void handleDelete(r.key);
+                    }}
+                    className="p-1.5 rounded-md text-[#9CA3AF] hover:text-[#F4F4F5] hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
                   >
-                    {r.isPreset ? "Базовая" : "Своя"}
-                  </span>
-                  <span className="text-xs truncate" title={r.hint || r.label}>
-                    {r.label}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {isPreviewed && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/30 text-[10px] text-[#7DD3FC]">
-                      <Eye className="w-3 h-3" />
-                      Превью
-                    </span>
-                  )}
-                  {!r.isPreset && (
-                    <span className="text-[10px] text-[#6B7280] tabular-nums">{fmtSize(r.size)}</span>
-                  )}
-                  {!r.isPreset && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      title="Удалить залипалку"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDelete(r.key);
-                      }}
-                      className="p-1 rounded hover:bg-white/[0.08] text-[#6B7280] hover:text-[#F3F4F6] disabled:opacity-50"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </label>
             );
           })}
         </div>
       ) : (
-        <div className="px-3 py-2.5 rounded-lg bg-[#111113] border border-dashed border-white/[0.08] text-[11px] text-[#6B7280]">
-          Нет доступных залипалок — нажмите «Загрузить свои» и выберите один или несколько видеофайлов.
+        <div className="px-3 py-2.5 rounded-lg bg-[#111113] border border-dashed border-white/[0.08] text-[13px] text-[#9CA3AF] leading-relaxed">
+          Пока нет ни стилей, ни своих файлов. Загрузите видео через «Загрузить своё».
         </div>
       )}
 
-      {selectedPresetId && (
-        <div className="text-[11px] text-[#6B7280]">
-          Базовый стиль для рендера: <span className="text-[#D4D4D8]">{selectedPresetId}</span>
+      {selectedList.length > 0 && (
+        <div className="space-y-1.5 pt-1">
+          <div className="flex items-center justify-between text-[13px] text-[#A1A1AA]">
+            <span>Высота залипалки</span>
+            <span className="tabular-nums text-[#F4F4F5]">{curPct}%</span>
+          </div>
+          <input
+            type="range"
+            min={35}
+            max={65}
+            step={1}
+            value={curPct}
+            onChange={(e) => onChange({ retention_height_pct: Number(e.target.value) })}
+            className="w-full accent-[#F3F4F6]"
+          />
+          <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+            Сверху ролик целиком, снизу — зацикленная залипалка со случайного момента. Можно комбинировать
+            готовые стили и свои файлы.
+          </p>
         </div>
       )}
 
-      <div className="space-y-1">
-        <div className="flex items-center justify-between text-[11px] text-[#9CA3AF]">
-          <span>Высота залипалки</span>
-          <span className="tabular-nums text-[#F3F4F6]">{curPct}%</span>
+      {err && <div className="text-[13px] text-[#E57373] leading-relaxed">{err}</div>}
+      {cropMode === "full_retention" && selectedList.length === 0 && (
+        <div className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+          Для раскладки «Фулл + залипалка» выберите хотя бы один ролик, иначе низ кадра останется пустым.
         </div>
-        <input
-          type="range"
-          min={35}
-          max={65}
-          step={1}
-          value={curPct}
-          onChange={(e) => onChange({ retention_height_pct: Number(e.target.value) })}
-          className="w-full accent-[#F3F4F6]"
-        />
-      </div>
-
-      {err && <div className="text-[11px] text-red-400">{err}</div>}
-      <p className="text-[11px] text-[#6B7280] leading-snug">
-        Сверху ролик целиком без обрезки, снизу — зацикленная залипалка со случайного момента. Базовые стили
-        и свои файлы можно комбинировать.
-      </p>
+      )}
     </div>
   );
 }

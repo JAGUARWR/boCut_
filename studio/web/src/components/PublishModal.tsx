@@ -159,14 +159,14 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
           {/* Instagram Account */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-slate-300">
+              <label className="text-[13px] font-medium text-slate-300">
                 📸 Instagram Reels (Zernio)
               </label>
               <button
                 type="button"
                 disabled={loadingAccs}
                 onClick={() => loadAccounts(true)}
-                className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 transition"
+                className="flex items-center gap-1 text-[13px] text-slate-400 hover:text-slate-200 transition"
               >
                 <RefreshCw className={`w-3 h-3 ${loadingAccs ? "animate-spin" : ""}`} />
                 Обновить аккаунты
@@ -176,7 +176,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
             {accounts.length > 0 ? (
               <div className="space-y-1.5">
                 {accounts.length === 1 ? (
-                  <div className="p-2.5 rounded-xl border bg-[#18181B] border-white/[0.12] text-white flex items-center justify-between text-xs">
+                  <div className="p-2.5 rounded-xl border bg-[#18181B] border-white/[0.12] text-white flex items-center justify-between text-[13px]">
                     <span className="font-semibold">
                       📸 @{accounts[0].username || accounts[0].display_name}
                     </span>
@@ -186,7 +186,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
                   <select
                     value={accountId}
                     onChange={(e) => setAccountId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.12] text-xs text-slate-100 outline-none"
+                    className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.12] text-[13px] text-slate-100 outline-none"
                   >
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -197,7 +197,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
                 )}
               </div>
             ) : (
-              <div className="p-3 rounded-xl border border-white/[0.12] bg-[#18181B] text-xs text-[#D4D4D8] flex items-center justify-between gap-2">
+              <div className="p-3 rounded-xl border border-white/[0.12] bg-[#18181B] text-[13px] text-[#D4D4D8] flex items-center justify-between gap-2">
                 <span>
                   {accountsErr || "Instagram-аккаунт не подключён в Zernio. Добавьте ZERNIO_API_KEY в Настройках."}
                 </span>
@@ -208,7 +208,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
                       onClose();
                       onOpenSettings();
                     }}
-                    className="shrink-0 px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#18181B] border border-white/[0.12] text-[11px] font-medium text-[#D4D4D8] transition"
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#18181B] border border-white/[0.12] text-[13px] font-medium text-[#D4D4D8] transition"
                   >
                     Настройки Zernio
                   </button>
@@ -216,7 +216,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
               </div>
             )}
 
-            <p className="text-[11px] text-slate-400 leading-relaxed">
+            <p className="text-[13px] text-slate-400 leading-relaxed">
               💡 YouTube Shorts и TikTok лучше загружать вручную (напрямую через приложение/студию) — так алгоритмы дают максимальные просмотры.
             </p>
           </div>
@@ -224,14 +224,14 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
           {/* Caption */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-slate-300">
+              <label className="text-[13px] font-medium text-slate-300">
                 Описание и хэштеги Reels
               </label>
               <button
                 type="button"
                 disabled={genLoading}
                 onClick={handleGenerateCaption}
-                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-[#F4F4F5] transition disabled:opacity-50"
+                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[13px] bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-[#F4F4F5] transition disabled:opacity-50"
               >
                 {genLoading ? (
                   <Loader2 className="w-3 h-3 animate-spin" />
@@ -246,20 +246,20 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
               placeholder="Текст подписи и #reels #тренды"
-              className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] text-xs text-slate-100 outline-none resize-none"
+              className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] text-[13px] text-slate-100 outline-none resize-none"
             />
           </div>
 
           {/* Publish Timing */}
           <div className="space-y-2 pt-1 border-t border-white/[0.07]">
-            <label className="text-xs font-medium text-slate-300 block">
+            <label className="text-[13px] font-medium text-slate-300 block">
               Когда опубликовать
             </label>
             <div className="grid grid-cols-2 gap-1.5 bg-[#09090B] p-1 rounded-xl border border-white/[0.07]">
               <button
                 type="button"
                 onClick={() => setMode("now")}
-                className={`py-1.5 rounded-lg text-xs font-medium transition ${
+                className={`py-1.5 rounded-lg text-[13px] font-medium transition ${
                   mode === "now"
                     ? "bg-[#18181B] text-white"
                     : "text-slate-400 hover:text-slate-200"
@@ -270,7 +270,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
               <button
                 type="button"
                 onClick={() => setMode("schedule")}
-                className={`py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition ${
+                className={`py-1.5 rounded-lg text-[13px] font-medium flex items-center justify-center gap-1.5 transition ${
                   mode === "schedule"
                     ? "bg-[#FAFAFA] text-[#09090B]"
                     : "text-slate-400 hover:text-slate-200"
@@ -295,7 +295,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
                       key={p.label}
                       type="button"
                       onClick={() => setScheduleInput(p.value())}
-                      className="px-2.5 py-1 rounded-lg text-[11px] bg-[#1A1E2B] hover:bg-[#252C40] border border-[#2B3248] text-slate-200 transition"
+                      className="px-2.5 py-1 rounded-lg text-[13px] bg-[#1A1E2B] hover:bg-[#252C40] border border-[#2B3248] text-slate-200 transition"
                     >
                       {p.label}
                     </button>
@@ -305,7 +305,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
                   type="datetime-local"
                   value={scheduleInput}
                   onChange={(e) => setScheduleInput(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] text-xs text-slate-100 outline-none"
+                  className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] text-[13px] text-slate-100 outline-none"
                 />
               </div>
             )}
@@ -313,9 +313,9 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
 
           {clip.published && clip.published.length > 0 && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] px-3 py-2 space-y-1">
-              <div className="text-[11px] font-medium text-slate-400">История публикаций клипа:</div>
+              <div className="text-[13px] font-medium text-slate-400">История публикаций клипа:</div>
               {clip.published.map((rec, idx) => (
-                <div key={idx} className="text-[11px] text-slate-300 flex items-center justify-between">
+                <div key={idx} className="text-[13px] text-slate-300 flex items-center justify-between">
                   <span>{rec.platforms.join(" + ")}</span>
                   <span className="text-slate-400">
                     {rec.scheduled_at
@@ -328,7 +328,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
           )}
 
           {error && (
-            <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
+            <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
               {error}
             </div>
           )}
@@ -339,7 +339,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
+            className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
           >
             Отмена
           </button>
@@ -347,7 +347,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
             type="button"
             disabled={submitting}
             onClick={handleSubmit}
-            className={`flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold text-white transition disabled:opacity-50 ${
+            className={`flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-semibold text-white transition disabled:opacity-50 ${
               mode === "schedule"
                 ? "bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B]"
                 : "bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B]"

@@ -190,7 +190,7 @@ export const StreamersView: React.FC<Props> = ({
               <Radio className="w-5 h-5 text-[#F4F4F5]" />
               📡 Отслеживание стримеров
             </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-[13px] text-slate-400 mt-0.5">
               Автоматическая проверка новых VOD на YouTube и Twitch с постановкой в единую очередь нарезки
             </p>
           </div>
@@ -198,7 +198,7 @@ export const StreamersView: React.FC<Props> = ({
             type="button"
             disabled={checkingAll || streamers.length === 0}
             onClick={handleCheckAll}
-            className="px-3.5 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-45 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+            className="px-3.5 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-45 text-[13px] font-semibold inline-flex items-center gap-1.5 transition"
           >
             {checkingAll ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -210,12 +210,12 @@ export const StreamersView: React.FC<Props> = ({
         </div>
 
         {error && (
-          <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-4 py-2.5 text-xs text-[#E57373]">
+          <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-4 py-2.5 text-[13px] text-[#E57373]">
             {error}
           </div>
         )}
         {notice && (
-          <div className="rounded-xl bg-[#18181B] border border-white/[0.12] px-4 py-2.5 text-xs text-[#D4D4D8]">
+          <div className="rounded-xl bg-[#18181B] border border-white/[0.12] px-4 py-2.5 text-[13px] text-[#D4D4D8]">
             {notice}
           </div>
         )}
@@ -225,13 +225,13 @@ export const StreamersView: React.FC<Props> = ({
           onSubmit={handleAdd}
           className="rounded-2xl bg-[#111113] border border-white/[0.07] p-4 space-y-3.5"
         >
-          <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <div className="text-[13px] font-semibold text-slate-200 flex items-center gap-1.5">
             <Plus className="w-3.5 h-3.5 text-[#F4F4F5]" />
             Добавить стримера
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-2">
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-[13px] text-slate-400 mb-1">
                 Ссылка на канал (YouTube @handle/channel или Twitch)
               </label>
               <input
@@ -240,11 +240,11 @@ export const StreamersView: React.FC<Props> = ({
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://www.twitch.tv/streamer или https://www.youtube.com/@channel"
-                className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white focus:outline-none focus:border-white/[0.16]"
+                className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white focus:outline-none focus:border-white/[0.16]"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-[13px] text-slate-400 mb-1">
                 Имя (необязательно)
               </label>
               <input
@@ -252,18 +252,18 @@ export const StreamersView: React.FC<Props> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Автоопределение"
-                className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white focus:outline-none focus:border-white/[0.16]"
+                className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white focus:outline-none focus:border-white/[0.16]"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Базовый пресет</label>
+              <label className="block text-[13px] text-slate-400 mb-1">Базовый пресет</label>
               <select
                 value={selectedPresetId}
                 onChange={(e) => handleSelectPreset(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
               >
                 <option value="__current__">Текущие из Студии</option>
                 {presets.map((p) => (
@@ -274,7 +274,7 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Компоновка 9:16</label>
+              <label className="block text-[13px] text-slate-400 mb-1">Компоновка 9:16</label>
               <select
                 value={cropMode}
                 onChange={(e) => {
@@ -282,7 +282,7 @@ export const StreamersView: React.FC<Props> = ({
                   setCropMode(mode);
                   if (!isRetentionMode(mode)) setRetentionPreset("");
                 }}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
               >
                 <option value="split">Сплит + Вебка</option>
                 <option value="auto">Умный кроп</option>
@@ -292,11 +292,11 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Баннер</label>
+              <label className="block text-[13px] text-slate-400 mb-1">Баннер</label>
               <select
                 value={bannerFile}
                 onChange={(e) => setBannerFile(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
               >
                 <option value="">Без баннера</option>
                 {banners.map((b) => (
@@ -307,12 +307,12 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Залипалка низ</label>
+              <label className="block text-[13px] text-slate-400 mb-1">Залипалка низ</label>
               <select
                 value={isRetentionMode(cropMode) ? retentionPreset : ""}
                 disabled={!isRetentionMode(cropMode)}
                 onChange={(e) => setRetentionPreset(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white disabled:opacity-40"
+                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white disabled:opacity-40"
               >
                 <option value="">Без залипалки</option>
                 {retentions.map((r) => (
@@ -323,7 +323,7 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Клипов / Интервал</label>
+              <label className="block text-[13px] text-slate-400 mb-1">Клипов / Интервал</label>
               <div className="flex gap-1.5">
                 <input
                   type="number"
@@ -332,13 +332,13 @@ export const StreamersView: React.FC<Props> = ({
                   value={clipCount}
                   onChange={(e) => setClipCount(Number(e.target.value) || 5)}
                   title="Количество клипов"
-                  className="w-1/2 px-2 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white"
+                  className="w-1/2 px-2 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
                 />
                 <select
                   value={intervalMin}
                   onChange={(e) => setIntervalMin(Number(e.target.value))}
                   title="Интервал проверки (мин)"
-                  className="w-1/2 px-2 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white"
+                  className="w-1/2 px-2 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
                 >
                   <option value={15}>15м</option>
                   <option value={30}>30м</option>
@@ -350,7 +350,7 @@ export const StreamersView: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-[13px] text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={autoStart}
@@ -362,7 +362,7 @@ export const StreamersView: React.FC<Props> = ({
             <button
               type="submit"
               disabled={adding || !url.trim()}
-              className="px-4 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-45 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+              className="px-4 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-45 text-[13px] font-semibold inline-flex items-center gap-1.5 transition"
             >
               {adding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
               Добавить стримера
@@ -372,9 +372,9 @@ export const StreamersView: React.FC<Props> = ({
 
         {/* Streamers cards */}
         {loading ? (
-          <div className="py-12 text-center text-xs text-slate-500">Загрузка списка стримеров…</div>
+          <div className="py-12 text-center text-[13px] text-slate-500">Загрузка списка стримеров…</div>
         ) : streamers.length === 0 ? (
-          <div className="rounded-2xl bg-[#111113] border border-white/[0.07] p-10 text-center text-xs text-slate-500">
+          <div className="rounded-2xl bg-[#111113] border border-white/[0.07] p-10 text-center text-[13px] text-slate-500">
             Пока нет отслеживаемых каналов. Добавьте ссылку на YouTube- или Twitch-стримера выше.
           </div>
         ) : (
@@ -392,7 +392,7 @@ export const StreamersView: React.FC<Props> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase ${
+                          className={`text-[12.5px] px-2 py-0.5 rounded-full font-semibold uppercase ${
                             st.platform === "twitch"
                               ? "bg-white/[0.06] text-[#9CA3AF] border border-white/[0.12]"
                               : "bg-red-500/15 text-[#E57373] border border-white/[0.07]"
@@ -402,12 +402,12 @@ export const StreamersView: React.FC<Props> = ({
                         </span>
                         <h3 className="text-sm font-semibold text-white truncate">{st.name}</h3>
                         {st.new_vod_found && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#18181B] text-[#D4D4D8] border border-white/[0.12] font-semibold">
+                          <span className="text-[12.5px] px-2 py-0.5 rounded-full bg-[#18181B] text-[#D4D4D8] border border-white/[0.12] font-semibold">
                             🆕 Найден новый стрим
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500 truncate mt-0.5">{st.url}</div>
+                      <div className="text-[13px] text-slate-500 truncate mt-0.5">{st.url}</div>
                     </div>
                     <button
                       type="button"
@@ -420,7 +420,7 @@ export const StreamersView: React.FC<Props> = ({
                     </button>
                   </div>
 
-                  <div className="rounded-xl bg-[#09090B] border border-white/[0.07] px-3 py-2 text-[11px] space-y-1">
+                  <div className="rounded-xl bg-[#09090B] border border-white/[0.07] px-3 py-2 text-[13px] space-y-1">
                     <div className="text-slate-300 truncate">
                       Последний VOD:{" "}
                       <span className="text-slate-200 font-medium">
@@ -444,7 +444,7 @@ export const StreamersView: React.FC<Props> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                    <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={st.auto_start}
@@ -459,7 +459,7 @@ export const StreamersView: React.FC<Props> = ({
                         type="button"
                         disabled={busy}
                         onClick={() => handleCheckOne(st.id)}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-[11px] text-slate-200 inline-flex items-center gap-1"
+                        className="px-2.5 py-1.5 rounded-lg bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-[13px] text-slate-200 inline-flex items-center gap-1"
                       >
                         {busy ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -472,7 +472,7 @@ export const StreamersView: React.FC<Props> = ({
                         type="button"
                         disabled={busy}
                         onClick={() => handleCutLatest(st.id)}
-                        className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[11px] font-semibold inline-flex items-center gap-1"
+                        className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1"
                       >
                         <Play className="w-3 h-3 fill-current" />
                         ▶ Нарезать новый
