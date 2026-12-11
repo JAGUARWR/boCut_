@@ -1655,6 +1655,7 @@ class JobManager:
                     retention_videos=list(job_cfg.retention_videos or []),
                     retention_height_pct=job_cfg.retention_height_pct,
                     retention_enabled=job_cfg.retention_enabled,
+                    uniquify_mode=job_cfg.uniquify_mode,
                 )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
             final = preview_dir / filename
@@ -2078,6 +2079,7 @@ class JobManager:
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
                 "subtitle_y_pct",
                 "retention_enabled", "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
+                "uniquify_mode",
                 "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
                 "hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
                 "hook_text_color", "hook_bg_style", "hook_bg_color", "hook_bg_opacity",
@@ -2268,6 +2270,8 @@ class JobManager:
                 retention_video=job_cfg.retention_video,
                 retention_videos=list(job_cfg.retention_videos or []),
                 retention_height_pct=job_cfg.retention_height_pct,
+                retention_enabled=job_cfg.retention_enabled,
+                uniquify_mode=job_cfg.uniquify_mode,
                 on_crop_path=_on_crop,
                 measured_loudness_list=[cached_loudness] if cached_loudness is not None else None,
                 on_measured_loudness=_on_loud,

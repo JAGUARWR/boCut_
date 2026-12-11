@@ -669,6 +669,26 @@ export const ClipEditorModal: React.FC<Props> = ({
                     </select>
                   </div>
                   )}
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Уникализация</label>
+                    <select
+                      value={String(overrides.uniquify_mode ?? globalConfig.uniquify_mode ?? "off")}
+                      onChange={(e) =>
+                        setOverrides((prev) => ({
+                          ...prev,
+                          uniquify_mode: e.target.value as StudioConfig["uniquify_mode"],
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 rounded-lg bg-[#111113] border border-white/[0.07] text-xs text-slate-100"
+                    >
+                      <option value="off">Выкл</option>
+                      <option value="light">Лёгкая (с авто-зумом)</option>
+                      <option value="light_no_zoom">Лёгкая (без зума)</option>
+                    </select>
+                    <p className="mt-1 text-[10px] text-slate-500 leading-snug">
+                      Меняет метаданные под смартфон, микро-скорость, цвет и звук в один проход — почти не нагружает ПК
+                    </p>
+                  </div>
                 </div>
 
                 {previewConfig.sub_style !== "Выкл" && (() => {
