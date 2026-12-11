@@ -16,6 +16,10 @@ from studio.server.config_bridge import build_job_config
 
 
 class TestUniquifierPlan(unittest.TestCase):
+    @staticmethod
+    def _with_plan(plan: uniquifier.UniquifyPlan, **overrides):
+        return uniquifier.UniquifyPlan(**{**plan.__dict__, **overrides})
+
     def test_off_does_not_change_command_at_all(self) -> None:
         base = processor.build_command(
             "ffmpeg", "in.mp4", Segment(0.0, 5.0), "out.mp4", "blur", "libx264"
@@ -97,6 +101,35 @@ class TestUniquifierPlan(unittest.TestCase):
             self.assertIn("[u_pre]", graph)
             self.assertIn("fps=30000/1001", graph)
 
+    def test_subtitles_after_setpts_and_zoom(self) -> None:
+        plan = uniquifier.make_plan("light", 60.0, seed=21)
+        assert plan is not None
+        graph = processor.build_filter_complex(
+            "blur", None, subtitles="C:/tmp/sub.ass", uniquify=plan
+        )
+        self.assertIn("ass=", graph)
+        ass_pos = graph.index("ass=")
+        self.assertGreater(ass_pos, graph.index(f"setpts=PTS/{plan.speed:.5f}"))
+        self.assertGreater(ass_pos, graph.index("fps=30000/1001"))
+        self.assertGreater(ass_pos, graph.index("drawgrid="))
+        self.assertGreater(ass_pos, graph.index("crop=1080:1920:x="))
+
+    def test_slowdown_output_t_uses_speed(self) -> None:
+        plan = uniquifier.make_plan("light", 10.0, seed=2)
+        assert plan is not None
+        plan = self._with_plan(
+            plan, trim_start=0.1, trim_end=0.1, speed=0.97, source_duration=10.0
+        )
+        cmd = processor.build_command(
+            "ffmpeg", "in.mp4", Segment(0.0, 10.0), "out.mp4", "blur", "libx264",
+            uniquify_plan=plan,
+        )
+        t_idx = len(cmd) - 1 - cmd[::-1].index("-t")
+        t_val = float(cmd[t_idx + 1])
+        trimmed = 10.0 - 0.1 - 0.1
+        self.assertGreater(t_val, trimmed)
+        self.assertAlmostEqual(t_val, trimmed / 0.97 + 0.05, places=3)
+
 
 class TestAssAdjust(unittest.TestCase):
     ASS = (
@@ -164,6 +197,7 @@ class TestConfigBridgeAndFfmpeg(unittest.TestCase):
             [
                 ffprobe, "-v", "error", "-show_entries",
                 "stream=codec_type,codec_name,avg_frame_rate,r_frame_rate,sample_rate,channels",
+                "-show_entries", "format=duration",
                 "-show_entries", "format_tags=make,model,software,creation_time,encoder",
                 "-of", "json", str(path),
             ],
@@ -228,3 +262,28 @@ class TestConfigBridgeAndFfmpeg(unittest.TestCase):
                 self.assertIn(plan.creation_time, tags.get("creation_time", ""))
                 self.assertFalse(tags.get("encoder", "").startswith("Lavf"))
                 self.assertEqual(list(root.glob("*.ass")), [])
+
+            slow = uniquifier.make_plan("light", 3.0, seed=321)
+            assert slow is not None
+            slow = uniquifier.UniquifyPlan(
+                **{
+                    **slow.__dict__,
+                    "trim_start": 0.06,
+                    "trim_end": 0.06,
+                    "speed": 0.97,
+                    "source_duration": 3.0,
+                }
+            )
+            slow_out = root / "out_slow.mp4"
+            slow_cmd = processor.build_command(
+                ffmpeg, src, Segment(0.0, 3.0), slow_out, "blur", "libx264",
+                uniquify_plan=slow,
+            )
+            slow_run = subprocess.run(slow_cmd, capture_output=True, text=True, timeout=180)
+            self.assertEqual(slow_run.returncode, 0, slow_run.stderr[-1200:])
+            slow_meta = self._ffprobe_json(ffprobe, slow_out)
+            trimmed = 3.0 - slow.trim_start - slow.trim_end
+            expected = trimmed / slow.speed
+            self.assertGreaterEqual(
+                float(slow_meta["format"]["duration"]) + 0.1, expected
+            )

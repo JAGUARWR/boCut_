@@ -728,18 +728,19 @@ def build_filter_complex(
         parts.append(f"{last}{pre}[u_pre]")
         last = "[u_pre]"
 
+    # Скорость/FPS — ДО субтитров: ASS уже пересчитан в шкалу
+    # (t - trim_start) / speed, значит и кадры, и события должны жить в ней.
+    if post:
+        parts.append(f"{last}{post}[u_post]")
+        last = "[u_post]"
+
     if subtitles:
         ass = f"{last}ass={_escape_filter_path(subtitles)}"
         if fonts_dir:
             ass += f":fontsdir={_escape_filter_path(fonts_dir)}"
-        if post:
-            ass += f",{post}"
         parts.append(f"{ass},format=yuv420p[vout]")
     else:
-        if post:
-            parts.append(f"{last}{post},format=yuv420p[vout]")
-        else:
-            parts.append(f"{last}format=yuv420p[vout]")
+        parts.append(f"{last}format=yuv420p[vout]")
     return ";".join(parts)
 
 
@@ -1070,9 +1071,12 @@ def build_command(
     if plain_af and not mix_audio and not has_censor and not pause_mode:
         args += ["-af", plain_af]
     base_duration = segment.duration
-    if plan is not None and plan.active:
-        base_duration = max(0.1, base_duration - plan.trim_start - plan.trim_end)
     out_duration = base_duration + banner_dur
+    if plan is not None and plan.active:
+        trimmed = max(0.1, base_duration - plan.trim_start - plan.trim_end)
+        # trim/atrim уже точно ограничивают потоки. Выходной -t должен быть
+        # в шкале после setpts= PTS/speed, иначе замедленный клип обрежется.
+        out_duration = trimmed / max(0.01, plan.speed) + banner_dur + 0.05
     args += uniquifier.metadata_args(plan)
     args += [
         "-pix_fmt", "yuv420p",
