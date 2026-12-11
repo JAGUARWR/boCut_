@@ -383,6 +383,23 @@ def resolve_whisper_model(
     return "large-v3-turbo" if vram >= 6000 else "small"
 
 
+_OOM_MARKERS = (
+    "out of memory",
+    "outofmemory",
+    "cuda out of memory",
+    "failed to allocate",
+    "insufficient memory",
+    "not enough memory",
+    "недостаточно памяти",
+)
+
+
+def is_oom_error(exc: BaseException | str) -> bool:
+    """Реальный OOM (а не любая CUDA-ошибка) — только он разрешает понижение модели."""
+    low = str(exc or "").lower()
+    return any(marker in low for marker in _OOM_MARKERS)
+
+
 def _is_valid_model_dir(model_dir: Path) -> bool:
     """Целостность модели: model.bin > 10 МБ, config.json и tokenizer.json на месте."""
     bin_path = model_dir / "model.bin"
@@ -1490,6 +1507,7 @@ def _transcribe_with_whisper_cpp_vulkan(
         raise RuntimeError("whisper-cli.exe (Vulkan) не установлен")
 
     eff_model = resolve_whisper_model(model_size, cuda_available=True)
+    log(f"Модель речи: {eff_model} (Vulkan, whisper.cpp)")
     if progress:
         progress(f"Подготовка GGML-модели ({eff_model}) для Vulkan…", 0.01)
 
@@ -1735,6 +1753,10 @@ def transcribe_words(
             compute_type = "int8"
     if not using_mock:
         model_size = resolve_whisper_model(model_size, cuda_available=(device == "cuda"))
+        log(
+            f"Модель речи: {model_size} "
+            f"({'CUDA' if device == 'cuda' else 'CPU'}, {compute_type})"
+        )
     cache_key = (model_size, device, compute_type, int(cpu_threads))
     active_device = device
 
@@ -1909,10 +1931,13 @@ def transcribe_words(
                         progress=progress, cancel_event=cancel_event,
                     )
                     _MODELS[cache_key] = model
-            except WhisperDownloadError:
+            except WhisperDownloadError as exc:
                 if model_size != "large-v3-turbo":
                     raise
-                log("⚠️ Не удалось скачать Whisper large-v3-turbo — откатываюсь на 'small'…")
+                log(
+                    f"⚠️ Не удалось скачать Whisper large-v3-turbo ({exc}) — "
+                    "откатываюсь на 'small'…"
+                )
                 model_size = "small"
                 cache_key = (model_size, device, compute_type, int(cpu_threads))
                 model = _load_whisper_model(
@@ -1921,8 +1946,11 @@ def transcribe_words(
                 )
                 _MODELS[cache_key] = model
             except Exception as exc:
-                if model_size == "large-v3-turbo" and ("out of memory" in str(exc).lower() or "cuda" in str(exc).lower()):
-                    log(f"⚠️ Сбой large-v3-turbo ({exc}) — откатываюсь на 'small'…")
+                if model_size in ("large-v3-turbo", "medium") and is_oom_error(exc):
+                    log(
+                        f"⚠️ Модель {model_size} не поместилась в VRAM ({exc}) — "
+                        "откатываюсь на 'small'…"
+                    )
                     model_size = "small"
                     cache_key = (model_size, device, compute_type, int(cpu_threads))
                     model = _load_whisper_model(
@@ -1957,8 +1985,11 @@ def transcribe_words(
             # Обязательно освобождаем GPU-модель до загрузки CPU-копии: иначе
             # VRAM/RAM заняты обеими моделями, а на длинном VOD это добивает OOM.
             model = _release_model(model, cache_key)
-            if model_size == "large-v3-turbo" and "out of memory" in str(exc).lower():
-                log("⚠️ CUDA out of memory на large-v3-turbo — откатываюсь на 'small'…")
+            if model_size in ("large-v3-turbo", "medium") and is_oom_error(exc):
+                log(
+                    f"⚠️ CUDA out of memory на {model_size} ({exc}) — "
+                    "откатываюсь на 'small'…"
+                )
                 model_size = "small"
                 active_device = "cuda"
                 cache_key = (model_size, "cuda", compute_type, int(cpu_threads))

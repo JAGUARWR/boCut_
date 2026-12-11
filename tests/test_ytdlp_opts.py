@@ -173,7 +173,8 @@ class TestProbeFormatSelection(unittest.TestCase):
             with self.assertRaises(downloader.YouTubeAuthRequiredError) as ctx:
                 downloader._probe_video_source("https://youtu.be/x", lambda _m: None)
         self.assertEqual(ctx.exception.code, "youtube_auth_required")
-        self.assertIn("проверку на бота", str(ctx.exception))
+        self.assertIn("ограничил загрузку", str(ctx.exception))
+        self.assertIn("прокси", str(ctx.exception))
 
 
 class TestYoutubeBypassAndCookies(unittest.TestCase):
@@ -444,8 +445,8 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
                 with self.assertRaises(downloader.YouTubeAuthRequiredError) as ctx:
                     downloader.download_video("https://www.youtube.com/watch?v=bot456", tmp_dir, tmp_dir)
 
-            self.assertIn("Войти в YouTube", str(ctx.exception))
-            self.assertIn("Chrome/Edge", str(ctx.exception))
+            self.assertIn("ограничил загрузку", str(ctx.exception))
+            self.assertIn("прокси", str(ctx.exception))
             # Chrome/Edge/Brave не должны подставляться в Level 2 на Windows
             self.assertEqual(len(seen_opts), 3)  # initial(edge) -> no_browser -> level1(tv,android_vr)
 

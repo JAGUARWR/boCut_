@@ -13,8 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from core import downloader, processor, source_cache, transcriber
+from core import downloader, hardware, processor, source_cache, transcriber
 from studio.server import media_loader
+from studio.server.config_bridge import build_job_config
 
 
 class TestYouTubeMediaLoader(unittest.TestCase):
@@ -353,6 +354,123 @@ class TestInstaller(unittest.TestCase):
 
         general = next(ln for ln in iss.splitlines() if "recursesubdirs createallsubdirs" in ln)
         self.assertIn('Excludes: "*.bin"', general)
+
+
+class TestWhisperModelSelection(unittest.TestCase):
+    def _job(self, studio_cfg, overrides=None):
+        with tempfile.TemporaryDirectory() as td:
+            return build_job_config(
+                "src.mp4",
+                studio_cfg,
+                SimpleNamespace(ffmpeg="ffmpeg", ffprobe="ffprobe", encoder="libx264", hardware=None),
+                Path(td) / "out",
+                overrides=overrides,
+            )
+
+    def test_settings_model_beats_default_preset_small(self) -> None:
+        # Пресет/черновик по умолчанию несёт sub_model="small", но в Настройках
+        # явно выбрана large-v3-turbo — она и должна уйти в JobConfig.
+        with mock.patch.dict(os.environ, {"WHISPER_MODEL": "large-v3-turbo"}):
+            job = self._job(
+                {
+                    "sub_model": "small",
+                    "crop_mode": "split",
+                    "retention_preset": "ring_escape",
+                }
+            )
+        self.assertEqual(job.sub_model, "large-v3-turbo")
+
+    def test_non_default_preset_model_still_wins(self) -> None:
+        with mock.patch.dict(os.environ, {"WHISPER_MODEL": "large-v3-turbo"}):
+            job = self._job({"sub_model": "medium"})
+        self.assertEqual(job.sub_model, "medium")
+
+    def test_explicit_override_wins_over_settings(self) -> None:
+        with mock.patch.dict(os.environ, {"WHISPER_MODEL": "small"}):
+            job = self._job({"sub_model": "small"}, overrides={"sub_model": "large-v3-turbo"})
+        self.assertEqual(job.sub_model, "large-v3-turbo")
+
+    def test_explicit_large_model_is_not_downgraded_on_4gb_vram(self) -> None:
+        self.assertEqual(
+            transcriber.resolve_whisper_model(
+                "large-v3-turbo", cuda_available=True, vram_mb=4096
+            ),
+            "large-v3-turbo",
+        )
+        self.assertEqual(
+            transcriber.resolve_whisper_model("medium", cuda_available=True, vram_mb=4096),
+            "medium",
+        )
+
+    def test_explicit_large_model_uses_cuda_on_4gb_in_job_config(self) -> None:
+        hw = hardware.HardwareProfile(
+            cpu_name="CPU",
+            cpu_physical_cores=4,
+            cpu_logical_cores=8,
+            ram_total_gb=16.0,
+            ram_available_gb=8.0,
+            encoders=["h264_nvenc", "libx264"],
+            whisper_cuda_ok=True,
+            gpu_vram_total_gb=4.0,
+        )
+        sysinfo = SimpleNamespace(
+            ffmpeg="ffmpeg", ffprobe="ffprobe", encoder="h264_nvenc", hardware=hw
+        )
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(
+            os.environ, {"WHISPER_MODEL": "large-v3-turbo", "PERFORMANCE_MODE": "auto"}
+        ):
+            job = build_job_config(
+                "src.mp4",
+                {"sub_model": "small"},
+                sysinfo,
+                Path(td) / "out",
+            )
+        self.assertEqual(job.sub_model, "large-v3-turbo")
+        self.assertEqual(job.whisper_device, "cuda")
+        self.assertEqual(job.whisper_compute, "int8_float16")
+
+    def test_oom_on_large_model_falls_back_to_small_with_log(self) -> None:
+        class _FakeModel:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def transcribe(self, media, **kwargs):
+                self.calls += 1
+                seg = SimpleNamespace(
+                    end=5.0, words=[SimpleNamespace(word="ok", start=1.0, end=1.4)]
+                )
+                return [seg], SimpleNamespace(duration=5.0, language="ru", language_probability=0.9)
+
+        fake = _FakeModel()
+        logs: list[str] = []
+
+        def _load(_cls, model_size, _device, _compute, _threads, _log, **_kw):
+            if model_size == "large-v3-turbo":
+                raise RuntimeError("CUDA out of memory. Tried to allocate 2.0 GiB")
+            return fake
+
+        with (
+            mock.patch.dict(transcriber._MODELS, {}, clear=True),
+            mock.patch.object(transcriber, "_cuda_runtime_problem", return_value=None),
+            mock.patch.object(transcriber, "_extract_whisper_wav", return_value=None),
+            mock.patch.object(transcriber, "_load_whisper_model", side_effect=_load),
+        ):
+            words = transcriber.transcribe_words(
+                "clip.mp4",
+                model_size="large-v3-turbo",
+                device="cuda",
+                compute_type="int8_float16",
+                whisper_backend="faster_whisper",
+                duration=30.0,
+                log=logs.append,
+            )
+
+        self.assertTrue(words)
+        self.assertEqual(fake.calls, 1)
+        joined = "\n".join(logs)
+        self.assertIn("Модель речи: large-v3-turbo", joined)
+        self.assertIn("не поместилась в VRAM", joined)
+        self.assertIn("small", joined)
 
 
 class _FakeWhisperModel:
