@@ -136,6 +136,10 @@ def _as_float(value: Any, default: float | None) -> float | None:
 
 DEFAULT_RETENTION_PRESET = "ring_escape"
 
+# Дефолт пресета/черновика. Он не должен перебивать явный выбор пользователя
+# в Настройках -> «Локальные модели» (WHISPER_MODEL в .env/окружении).
+DEFAULT_SUB_MODEL = "small"
+
 # Поля залипалки: None в overrides означает «стереть», а не «не трогать» —
 # иначе снятие галочки в UI не доходило бы до сохранённого конфига.
 RETENTION_KEYS = ("retention_enabled", "retention_preset", "retention_video", "retention_videos")
@@ -425,6 +429,34 @@ def build_job_config(
     if raw_wb not in ("auto", "faster_whisper", "whisper_cpp_vulkan"):
         raw_wb = "auto"
 
+    # Приоритет модели речи:
+    #   1) явный override клипа/проекта;
+    #   2) НЕдефолтная модель из пресета/черновика (например, medium);
+    #   3) выбор пользователя в Настройках (WHISPER_MODEL, включая auto);
+    #   4) дефолт.
+    override_model = str((overrides or {}).get("sub_model") or "").strip()
+    cfg_model = str(cfg.get("sub_model") or "").strip()
+    env_model = str(os.environ.get("WHISPER_MODEL") or "").strip()
+    if override_model:
+        sub_model = override_model
+    elif cfg_model and cfg_model.lower() != DEFAULT_SUB_MODEL:
+        sub_model = cfg_model
+    elif env_model:
+        sub_model = env_model
+    else:
+        sub_model = cfg_model or DEFAULT_SUB_MODEL
+
+    # Явно выбранную большую модель не сбрасываем на CPU из-за порога 6 ГБ:
+    # на 4 ГБ VRAM она запускается в int8_float16. Понижение — только по OOM
+    # в transcriber с записью причины в лог.
+    if (
+        sub_model in ("large-v3-turbo", "medium")
+        and hw is not None
+        and getattr(hw, "whisper_cuda_ok", False)
+        and float(getattr(hw, "gpu_vram_total_gb", 0.0) or 0.0) >= 4.0
+    ):
+        w_device, w_compute, w_threads = "cuda", "int8_float16", 0
+
     return JobConfig(
         src=src,
         mode=str(cfg.get("mode") or "local"),
@@ -436,11 +468,7 @@ def build_job_config(
         banner=build_banner_settings(cfg),
         out_dir=out_dir,
         subs_enabled=subs_enabled,
-        sub_model=(
-            str(cfg.get("sub_model") or "").strip()
-            or str(os.environ.get("WHISPER_MODEL") or "").strip()
-            or "auto"
-        ),
+        sub_model=sub_model,
         sub_lang=cfg.get("sub_lang") or None,
         ai_count=max(
             1,

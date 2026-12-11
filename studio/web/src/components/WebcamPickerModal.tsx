@@ -1,6 +1,6 @@
-﻿import React, { useEffect, useRef, useState } from "react";
-import { Check, ClipboardPaste, Crosshair, ImageUp, KeyRound, Link2, Loader2, SkipForward, Wand2, X } from "lucide-react";
-import { api, isYoutubeAuthError } from "../api";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, ClipboardPaste, Crosshair, ImageUp, Link2, Loader2, SkipForward, Wand2, X } from "lucide-react";
+import { api } from "../api";
 
 interface Props {
   open: boolean;
@@ -10,7 +10,6 @@ interface Props {
   initialFrameUrl: string | null;
   onClose: () => void;
   onApply: (region: [number, number, number, number], frameUrl: string | null) => void;
-  onYoutubeLoggedIn?: () => void;
 }
 
 const CORNER_PRESETS: Array<{ label: string; region: [number, number, number, number] }> = [
@@ -33,14 +32,11 @@ export const WebcamPickerModal: React.FC<Props> = ({
   initialFrameUrl,
   onClose,
   onApply,
-  onYoutubeLoggedIn,
 }) => {
   const [frameUrl, setFrameUrl] = useState<string | null>(initialFrameUrl);
   const [region, setRegion] = useState<[number, number, number, number]>(initialRegion);
   const [baseTime, setBaseTime] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
-  const [ytAuthLoading, setYtAuthLoading] = useState(false);
-  const [ytNeedAuth, setYtNeedAuth] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [aspectWarning, setAspectWarning] = useState("");
@@ -68,7 +64,6 @@ export const WebcamPickerModal: React.FC<Props> = ({
     objectUrlRef.current = url;
     setFrameUrl(url);
     setError("");
-    setYtNeedAuth(false);
     setAspectWarning("");
     setStatus(`Скриншот загружен (${via}). Выделите вебку мышью или потяните рамку.`);
   };
@@ -83,7 +78,6 @@ export const WebcamPickerModal: React.FC<Props> = ({
     setBaseTime(null);
     setError("");
     setAspectWarning("");
-    setYtNeedAuth(false);
 
     if (initialFrameUrl) {
       setStatus("Выделите вебку мышью, вставьте скриншот (Ctrl+V) или выберите угол.");
@@ -249,7 +243,6 @@ export const WebcamPickerModal: React.FC<Props> = ({
     if (!source.trim()) return;
     setLoading(true);
     setError("");
-    setYtNeedAuth(false);
     setAspectWarning("");
     setStatus(timeSec != null ? `Получаю кадр на ${Math.round(timeSec / 60)}-й мин…` : "Получаю стоп-кадр по ссылке…");
     try {
@@ -258,7 +251,6 @@ export const WebcamPickerModal: React.FC<Props> = ({
       setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
       setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
     } catch (e) {
-      setYtNeedAuth(isYoutubeAuthError(e));
       setError((e as Error).message);
       setStatus("");
     } finally {
@@ -273,35 +265,10 @@ export const WebcamPickerModal: React.FC<Props> = ({
     await handleFetchFromSource(nextT);
   };
 
-  const handleYoutubeLoginAndRetry = async () => {
-    setYtAuthLoading(true);
-    setError("");
-    setStatus("Открываем окно входа в YouTube…");
-    try {
-      const loginRes = await api.youtubeLogin();
-      if (!loginRes.logged_in) {
-        setYtNeedAuth(true);
-        setError(loginRes.error || "Вход в YouTube не завершён — авторизуйтесь в открытом окне перед закрытием.");
-        setStatus("");
-        return;
-      }
-      onYoutubeLoggedIn?.();
-      setYtNeedAuth(false);
-      await handleFetchFromSource(baseTime ?? undefined);
-    } catch (e) {
-      setYtNeedAuth(isYoutubeAuthError(e));
-      setError((e as Error).message);
-      setStatus("");
-    } finally {
-      setYtAuthLoading(false);
-    }
-  };
-
   const handleAutoDetect = async () => {
     if (!source.trim()) return;
     setLoading(true);
     setError("");
-    setYtNeedAuth(false);
     setStatus("Ищу вебку на кадрах (OpenCV)…");
     try {
       const res = await api.autoDetectWebcam(source.trim(), baseTime ?? undefined, projectId);
@@ -316,7 +283,6 @@ export const WebcamPickerModal: React.FC<Props> = ({
         setStatus("Не найдена автоматически — загрузите скриншот (Ctrl+V) или обведите мышью.");
       }
     } catch (e) {
-      setYtNeedAuth(isYoutubeAuthError(e));
       setError((e as Error).message);
       setStatus("");
     } finally {
@@ -421,7 +387,6 @@ export const WebcamPickerModal: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   setError("");
-                  setYtNeedAuth(false);
                   setRegion(p.region);
                   setStatus(`Выбран угол: ${p.label}`);
                 }}
@@ -500,27 +465,11 @@ export const WebcamPickerModal: React.FC<Props> = ({
             </div>
           ) : (
             <div className="flex flex-col items-center gap-3 text-slate-300 text-xs py-8 max-w-lg text-center">
-              {loading || ytAuthLoading ? (
+              {loading ? (
                 <>
                   <Loader2 className="w-6 h-6 animate-spin text-[#F4F4F5]" />
                   <span>{status || "Захватываю кадр…"}</span>
                 </>
-              ) : ytNeedAuth || isYoutubeAuthError(error) ? (
-                <div className="rounded-xl border border-white/[0.12] bg-[#18181B] p-4 space-y-3 text-left">
-                  <div className="text-xs font-medium text-[#D4D4D8] leading-relaxed">
-                    YouTube запросил проверку на бота. Войдите один раз — либо просто вставьте скриншот кадра через Ctrl+V.
-                  </div>
-                  <button
-                    type="button"
-                    disabled={ytAuthLoading}
-                    onClick={handleYoutubeLoginAndRetry}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] disabled:opacity-50 text-[#09090B] font-semibold text-xs flex items-center justify-center gap-2 transition"
-                  >
-                    {ytAuthLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
-                    {ytAuthLoading ? "Открываем окно входа…" : "Войти в YouTube"}
-                  </button>
-                  {error && <div className="text-[11px] text-[#E57373]">{error}</div>}
-                </div>
               ) : (
                 <div className="w-full rounded-xl border border-dashed border-white/[0.14] bg-[#111113] p-6 space-y-3">
                   <ClipboardPaste className="w-7 h-7 mx-auto text-[#A1A1AA]" />

@@ -777,9 +777,6 @@ export default function App() {
             zernioOk={Boolean(health?.zernio_ok)}
             audioTracks={audioTracks}
             audioTracksLoading={audioTracksLoading}
-            onYoutubeLoggedIn={() => {
-              void refreshHealth(false);
-            }}
             errorMsg={errorMsg}
           />
       )}
@@ -921,9 +918,6 @@ export default function App() {
         initialRegion={config.webcam_region}
         initialFrameUrl={webcamFrameUrl}
         onClose={() => setWebcamPickerOpen(false)}
-        onYoutubeLoggedIn={() => {
-          void refreshHealth(false);
-        }}
         onApply={(region, frameUrl) => {
           patchConfig({ webcam_region: region, webcam_locked: true });
           if (frameUrl) setWebcamFrameUrl(frameUrl);

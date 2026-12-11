@@ -145,8 +145,7 @@ def _extract_qualities(info: dict[str, Any]) -> list[dict[str, str]]:
 
 
 YOUTUBE_LOGIN_REQUIRED_MSG = (
-    "YouTube запросил подтверждение входа. Выберите браузер для cookies "
-    "или загрузите cookies.txt в Настройках"
+    "YouTube ограничил загрузку (проверка на бота). Смените IP или прокси и повторите позже."
 )
 
 
