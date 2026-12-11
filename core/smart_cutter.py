@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -10,8 +11,18 @@ from typing import Protocol
 import numpy as np
 
 from core import local_analyze, splitter
+from core.runtime import CancelledError
 
 _logger = logging.getLogger("core.smart_cutter")
+
+# Ограничения, чтобы E5 не уходил в минуты на длинных VOD.
+MAX_E5_CANDIDATES = 400
+E5_TIMEOUT_SEC = 180.0
+E5_BATCH_SIZE = 32
+
+
+class E5TimeoutError(RuntimeError):
+    """E5 не уложился в отведённое время — нужен быстрый фолбэк."""
 
 _FILLER_START_RE = re.compile(
     r"^(?:ну|ээ+|мм+|аа+|типа|короче|блин|вот|значит|слушай|это\s+самое)\b",
@@ -49,7 +60,15 @@ WATER_NEGATIVE_QUERIES = [
 
 
 class EmbedderProto(Protocol):
-    def encode(self, texts: list[str], *, prefix: str = "passage: ", batch_size: int = 32) -> np.ndarray:
+    def encode(
+        self,
+        texts: list[str],
+        *,
+        prefix: str = "passage: ",
+        batch_size: int = 32,
+        cancel_event=None,
+        on_batch: Callable[[int, int], None] | None = None,
+    ) -> np.ndarray:
         ...
 
     def close(self) -> None:
@@ -181,6 +200,7 @@ def extract_hook_text(
     *,
     max_words: int = 7,
     max_chars: int = 44,
+    cancel_event=None,
 ) -> str:
     """Извлекает короткий цепляющий заголовок (3-7 слов, до ~44 симв.) из текста клипа."""
     raw = re.sub(r"\s+", " ", str(clip_text or "")).strip()
@@ -191,8 +211,8 @@ def extract_hook_text(
         return local_analyze.extract_hook_text_heuristic(raw, max_words=max_words, max_chars=max_chars)
     if embedder is not None and len(sents) > 1:
         try:
-            s_vecs = embedder.encode(sents, prefix="passage: ")
-            h_anc = embedder.encode(HOOK_QUERIES, prefix="query: ")
+            s_vecs = embedder.encode(sents, prefix="passage: ", cancel_event=cancel_event)
+            h_anc = embedder.encode(HOOK_QUERIES, prefix="query: ", cancel_event=cancel_event)
             best_idx = 0
             best_sc = -1e9
             for idx, s in enumerate(sents):
@@ -208,6 +228,8 @@ def extract_hook_text(
             return local_analyze.extract_hook_text_heuristic(
                 sents[best_idx], max_words=max_words, max_chars=max_chars
             )
+        except CancelledError:
+            raise
         except Exception:
             pass
     return local_analyze.extract_hook_text_heuristic(raw, max_words=max_words, max_chars=max_chars)
@@ -273,33 +295,80 @@ def find_smart_clips(
     media=None,
     embedder: EmbedderProto | None = None,
     log: Callable[[str], None] | None = None,
+    progress: Callable[[float], None] | None = None,
     cancel_event=None,
+    e5_timeout: float = E5_TIMEOUT_SEC,
 ) -> list[local_analyze.Candidate]:
     """Умный отбор клипов: смысл, хук начала, аудио-арка, чистые границы и центрированная дедупликация."""
     log = log or (lambda _m: None)
+    report = progress or (lambda _f: None)
     utterances = build_utterances(words)
     if not utterances:
         return []
+    report(0.0)
 
     owns_embedder = embedder is None
     if embedder is None:
+        from core import models_manager
+
+        # Никаких скрытых скачиваний с HuggingFace на этапе нарезки: если модели
+        # нет, честно уходим в быстрый фолбэк (модель ставится в Настройках).
+        if not models_manager.is_e5_installed():
+            raise RuntimeError("Модель E5 не установлена (скачайте её в Настройках)")
         from core.e5_embedder import E5Embedder
 
         embedder = E5Embedder(log_fn=log, cancel_event=cancel_event)
 
+    started = time.monotonic()
+    deadline = started + max(0.0, float(e5_timeout))
+
+    def _check_deadline() -> None:
+        if time.monotonic() > deadline:
+            raise E5TimeoutError(f"E5 не уложился в {e5_timeout:.0f} с")
+
+    def _encode(
+        texts: list[str],
+        prefix: str,
+        phase_start: float,
+        phase_end: float,
+    ) -> np.ndarray:
+        def _on_batch(done: int, total: int) -> None:
+            _check_deadline()
+            total_safe = max(1, total)
+            report(phase_start + (phase_end - phase_start) * (done / total_safe))
+            if done == 1 or done == total_safe or done % 5 == 0:
+                log(f"Анализ моментов E5: батч {done}/{total_safe}")
+
+        return embedder.encode(
+            texts,
+            prefix=prefix,
+            batch_size=E5_BATCH_SIZE,
+            cancel_event=cancel_event,
+            on_batch=_on_batch,
+        )
+
     try:
         utt_texts = [u.text for u in utterances]
-        utt_vecs = embedder.encode(utt_texts, prefix="passage: ")
+        log(f"Анализ моментов E5: {len(utterances)} реплик, батч {E5_BATCH_SIZE}")
+        utt_vecs = _encode(utt_texts, "passage: ", 0.0, 0.45)
         topic_bounds = detect_topic_boundaries(utterances, utt_vecs)
 
         pos_queries = POSITIVE_STREAM_QUERIES if source_mode in ("stream", "stream_vod") else POSITIVE_VIDEO_QUERIES
-        hook_anc = embedder.encode(HOOK_QUERIES, prefix="query: ")
-        pos_anc = embedder.encode(pos_queries, prefix="query: ")
-        neg_anc = embedder.encode(WATER_NEGATIVE_QUERIES, prefix="query: ")
+        hook_anc = embedder.encode(
+            HOOK_QUERIES, prefix="query: ", batch_size=E5_BATCH_SIZE, cancel_event=cancel_event
+        )
+        pos_anc = embedder.encode(
+            pos_queries, prefix="query: ", batch_size=E5_BATCH_SIZE, cancel_event=cancel_event
+        )
+        neg_anc = embedder.encode(
+            WATER_NEGATIVE_QUERIES, prefix="query: ", batch_size=E5_BATCH_SIZE, cancel_event=cancel_event
+        )
+
 
         # Опциональная аудио-энергия для оценки эмоциональной арки
         energy_curve: list[float] | None = None
         if media is not None:
+            log("Анализ моментов E5: считаю аудио-энергию…")
             try:
                 energy_curve = local_analyze._audio_energy_curve(media, duration, step_sec=1.0)
             except (AttributeError, NameError, TypeError):
@@ -340,14 +409,27 @@ def find_smart_clips(
         if not raw_spans:
             return []
 
+        total_spans = len(raw_spans)
+        if total_spans > MAX_E5_CANDIDATES:
+            step = total_spans / float(MAX_E5_CANDIDATES)
+            raw_spans = [raw_spans[int(i * step)] for i in range(MAX_E5_CANDIDATES)]
+            log(
+                f"Анализ моментов E5: окон {total_spans} → {len(raw_spans)} "
+                f"(ограничение для длинного видео)"
+            )
+
         # Оптимизация: батчевое кодирование кандидатов (текст + первые 1-2 реплики как хук)
         cand_texts = [" ".join(u.text for u in utterances[i : j + 1]) for i, j in raw_spans]
         hook_texts = [" ".join(u.text for u in utterances[i : min(j + 1, i + 2)]) for i, j in raw_spans]
-        cand_vecs = embedder.encode(cand_texts, prefix="passage: ")
-        hook_vecs = embedder.encode(hook_texts, prefix="passage: ")
+        cand_vecs = _encode(cand_texts, "passage: ", 0.45, 0.8)
+        hook_vecs = _encode(hook_texts, "passage: ", 0.8, 0.95)
+        _check_deadline()
+        report(1.0)
 
         scored: list[tuple[float, int, int, np.ndarray]] = []
         for idx, (i, j) in enumerate(raw_spans):
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Умный поиск отменён пользователем")
             # Если начало слабое (слова-паразиты/обрыв), пробуем сдвинуть старт на 1 реплику
             best_i = i
             h_vec = hook_vecs[idx]
@@ -453,7 +535,7 @@ def find_smart_clips(
                 seg = splitter.Segment(round(start_sec, 3), round(end_sec, 3))
                 title = _make_clip_title(utterances, ei, ej)
                 full_text = " ".join(u.text for u in utterances[ei : ej + 1]).strip()
-                hook_txt = extract_hook_text(full_text, embedder=embedder)
+                hook_txt = extract_hook_text(full_text, embedder=embedder, cancel_event=cancel_event)
                 selected.append(
                     local_analyze.Candidate(
                         start=seg.start,
@@ -487,6 +569,10 @@ def find_smart_clips(
             log(f"Умный поиск (добор до лимита): отобрано {len(selected)} из {len(scored)} моментов")
 
         selected.sort(key=lambda c: c.start)
+        log(
+            f"Анализ моментов E5: готово, {len(selected)} моментов за "
+            f"{time.monotonic() - started:.1f} с"
+        )
         return selected
     finally:
         if owns_embedder:

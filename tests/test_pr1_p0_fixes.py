@@ -32,7 +32,7 @@ class _W:
 
 
 class _DummyEmbedder:
-    def encode(self, texts: list[str], *, prefix: str = "passage: ", batch_size: int = 32) -> np.ndarray:
+    def encode(self, texts: list[str], *, prefix: str = "passage: ", batch_size: int = 32, cancel_event=None, on_batch=None) -> np.ndarray:
         vecs: list[np.ndarray] = []
         for t in texts:
             low = t.lower()
