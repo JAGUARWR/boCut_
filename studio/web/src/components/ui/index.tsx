@@ -13,7 +13,7 @@ export const Button: React.FC<ButtonProps> = ({
   children,
   ...rest
 }) => {
-  const sizeCls = size === "sm" ? "px-2.5 py-1.5 text-xs rounded-lg" : "px-3.5 py-2 text-xs rounded-lg";
+  const sizeCls = size === "sm" ? "px-2.5 py-1.5 text-[13px] rounded-lg" : "px-3.5 py-2 text-[13px] rounded-lg";
   const varCls =
     variant === "primary"
       ? "bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-medium border border-transparent"
@@ -63,7 +63,7 @@ export const Badge: React.FC<{
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#18181B] border border-white/[0.07] text-[11px] text-[#A1A1AA] font-medium tabular-nums ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#18181B] border border-white/[0.07] text-[13px] text-[#A1A1AA] font-medium tabular-nums ${className}`}
     >
       {dot && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />}
       {children}
@@ -91,7 +91,7 @@ export function Tabs<T extends string>({
             key={item.id}
             type="button"
             onClick={() => onChange(item.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
+            className={`px-3 py-1.5 rounded-lg text-[13px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
               active
                 ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
                 : "bg-transparent border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#18181B]/60"
@@ -142,7 +142,7 @@ export const Drawer: React.FC<{
       />
       <div className="relative z-10 w-full max-w-[360px] h-full bg-[#111113] border-l border-white/[0.07] flex flex-col overflow-hidden">
         <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
-          <span className="text-xs font-medium text-[#F4F4F5]">{title}</span>
+          <span className="text-[13px] font-medium text-[#F4F4F5]">{title}</span>
           <button
             type="button"
             onClick={onClose}

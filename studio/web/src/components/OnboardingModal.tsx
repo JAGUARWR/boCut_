@@ -63,7 +63,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
               <h2 className="text-sm font-semibold text-white">
                 Добро пожаловать в boCut Studio{health?.app_version ? ` v${health.app_version}` : ""}
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[13px] text-slate-400">
                 Выберите диск и папку для видео, временных файлов и кэша Whisper (чтобы не забивать диск C:)
               </p>
             </div>
@@ -74,16 +74,16 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
           {/* Detected Hardware card */}
           {hw && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex items-center justify-between text-[13px]">
                 <span className="font-semibold text-slate-200 flex items-center gap-1.5">
                   <Cpu className="w-4 h-4 text-[#D4D4D8]" />
                   Обнаруженное железо ПК
                 </span>
-                <span className="text-[11px] font-medium text-[#D4D4D8]">
+                <span className="text-[13px] font-medium text-[#D4D4D8]">
                   {hw.plan?.summary || health?.encoder_badge}
                 </span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] text-slate-300 pt-1">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[13px] text-slate-300 pt-1">
                 <div className="truncate" title={hw.cpu_name}>
                   <span className="text-slate-500">CPU:</span> {hw.cpu_name} ({hw.cpu_logical_cores} пот.)
                 </div>
@@ -100,11 +100,11 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
 
           {/* Drives list */}
           <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-300">
+            <div className="text-[13px] font-medium text-slate-300">
               Доступные диски
             </div>
             {loadingDrives ? (
-              <div className="text-xs text-slate-400 flex items-center gap-2 py-2">
+              <div className="text-[13px] text-slate-400 flex items-center gap-2 py-2">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 Определяем свободное место…
               </div>
@@ -124,24 +124,24 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
                           : "bg-[#09090B] border-white/[0.07] text-slate-300 hover:border-slate-600"
                       }`}
                     >
-                      <div className="flex items-center justify-between text-xs font-semibold">
+                      <div className="flex items-center justify-between text-[13px] font-semibold">
                         <span>
                           Диск {d.drive}
                           {d.is_system ? " (Система)" : ""}
                         </span>
                         <div className="flex items-center gap-1.5">
                           {d.recommended && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#18181B] text-[#D4D4D8] text-[10px]">
+                            <span className="px-1.5 py-0.5 rounded bg-[#18181B] text-[#D4D4D8] text-[12.5px]">
                               Рекомендуем
                             </span>
                           )}
                           {selected && <CheckCircle2 className="w-3.5 h-3.5 text-[#F4F4F5]" />}
                         </div>
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-1">
+                      <div className="text-[13px] text-slate-400 mt-1">
                         Свободно <strong className="text-slate-200">{d.free_gb} ГБ</strong> из {d.total_gb} ГБ
                       </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5 truncate font-mono">
+                      <div className="text-[12.5px] text-slate-500 mt-0.5 truncate font-mono">
                         {d.suggested_path}
                       </div>
                     </button>
@@ -153,7 +153,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
 
           {/* Custom path */}
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-slate-300 block">
+            <label className="text-[13px] font-medium text-slate-300 block">
               Папка для данных и клипов (`STORAGE_ROOT`)
             </label>
             <div className="flex gap-2">
@@ -162,7 +162,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
                 value={storageRoot}
                 onChange={(e) => setStorageRoot(e.target.value)}
                 placeholder="Например, D:\boCut_data"
-                className="flex-1 px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] text-xs text-slate-100 outline-none font-mono"
+                className="flex-1 px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] text-[13px] text-slate-100 outline-none font-mono"
               />
               <button
                 type="button"
@@ -170,19 +170,19 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
                   const chosen = await nativePickFolder();
                   if (chosen) setStorageRoot(chosen);
                 }}
-                className="px-3 py-2 rounded-xl bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-xs text-slate-200 flex items-center gap-1.5"
+                className="px-3 py-2 rounded-xl bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-[13px] text-slate-200 flex items-center gap-1.5"
               >
                 <FolderUp className="w-3.5 h-3.5" />
                 Обзор…
               </button>
             </div>
-            <p className="text-[11px] text-slate-500">
+            <p className="text-[13px] text-slate-500">
               Все настройки позже можно изменить во вкладке «Настройки».
             </p>
           </div>
 
           {error && (
-            <div className="text-xs text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
+            <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
               {error}
             </div>
           )}
@@ -193,7 +193,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
             type="button"
             disabled={saving || !storageRoot.trim()}
             onClick={handleConfirm}
-            className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-medium transition disabled:opacity-50"
+            className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-[13px] font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-medium transition disabled:opacity-50"
           >
             {saving ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

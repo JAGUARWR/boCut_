@@ -79,9 +79,18 @@ class TestConfigBridgeRetentionReset(unittest.TestCase):
         return cfg["retention_preset"] or None
 
     def test_full_retention_empty_still_gets_default_style(self) -> None:
-        cfg = merge_studio_config({"crop_mode": "full_retention", "retention_videos": []})
+        cfg = merge_studio_config(
+            {"crop_mode": "full_retention", "retention_videos": [], "retention_enabled": True}
+        )
         self.assertEqual(cfg["retention_preset"], DEFAULT_RETENTION_PRESET)
         self.assertEqual(cfg["retention_videos"], [DEFAULT_RETENTION_PRESET])
+
+    def test_retention_defaults_to_off(self) -> None:
+        cfg = merge_studio_config({"crop_mode": "split"})
+        self.assertFalse(cfg["retention_enabled"])
+        self.assertEqual(cfg["retention_preset"], "")
+        self.assertEqual(cfg["retention_videos"], [])
+        self.assertEqual(cfg["retention_video"], "")
 
     def test_full_retention_explicit_disable_is_not_overridden_by_default(self) -> None:
         cfg = merge_studio_config(
@@ -136,6 +145,7 @@ class TestBuildJobConfigRetentionReset(unittest.TestCase):
                     "crop_mode": "full_retention",
                     "retention_videos": ["a.mp4", "b.mp4"],
                     "retention_preset": "ring_escape",
+                    "retention_enabled": True,
                 },
             )
         self.assertEqual(job.retention_videos, ["a.mp4", "b.mp4"])

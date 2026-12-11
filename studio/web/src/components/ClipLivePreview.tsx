@@ -521,10 +521,10 @@ export const ClipLivePreview: React.FC<Props> = ({
                     <div className="absolute inset-0 bg-[#1B1F2A]/60" />
                     <div className="relative w-full h-full flex items-center justify-center p-2">
                       <div className="w-full aspect-video max-h-full bg-[#1E2430] border border-white/10 rounded flex flex-col items-center justify-center px-2">
-                        <span className="text-[11px] font-medium text-[#E5E7EB]">
+                        <span className="text-[13px] font-medium text-[#E5E7EB]">
                           {config.source_mode === "movies" ? "Фильм целиком" : "Видео целиком"}
                         </span>
-                        <span className="text-[10px] text-[#9CA3AF] mt-0.5">Без обрезки ({100 - retHeightPct}%)</span>
+                        <span className="text-[12.5px] text-[#9CA3AF] mt-0.5">Без обрезки ({100 - retHeightPct}%)</span>
                       </div>
                     </div>
                   </>
@@ -558,15 +558,15 @@ export const ClipLivePreview: React.FC<Props> = ({
                     }}
                   />
                 ) : (
-                  <span className="text-[10px] text-[#6B7280] px-3 text-center">
+                  <span className="text-[12.5px] text-[#9CA3AF] px-3 text-center">
                     Выберите базовую или загрузите свою залипалку
                   </span>
                 )}
-                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[10px] text-[#D1D5DB] tabular-nums">
+                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[12.5px] text-[#D1D5DB] tabular-nums">
                   {retHeightPct}%
                 </span>
                 {(retPreset?.name || (!retPresetId && retVideoUrl && retKey !== "random")) && (
-                  <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 max-w-[90%] truncate px-2 py-0.5 rounded bg-black/70 border border-white/10 text-[10px] text-[#E5E7EB]">
+                  <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 max-w-[90%] truncate px-2 py-0.5 rounded bg-black/70 border border-white/10 text-[12.5px] text-[#E5E7EB]">
                     {retPreset?.name || retKey}
                   </span>
                 )}
@@ -598,11 +598,11 @@ export const ClipLivePreview: React.FC<Props> = ({
                     />
                   </div>
                 ) : (
-                  <div className="w-12 h-12 rounded-full bg-white/[0.08] border border-white/10 flex items-center justify-center text-[10px] text-[#9CA3AF]">
+                  <div className="w-12 h-12 rounded-full bg-white/[0.08] border border-white/10 flex items-center justify-center text-[12.5px] text-[#9CA3AF]">
                     Вебка
                   </div>
                 )}
-                <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/50 text-[10px] text-[#9CA3AF] tabular-nums">
+                <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/50 text-[12.5px] text-[#9CA3AF] tabular-nums">
                   {config.cam_pct || 35}%
                 </span>
               </div>
@@ -638,8 +638,8 @@ export const ClipLivePreview: React.FC<Props> = ({
                   />
                 ) : (
                   <div className="text-center px-3">
-                    <div className="text-[11px] font-medium text-[#D1D5DB]">Экран / Игра</div>
-                    <div className="text-[10px] text-[#6B7280] mt-0.5">Основной кадр</div>
+                    <div className="text-[13px] font-medium text-[#D1D5DB]">Экран / Игра</div>
+                    <div className="text-[12.5px] text-[#9CA3AF] mt-0.5">Основной кадр</div>
                   </div>
                 )}
               </div>
@@ -678,7 +678,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                   )
                 ) : (
                   <div className="text-center px-3">
-                    <div className="text-[11px] font-medium text-[#D1D5DB]">
+                    <div className="text-[13px] font-medium text-[#D1D5DB]">
                       {splitHasWebcam
                         ? "Вебка"
                         : isSplitCam
@@ -691,7 +691,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                         ? "16:9 на размытом фоне"
                         : "Основное видео"}
                     </div>
-                    <div className="text-[10px] text-[#6B7280] mt-0.5">Верхняя зона ({topPct}%)</div>
+                    <div className="text-[12.5px] text-[#9CA3AF] mt-0.5">Верхняя зона ({topPct}%)</div>
                   </div>
                 )}
               </div>
@@ -709,10 +709,10 @@ export const ClipLivePreview: React.FC<Props> = ({
                     }}
                   />
                 )}
-                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[10px] text-[#D1D5DB] tabular-nums">
+                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[12.5px] text-[#D1D5DB] tabular-nums">
                   {botPct}%
                 </span>
-                <div className="absolute inset-x-2 bottom-2 px-2 py-1 rounded bg-black/65 text-[10px] text-[#E5E7EB] text-center truncate">
+                <div className="absolute inset-x-2 bottom-2 px-2 py-1 rounded bg-black/65 text-[12.5px] text-[#E5E7EB] text-center truncate">
                   Залипалка: {retention?.name || config.retention_preset}
                 </div>
               </div>
@@ -731,10 +731,10 @@ export const ClipLivePreview: React.FC<Props> = ({
                 />
               ) : (
                 <div className="relative w-full aspect-video bg-[#1E2430] border-y border-white/10 flex flex-col items-center justify-center px-3">
-                  <span className="text-[11px] font-medium text-[#E5E7EB]">
+                  <span className="text-[13px] font-medium text-[#E5E7EB]">
                     {config.source_mode === "movies" ? "Фильм 16:9" : "Видео 16:9"}
                   </span>
-                  <span className="text-[10px] text-[#9CA3AF] mt-0.5">Размытый фон сверху и снизу</span>
+                  <span className="text-[12.5px] text-[#9CA3AF] mt-0.5">Размытый фон сверху и снизу</span>
                 </div>
               )}
             </div>
@@ -751,12 +751,12 @@ export const ClipLivePreview: React.FC<Props> = ({
               ) : (
                 <div className="text-center px-4">
                   <div className="w-16 h-16 mx-auto rounded-full border border-dashed border-white/25 flex items-center justify-center mb-2">
-                    <span className="text-[10px] text-[#A1A1AA]">9:16</span>
+                    <span className="text-[12.5px] text-[#A1A1AA]">9:16</span>
                   </div>
-                  <div className="text-[11px] font-medium text-[#E5E7EB]">
+                  <div className="text-[13px] font-medium text-[#E5E7EB]">
                     {config.crop_mode === "auto" ? "Умный кроп (трекинг лица)" : "Центральный кроп"}
                   </div>
-                  <div className="text-[10px] text-[#6B7280] mt-0.5">Полный вертикальный кадр</div>
+                  <div className="text-[12.5px] text-[#9CA3AF] mt-0.5">Полный вертикальный кадр</div>
                 </div>
               )}
             </div>
@@ -782,7 +782,7 @@ export const ClipLivePreview: React.FC<Props> = ({
               setDraggingBadge(true);
             }}
             title={onChange ? "Перетащите плашку мышкой по кадру" : undefined}
-            className={`absolute z-20 px-2.5 py-0.5 rounded bg-black/80 border border-white/20 text-[11px] font-semibold text-white whitespace-nowrap ${
+            className={`absolute z-20 px-2.5 py-0.5 rounded bg-black/80 border border-white/20 text-[13px] font-semibold text-white whitespace-nowrap ${
               onChange ? (draggingBadge ? "cursor-grabbing ring-1 ring-white/50" : "cursor-grab hover:border-white/50") : ""
             }`}
           >
@@ -853,8 +853,8 @@ export const ClipLivePreview: React.FC<Props> = ({
           >
             {bannerLoadError ? (
               <div className="px-2 py-1.5 rounded-lg bg-[#09090B]/90 border border-white/20 text-center">
-                <div className="text-[10px] font-medium text-[#F4F4F5] truncate">{bannerFileKey}</div>
-                <div className="text-[9px] text-[#A1A1AA]">{bannerWidthPct}%</div>
+                <div className="text-[12.5px] font-medium text-[#F4F4F5] truncate">{bannerFileKey}</div>
+                <div className="text-[12.5px] text-[#A1A1AA]">{bannerWidthPct}%</div>
               </div>
             ) : needsKeyPreview && bannerIsVideo && !keyCanvasFallback ? (
               bannerMediaUrl ? (
@@ -880,7 +880,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                   />
                 </>
               ) : (
-                <div className="px-2 py-2 rounded border border-dashed border-white/20 bg-black/40 text-center text-[10px] text-[#A1A1AA]">
+                <div className="px-2 py-2 rounded border border-dashed border-white/20 bg-black/40 text-center text-[12.5px] text-[#A1A1AA]">
                   Загружаем видео…
                 </div>
               )
@@ -895,7 +895,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                   }`}
                 />
               ) : (
-                <div className="px-2 py-2 rounded border border-dashed border-white/20 bg-black/40 text-center text-[10px] text-[#A1A1AA]">
+                <div className="px-2 py-2 rounded border border-dashed border-white/20 bg-black/40 text-center text-[12.5px] text-[#A1A1AA]">
                   Вырезаем фон…
                 </div>
               )
@@ -920,7 +920,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                 />
               )
             ) : (
-              <div className="px-2 py-2 rounded border border-dashed border-white/15 bg-black/30 text-center text-[10px] text-[#A1A1AA]">
+              <div className="px-2 py-2 rounded border border-dashed border-white/15 bg-black/30 text-center text-[12.5px] text-[#A1A1AA]">
                 Загрузка…
               </div>
             )}
@@ -931,7 +931,7 @@ export const ClipLivePreview: React.FC<Props> = ({
               }`}
             />
             <div
-              className={`pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/80 border border-white/15 text-[9px] text-[#E4E4E7] whitespace-nowrap transition-opacity ${
+              className={`pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/80 border border-white/15 text-[12.5px] text-[#E4E4E7] whitespace-nowrap transition-opacity ${
                 draggingBanner ? "opacity-100" : "opacity-0 group-hover:opacity-100"
               }`}
             >
@@ -1004,7 +1004,7 @@ export const ClipLivePreview: React.FC<Props> = ({
         )}
       </div>
 
-      <div className="mt-2.5 flex items-center gap-3 text-[11px] text-[#9CA3AF] tabular-nums">
+      <div className="mt-2.5 flex items-center gap-3 text-[13px] text-[#9CA3AF] tabular-nums">
         <span>9:16 (1080×1920)</span>
         <span>·</span>
         <span>{config.sub_style === "Выкл" ? "Без субтитров" : config.sub_style}</span>

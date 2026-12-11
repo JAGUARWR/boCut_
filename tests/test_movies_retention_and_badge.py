@@ -21,6 +21,7 @@ class TestMoviesRetentionAndBadge(unittest.TestCase):
     def test_movies_mode_keeps_retention_preset_and_part_badge_fields(self) -> None:
         cfg = {
             "source_mode": "movies",
+            "retention_enabled": True,
             "retention_preset": "ring_escape",
             "movie_autocrop": True,
             "part_badge_enabled": False,

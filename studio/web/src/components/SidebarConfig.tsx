@@ -34,7 +34,7 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health }) => 
           <div className="text-[13px] font-medium text-[#F4F4F5] leading-none tracking-tight">
             boCut Studio
           </div>
-          <div className="text-[11px] text-[#71717A] mt-1 tabular-nums leading-none">
+          <div className="text-[13px] text-[#A1A1AA] mt-1 tabular-nums leading-none">
             v{health?.app_version || "1.4.2"}
           </div>
         </div>
@@ -55,7 +55,7 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health }) => 
                   : "text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#18181B]/50"
               }`}
             >
-              <span className={active ? "text-[#F4F4F5]" : "text-[#71717A]"}>
+              <span className={active ? "text-[#F4F4F5]" : "text-[#A1A1AA]"}>
                 {item.icon}
               </span>
               <span>{item.label}</span>
@@ -82,12 +82,12 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health }) => 
             <Heart className="w-3.5 h-3.5 stroke-[1.75] shrink-0 text-[#9CA3AF]" />
             <span className="truncate">Поддержать проект</span>
           </span>
-          <ExternalLink className="w-3 h-3 stroke-[1.75] shrink-0 text-[#71717A]" />
+          <ExternalLink className="w-3 h-3 stroke-[1.75] shrink-0 text-[#A1A1AA]" />
         </button>
       </div>
 
       {/* Bottom compact status line */}
-      <div className="px-4 py-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-[11px] text-[#71717A] tabular-nums">
+      <div className="px-4 py-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-[13px] text-[#A1A1AA] tabular-nums">
         <span className="inline-flex items-center gap-1.5 truncate">
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${

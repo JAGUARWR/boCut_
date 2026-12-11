@@ -226,6 +226,7 @@ class TestMoviesMode(unittest.TestCase):
                 {
                     "source_mode": "movies",
                     "crop_mode": "split",  # В фильмах сплит принудительно сбрасывается
+                    "retention_enabled": True,
                     "retention_preset": "ring_escape",  # В фильмах залипалка отключается
                     "sub_style": "Выкл",
                     "audio_stream_index": 1,

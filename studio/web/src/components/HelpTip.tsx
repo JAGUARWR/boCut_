@@ -77,7 +77,7 @@ export const HelpTip: React.FC<Props> = ({ title, children }) => {
           e.stopPropagation();
           setPinned((v) => !v);
         }}
-        className={`w-4 h-4 rounded-full inline-flex items-center justify-center text-[10px] font-bold border transition select-none ${
+        className={`w-4 h-4 rounded-full inline-flex items-center justify-center text-[12.5px] font-bold border transition select-none ${
           open
             ? "bg-[#FAFAFA] border-white/[0.16] text-[#09090B]"
             : "bg-[#181C27] border-[#2C3347] text-slate-400 hover:text-slate-200 hover:border-slate-500"
@@ -102,7 +102,7 @@ export const HelpTip: React.FC<Props> = ({ title, children }) => {
             }}
             onMouseEnter={() => setHoverOpen(true)}
             onMouseLeave={() => setHoverOpen(false)}
-            className="rounded-xl border border-[#2F3750] bg-[#161A25] p-2.5 text-[11px] leading-relaxed text-slate-200 shadow-2xl pointer-events-auto"
+            className="rounded-xl border border-[#2F3750] bg-[#161A25] p-2.5 text-[13px] leading-relaxed text-slate-200 shadow-2xl pointer-events-auto"
           >
             {title && <div className="font-semibold text-white mb-1">{title}</div>}
             <div className="text-slate-300 space-y-1">{children}</div>

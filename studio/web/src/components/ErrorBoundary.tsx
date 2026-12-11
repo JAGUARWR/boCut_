@@ -57,21 +57,21 @@ export class ErrorBoundary extends React.Component<Props, State> {
           <div className="text-sm font-medium text-[#F3F4F6]">
             {this.props.title || "Произошла ошибка интерфейса"}
           </div>
-          <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.08] text-xs text-red-300 font-mono break-words max-h-40 overflow-y-auto">
+          <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.08] text-[13px] text-red-300 font-mono break-words max-h-40 overflow-y-auto">
             {error.message || String(error)}
           </div>
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={this.handleCopy}
-              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-xs text-[#D1D5DB]"
+              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#D1D5DB]"
             >
               {copied ? "Скопировано" : "Скопировать ошибку"}
             </button>
             <button
               type="button"
               onClick={this.handleReset}
-              className="px-3 py-1.5 rounded-lg bg-[#F4F4F5] hover:bg-white text-xs font-medium text-[#09090B]"
+              className="px-3 py-1.5 rounded-lg bg-[#F4F4F5] hover:bg-white text-[13px] font-medium text-[#09090B]"
             >
               {this.props.resetLabel || "Закрыть / Сбросить"}
             </button>
