@@ -53,6 +53,7 @@ export const ClipLivePreview: React.FC<Props> = ({
   const [keyCanvasFallback, setKeyCanvasFallback] = useState(false);
   const keyVideoRef = useRef<HTMLVideoElement | null>(null);
   const keyCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const camVideoRef = useRef<HTMLVideoElement | null>(null);
   const bannerMediaUrlRef = useRef<string | null>(null);
   const bannerPreviewUrlRef = useRef<string | null>(null);
 
@@ -581,9 +582,26 @@ export const ClipLivePreview: React.FC<Props> = ({
                   config.cam_top ? "border-b" : "border-t"
                 }`}
               >
-                <div className="w-12 h-12 rounded-full bg-white/[0.08] border border-white/10 flex items-center justify-center text-[10px] text-[#9CA3AF]">
-                  Вебка
-                </div>
+                {videoUrl ? (
+                  <div className="absolute inset-0 overflow-hidden">
+                    <video
+                      ref={camVideoRef}
+                      src={videoUrl}
+                      muted
+                      playsInline
+                      onLoadedMetadata={(e) => {
+                        const main = videoRef?.current;
+                        if (main) e.currentTarget.currentTime = main.currentTime;
+                      }}
+                      style={camCropStyle}
+                      className="pointer-events-none"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-12 h-12 rounded-full bg-white/[0.08] border border-white/10 flex items-center justify-center text-[10px] text-[#9CA3AF]">
+                    Вебка
+                  </div>
+                )}
                 <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/50 text-[10px] text-[#9CA3AF] tabular-nums">
                   {config.cam_pct || 35}%
                 </span>
@@ -597,8 +615,25 @@ export const ClipLivePreview: React.FC<Props> = ({
                   <video
                     ref={videoRef}
                     src={videoUrl}
-                    onTimeUpdate={onVideoTimeUpdate}
-                    onEnded={onVideoEnded}
+                    onTimeUpdate={(e) => {
+                      onVideoTimeUpdate?.();
+                      const cam = camVideoRef.current;
+                      if (cam && Math.abs(cam.currentTime - e.currentTarget.currentTime) > 0.2) {
+                        cam.currentTime = e.currentTarget.currentTime;
+                      }
+                    }}
+                    onPlay={() => {
+                      camVideoRef.current?.play().catch(() => {});
+                    }}
+                    onPause={() => camVideoRef.current?.pause()}
+                    onSeeked={(e) => {
+                      const cam = camVideoRef.current;
+                      if (cam) cam.currentTime = e.currentTarget.currentTime;
+                    }}
+                    onEnded={() => {
+                      camVideoRef.current?.pause();
+                      onVideoEnded?.();
+                    }}
                     className="w-full h-full object-cover"
                   />
                 ) : (
