@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CheckCircle2, Copy, Cpu, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, Loader2, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
+import { Check, CheckCircle2, Copy, Cpu, Download, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, Loader2, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
 import { api, nativePickFolder } from "../api";
 import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, RepairStatus, StudioSettings, ZernioAccount } from "../types";
+import type { UpdateController } from "../hooks/useUpdateStatus";
 import { HelpTip } from "./HelpTip";
 import { CudaCard } from "./CudaCard";
 import { VulkanCard } from "./VulkanCard";
@@ -9,6 +10,7 @@ import { VulkanCard } from "./VulkanCard";
 interface Props {
   health: HealthInfo | null;
   onHealthRefresh: (refreshHw?: boolean) => Promise<HealthInfo | null | void>;
+  update?: UpdateController;
 }
 
 const PERF_MODES: Array<{
@@ -22,7 +24,7 @@ const PERF_MODES: Array<{
   { id: "max", label: "Максимум", hint: "Полная мощность GPU и CPU без ограничений" },
 ];
 
-export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
+export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update }) => {
   const [form, setForm] = useState<StudioSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
@@ -1217,6 +1219,127 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
             await load();
           }}
         />
+
+        {/* Обновления */}
+        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Обновления</h2>
+              <p className="text-[13px] text-[#A1A1AA]">
+                Текущая версия v{update?.status?.current_version || health?.app_version || "1.4.2"}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={update?.busy || update?.status?.status === "checking"}
+              onClick={() => void update?.check()}
+              className="shrink-0 px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] font-medium text-[#FAFAFA] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+            >
+              {update?.status?.status === "checking" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              Проверить обновления
+            </button>
+          </div>
+
+          {(() => {
+            const st = update?.status;
+            if (!st || st.status === "idle") {
+              return <div className="text-[13px] text-[#9CA3AF]">Проверка ещё не выполнялась.</div>;
+            }
+            if (st.status === "checking") {
+              return <div className="text-[13px] text-[#A1A1AA]">Проверяю GitHub…</div>;
+            }
+            if (st.status === "up_to_date") {
+              return (
+                <div className="text-[13px] text-[#D4D4D8] inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-[#9CA3AF]" />
+                  Установлена последняя версия
+                </div>
+              );
+            }
+            if (st.status === "error") {
+              return (
+                <div className="text-[13px] text-[#E57373] leading-relaxed">
+                  {st.error || "Не удалось проверить обновления"}
+                </div>
+              );
+            }
+
+            const sizeMb = st.asset_size ? Math.max(1, Math.round(st.asset_size / (1024 * 1024))) : 0;
+            const downloading = st.status === "downloading" || st.status === "verifying";
+            const ready = st.status === "ready";
+            const percent = Math.max(0, Math.min(100, Math.round(st.percent || 0)));
+            const blocked = !st.can_install || Boolean(update?.busy);
+            return (
+              <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-[#F4F4F5]">
+                      Доступна v{st.latest_version}
+                      {sizeMb ? ` · ${sizeMb} МБ` : ""}
+                    </div>
+                    <div className="text-[12.5px] text-[#9CA3AF]">
+                      {st.is_patch ? "Лёгкий патч: модели и FFmpeg не перекачиваются" : "Полный установщик"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={downloading || st.status === "installing" || (ready && blocked) || Boolean(update?.busy && !ready)}
+                    onClick={() => {
+                      if (ready) void update?.install();
+                      else if (st.status === "available") void update?.download();
+                    }}
+                    title={ready && blocked ? "Дождитесь окончания рендера" : undefined}
+                    className="shrink-0 px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:pointer-events-none transition-colors"
+                  >
+                    {ready ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    {ready ? "Установить и перезапустить" : downloading ? "Скачивание…" : "Скачать обновление"}
+                  </button>
+                </div>
+
+                {downloading && (
+                  <div className="space-y-1">
+                    <div className="h-1 w-full rounded-full bg-[#27272A] overflow-hidden">
+                      <div
+                        className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+                        style={{ width: `${percent}%` }}
+                      />
+                    </div>
+                    <div className="text-[12.5px] text-[#A1A1AA] tabular-nums">
+                      {st.status === "verifying" ? "Проверка SHA-256…" : `${percent}%`}
+                    </div>
+                  </div>
+                )}
+
+                {st.release_notes && (
+                  <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed whitespace-pre-line line-clamp-3">
+                    {st.release_notes}
+                  </p>
+                )}
+
+                {ready && blocked && (
+                  <div className="text-[12.5px] text-[#A1A1AA]">
+                    Дождитесь завершения текущей задачи перед обновлением.
+                  </div>
+                )}
+                {st.status === "installing" && (
+                  <div className="text-[12.5px] text-[#A1A1AA]">Установщик запущен, приложение перезапустится.</div>
+                )}
+              </div>
+            );
+          })()}
+
+          {update?.error && (
+            <div className="text-[12.5px] text-[#E57373] leading-relaxed">{update.error}</div>
+          )}
+        </section>
 
         {/* Диагностика и починка */}
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
