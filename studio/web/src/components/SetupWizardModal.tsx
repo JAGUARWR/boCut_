@@ -18,7 +18,13 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { AssetsInfo, Preset, RetentionVideoItem, StudioConfig } from "../types";
-import { normalizeStudioConfig, safeNum } from "../utils/configNorm";
+import {
+  EMPTY_RETENTION,
+  isRetentionMode,
+  normalizeStudioConfig,
+  retentionPatchFromPreset,
+  safeNum,
+} from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
@@ -203,7 +209,12 @@ export const SetupWizardModal: React.FC<Props> = ({
   };
 
   const handleApplyPreset = (preset: Preset) => {
-    const next = normalizeStudioConfig({ ...draft, ...preset.config });
+    // Пресет без залипалки обязан её погасить, а не унаследовать прошлый выбор.
+    const next = normalizeStudioConfig({
+      ...draft,
+      ...preset.config,
+      ...retentionPatchFromPreset(preset.config),
+    });
     setDraft(
       next.source_mode === "movies"
         ? next
@@ -351,7 +362,14 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <button
                           key={val}
                           type="button"
-                          onClick={() => patch({ source_mode: val })}
+                          onClick={() => {
+                            if (val === "movies") {
+                              patch({ source_mode: val, ...EMPTY_RETENTION });
+                              setPreviewRetention("");
+                            } else {
+                              patch({ source_mode: val });
+                            }
+                          }}
                           className={`px-3 py-2.5 rounded-xl border text-xs font-medium transition-colors ${
                             draft.source_mode === val
                               ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
@@ -381,7 +399,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <button
                           key={val}
                           type="button"
-                          onClick={() => patch({ crop_mode: val })}
+                          onClick={() => {
+                            patch({
+                              crop_mode: val,
+                              ...(isRetentionMode(val) ? {} : EMPTY_RETENTION),
+                            });
+                            if (!isRetentionMode(val)) setPreviewRetention("");
+                          }}
                           className={`p-3 rounded-xl border text-left transition-colors ${
                             draft.crop_mode === val
                               ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
@@ -395,7 +419,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {draft.crop_mode === "full_retention" && (
+                  {isRetentionMode(draft.crop_mode) && (
                     <RetentionVideoControls
                       retentionVideo={draft.retention_video || "random"}
                       retentionVideos={draft.retention_videos}
@@ -405,6 +429,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       previewKey={activePreviewRetention}
                       onPreviewChange={setPreviewRetention}
                       cropMode={draft.crop_mode}
+                      retentionEnabled={draft.retention_enabled !== false}
                       onChange={patch}
                       onRetentionsUpdated={setLocalRetentions}
                     />
@@ -788,7 +813,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                       {draft.retention_preset && (
                         <button
                           type="button"
-                          onClick={() => patch({ retention_preset: "" })}
+                          onClick={() => {
+                            patch({ ...EMPTY_RETENTION });
+                            setPreviewRetention("");
+                          }}
                           className="text-xs text-[#9CA3AF] hover:text-[#F3F4F6]"
                         >
                           Выключить
@@ -798,7 +826,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                     <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                       <button
                         type="button"
-                        onClick={() => patch({ retention_preset: "" })}
+                        onClick={() => {
+                          patch({ ...EMPTY_RETENTION });
+                          setPreviewRetention("");
+                        }}
                         className={`p-2 rounded-xl border text-center text-xs transition-colors ${
                           !draft.retention_preset
                             ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
@@ -814,7 +845,15 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <button
                           key={rp.id}
                           type="button"
-                          onClick={() => patch({ retention_preset: rp.id })}
+                          onClick={() => {
+                            patch({
+                              retention_preset: rp.id,
+                              retention_videos: [],
+                              retention_video: "",
+                              retention_enabled: true,
+                            });
+                            setPreviewRetention(rp.id);
+                          }}
                           className={`p-2 rounded-xl border text-left transition-colors ${
                             draft.retention_preset === rp.id
                               ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"

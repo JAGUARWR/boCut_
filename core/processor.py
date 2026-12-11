@@ -28,6 +28,112 @@ from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
 
+# FFmpeg progress пишет служебные строки в тот же поток, что и ошибки.
+_FFMPEG_PROGRESS_PREFIXES = (
+    "frame=", "fps=", "stream_", "bitrate=", "total_size=",
+    "out_time_us=", "out_time_ms=", "out_time=", "time=",
+    "dup_frames=", "drop_frames=", "speed=", "progress=",
+)
+_FFMPEG_TIME_KEYS = ("out_time_us=", "out_time_ms=", "out_time=", "time=")
+_FFMPEG_NOISE_MARKERS = (
+    "stream #", "metadata:", "side data:", "cpb properties:",
+    "input #", "output #", "duration:", "encoder :", "handler_name",
+    "vendor_id", "major_brand", "minor_version", "compatible_brands",
+    "creation_time", "configuration:", "press [q]", "libavutil",
+    "libavcodec", "libavformat", "libswscale", "built with",
+)
+_FFMPEG_ERROR_MARKERS = (
+    "error", "invalid", "no space left", "cannot allocate", "out of memory",
+    "killed", "conversion failed", "permission denied", "not found",
+    "could not", "failed", "unable to", "unknown encoder", "muxer",
+    "av_interleaved_write_frame", "disk full", "cannot open", "no such file",
+)
+
+
+def ffmpeg_watchdog_reason(
+    now: float,
+    *,
+    last_beat: float,
+    started: float,
+    got_first_frame: bool,
+    first_frame_limit: float,
+    no_progress_limit: float,
+) -> str | None:
+    """Причина остановки watchdog или None.
+
+    Пока frame=/time= обновляется (даже на 0.2x), аргумент last_beat свежий,
+    и медленный CPU-рендер не считается зависшим.
+    """
+    if not got_first_frame and (now - started > first_frame_limit):
+        return f"нет первого кадра за {first_frame_limit:.0f} с"
+    if now - last_beat > no_progress_limit:
+        return f"нет прогресса больше {no_progress_limit:.0f} с"
+    return None
+
+
+def ffmpeg_progress_beat(line: str) -> bool:
+    """True, если строка прогресса FFmpeg означает реальное движение рендера."""
+    text = (line or "").strip()
+    low = text.lower()
+    if low.startswith("frame="):
+        value = text.split("=", 1)[1].strip()
+        return value.isdigit() and int(value) > 0
+    for key in _FFMPEG_TIME_KEYS:
+        if not low.startswith(key):
+            continue
+        value = text.split("=", 1)[1].strip()
+        if not value or value.upper() in ("N/A", "NAN"):
+            return False
+        try:
+            if ":" in value:
+                hh, mm, ss = value.split(":")
+                return float(hh) * 3600 + float(mm) * 60 + float(ss) > 0
+            return int(float(value)) > 0
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def extract_ffmpeg_error(
+    stderr_text: str,
+    *,
+    returncode: int | None = None,
+    stalled_reason: str | None = None,
+    cancelled: bool = False,
+    max_lines: int = 12,
+) -> str:
+    """Собирает понятную причину падения FFmpeg, отбрасывая прогресс и метаданные.
+
+    Строки не обрезаются посередине: берутся целиком (сначала явные ошибки,
+    затем хвост технического вывода).
+    """
+    clean: list[str] = []
+    for raw in (stderr_text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low.startswith(_FFMPEG_PROGRESS_PREFIXES):
+            continue
+        is_error = any(marker in low for marker in _FFMPEG_ERROR_MARKERS)
+        if not is_error and any(marker in low for marker in _FFMPEG_NOISE_MARKERS):
+            continue
+        clean.append(line)
+    errors = [ln for ln in clean if any(marker in ln.lower() for marker in _FFMPEG_ERROR_MARKERS)]
+    chosen = (errors or clean)[-max_lines:]
+    parts: list[str] = []
+    if cancelled:
+        parts.append("Рендер отменён пользователем")
+    if stalled_reason:
+        parts.append(f"Рендер остановлен: {stalled_reason}")
+    if returncode is not None:
+        parts.append(f"FFmpeg завершился с кодом {returncode}")
+    if chosen:
+        parts.append("\n".join(chosen))
+    if not parts:
+        parts.append("FFmpeg завершился с ошибкой без диагностического вывода")
+    return "\n".join(parts)
+
 
 @dataclass
 class BannerSettings:
@@ -55,6 +161,9 @@ class SplitSettings:
     cam_pct: int = 35          # доля вебки по высоте кадра, 25-50
     separator: bool = False    # линия-разделитель на стыке зон
     sep_color: str = "white"
+    # True = область реально выбрана/найдена. Дефолтный region (правый нижний
+    # угол) нельзя использовать как кроп: иначе верхняя зона уезжает в HUD.
+    region_locked: bool = True
 
 
 def split_heights(cam_pct: int) -> tuple[int, int]:
@@ -394,6 +503,34 @@ def resolve_retention_video_for_clip(
     return paths.resolve_retention_path(raw)
 
 
+# Режимы кадра, в которых залипалка вообще имеет смысл: полный кадр сверху
+# или вебка сверху. В center/blur/auto залипалка — это утечка старого выбора.
+RETENTION_CAPABLE_MODES = frozenset({"full_retention", "split"})
+
+
+def resolve_retention_settings(
+    crop_mode: str,
+    *,
+    enabled: bool = True,
+    preset: str | None = None,
+    videos: list[str] | tuple[str, ...] | None = None,
+    video: str | Path | None = None,
+) -> tuple[str | None, list[str], str]:
+    """Очищает поля залипалки, если она выключена или режим её не поддерживает.
+
+    Единая точка правды для рендера: старые значения пресета/проекта не
+    должны включать залипалку после «Без залипалки» или смены crop_mode.
+    Возвращает (preset, videos, video).
+    """
+    if not enabled or crop_mode not in RETENTION_CAPABLE_MODES:
+        return None, [], ""
+    return (
+        (str(preset).strip() or None) if preset else None,
+        [str(v).strip() for v in (videos or []) if str(v or "").strip()],
+        str(video).strip() if video else "",
+    )
+
+
 def build_filter_complex(
     crop_mode: str,
     banner: BannerSettings | None,
@@ -450,12 +587,20 @@ def build_filter_complex(
         )
         parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
     elif retention_video is not None:
-        if crop_mode == "split" and split is not None:
-            h_top, h_bot = split_heights(split.cam_pct)
+        # Кроп по cam_box допустим только для реально выбранной/найденной
+        # вебки. Иначе дефолтный region (правый нижний угол) утащил бы
+        # верхнюю зону в HUD, как это было в v1.3.0.
+        cam_split = (
+            split
+            if (crop_mode == "split" and split is not None and split.region_locked)
+            else None
+        )
+        if cam_split is not None:
+            h_top, h_bot = split_heights(cam_split.cam_pct)
         else:
             h_top, h_bot = full_retention_heights(retention_height_pct)
-        if crop_mode == "split" and split is not None:
-            cx, cy, cw, ch = split.region
+        if cam_split is not None:
+            cx, cy, cw, ch = cam_split.region
             parts.append(
                 f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
                 f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
@@ -471,10 +616,10 @@ def build_filter_complex(
             f"pad=1080:{h_bot}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[bot_ret]"
         )
         chain = "[top_ret][bot_ret]vstack=inputs=2"
-        if split is not None and split.separator:
-            chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
+        if cam_split is not None and cam_split.separator:
+            chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={cam_split.sep_color}:t=fill"
         parts.append(chain + "[base]")
-    elif crop_mode == "split" and split is not None:
+    elif crop_mode == "split" and split is not None and split.region_locked:
         cx, cy, cw, ch = split.region
         h_cam, h_scr = split_heights(split.cam_pct)
         parts.append(f"{vsrc}split=2[v_cam][v_scr]")
@@ -952,7 +1097,7 @@ class Renderer:
         start_t = time.monotonic()
         last = start_t
         first_frame_limit = 28.0
-        limit = max(120.0, duration * 6.0)
+        limit = max(180.0, duration * 8.0)
         got_first_frame = False
         stall: list[str] = []
 
@@ -962,12 +1107,16 @@ class Renderer:
                     runtime.kill_process_tree(proc)
                     return
                 now = time.monotonic()
-                if not got_first_frame and (now - start_t > first_frame_limit):
-                    stall.append(f"нет первого кадра за {first_frame_limit:.0f} с")
-                    runtime.kill_process_tree(proc)
-                    return
-                if now - last > limit:
-                    stall.append(f"нет прогресса больше {limit:.0f} с")
+                reason = ffmpeg_watchdog_reason(
+                    now,
+                    last_beat=last,
+                    started=start_t,
+                    got_first_frame=got_first_frame,
+                    first_frame_limit=first_frame_limit,
+                    no_progress_limit=limit,
+                )
+                if reason is not None:
+                    stall.append(reason)
                     runtime.kill_process_tree(proc)
                     return
                 if cancel_event is not None:
@@ -980,11 +1129,7 @@ class Renderer:
         watcher = threading.Thread(target=watchdog, daemon=True)
         watcher.start()
         stderr_chunks: list[str] = []
-        progress_keys = (
-            "frame=", "fps=", "stream_", "bitrate=", "total_size=",
-            "out_time_us=", "out_time_ms=", "out_time=", "dup_frames=",
-            "drop_frames=", "speed=", "progress=",
-        )
+        progress_keys = _FFMPEG_PROGRESS_PREFIXES
         stderr_text = ""
         try:
             assert proc.stdout is not None
@@ -993,18 +1138,14 @@ class Renderer:
                     runtime.kill_process_tree(proc)
                     raise CancelledError("Рендер отменён пользователем")
                 line = raw_line.strip()
-                if line.startswith("out_time_us="):
+                # Любой frame=/time= — признак жизни, даже при 0.2x на слабом CPU.
+                if ffmpeg_progress_beat(line):
                     last = time.monotonic()
+                    got_first_frame = True
+                if line.startswith("out_time_us="):
                     value = line.split("=", 1)[1]
-                    if value.isdigit() and int(value) > 0:
-                        got_first_frame = True
                     if progress and value.isdigit():
                         progress(min(int(value) / 1_000_000 / max(0.1, duration), 1.0))
-                elif line.startswith("frame="):
-                    last = time.monotonic()
-                    fval = line.split("=", 1)[1].strip()
-                    if fval.isdigit() and int(fval) > 0:
-                        got_first_frame = True
                 elif line and not line.startswith(progress_keys):
                     stderr_chunks.append(raw_line)
             proc.wait()
@@ -1025,10 +1166,16 @@ class Renderer:
         if cancel_event is not None and cancel_event.is_set():
             raise CancelledError("Рендер отменён пользователем")
         if stall:
-            raise RuntimeError(f"Рендер остановлен: {stall[0]}")
+            raise RuntimeError(
+                extract_ffmpeg_error(
+                    stderr_text,
+                    returncode=proc.returncode,
+                    stalled_reason=stall[0],
+                )
+            )
         if proc.returncode != 0:
             raise RuntimeError(
-                f"FFmpeg завершился с кодом {proc.returncode}:\n{stderr_text[-2000:]}"
+                extract_ffmpeg_error(stderr_text, returncode=proc.returncode)
             )
 
 
@@ -1140,6 +1287,7 @@ def render_clips(
     retention_video: str | None = None,
     retention_height_pct: int = 50,
     retention_videos: list[str] | None = None,
+    retention_enabled: bool = True,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -1186,8 +1334,17 @@ def render_clips(
             active_preset = "veryfast"
 
     retention_video_path: Path | None = None
+    # Явно выключенная залипалка и режимы без нижней зоны не должны тянуть
+    # старые поля конфига в рендер.
+    retention_preset, retention_videos, retention_video = resolve_retention_settings(
+        crop_mode,
+        enabled=retention_enabled,
+        preset=retention_preset,
+        videos=retention_videos,
+        video=retention_video,
+    )
     max_seg_dur = max((s.duration for s in segments), default=30.0)
-    if crop_mode == "split" and split is not None:
+    if crop_mode == "split" and split is not None and split.region_locked:
         _, zone_h = split_heights(split.cam_pct)
     else:
         _, zone_h = full_retention_heights(int(retention_height_pct))
@@ -1224,7 +1381,7 @@ def render_clips(
         resolve_retention_videos_pool(
             retention_videos, shuffle=True, preset_renderer=_render_preset_clip
         )
-        if crop_mode == "full_retention" and retention_videos
+        if retention_videos
         else None
     )
     results: dict[int, Path] = {}
@@ -1306,20 +1463,16 @@ def render_clips(
             raw_sub = subtitle_paths[index] if subtitle_paths else None
             safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(raw_sub)
             safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
-            clip_ret_video: Path | None = retention_video_path
-            if mode_i == "full_retention":
-                clip_ret_video = resolve_retention_video_for_clip(
-                    retention_video,
-                    retention_videos,
-                    clip_index=index,
-                    shuffled_pool=shuffled_ret_pool,
-                )
-                if clip_ret_video is None:
-                    # Пользовательских файлов нет — подставляем базовую залипалку,
-                    # чтобы низ кадра не оставался пустым.
-                    clip_ret_video = retention_video_path
-                if clip_ret_video is None:
-                    log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
+            # Пользовательский мультивыбор приоритетнее одиночного пресета
+            # во всех режимах, а не только в full_retention.
+            clip_ret_video = resolve_retention_video_for_clip(
+                retention_video,
+                retention_videos,
+                clip_index=index,
+                shuffled_pool=shuffled_ret_pool,
+            ) or retention_video_path
+            if mode_i == "full_retention" and clip_ret_video is None:
+                log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
             cmd = build_command(
                 ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
                 subtitles=safe_sub,

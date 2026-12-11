@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
+import { isRetentionMode } from "../utils/configNorm";
 import type { AssetsInfo, Preset, Project, Streamer, StudioConfig } from "../types";
 
 interface Props {
@@ -87,7 +88,10 @@ export const StreamersView: React.FC<Props> = ({
         ai_count: Number(clipCount) || 5,
         crop_mode: cropMode,
         banner_file: bannerFile,
-        retention_preset: retentionPreset,
+        retention_preset: isRetentionMode(cropMode) ? retentionPreset : "",
+        retention_videos: [],
+        retention_video: "",
+        retention_enabled: isRetentionMode(cropMode) && Boolean(retentionPreset),
       };
       const res = await api.createStreamer({
         url: url.trim(),
@@ -273,7 +277,11 @@ export const StreamersView: React.FC<Props> = ({
               <label className="block text-[11px] text-slate-400 mb-1">Компоновка 9:16</label>
               <select
                 value={cropMode}
-                onChange={(e) => setCropMode(e.target.value as StudioConfig["crop_mode"])}
+                onChange={(e) => {
+                  const mode = e.target.value as StudioConfig["crop_mode"];
+                  setCropMode(mode);
+                  if (!isRetentionMode(mode)) setRetentionPreset("");
+                }}
                 className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white"
               >
                 <option value="split">Сплит + Вебка</option>
@@ -301,9 +309,10 @@ export const StreamersView: React.FC<Props> = ({
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">Залипалка низ</label>
               <select
-                value={retentionPreset}
+                value={isRetentionMode(cropMode) ? retentionPreset : ""}
+                disabled={!isRetentionMode(cropMode)}
                 onChange={(e) => setRetentionPreset(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-xs text-white disabled:opacity-40"
               >
                 <option value="">Без залипалки</option>
                 {retentions.map((r) => (

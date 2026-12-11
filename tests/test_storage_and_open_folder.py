@@ -263,10 +263,18 @@ class TestStorageLayoutAndOpenFolder(unittest.TestCase):
                 self.assertEqual(r_open.status_code, 200, r_open.text)
                 self.assertEqual(r_open.json()["folder"], os.path.normpath(str((proj_dir / "clips").resolve())))
 
-                with mock.patch.object(studio_app.subprocess, "Popen"), \
+                with mock.patch.object(
+                    studio_app.runtime,
+                    "reveal_file_native",
+                    return_value=os.path.normpath(str(mp4.resolve())),
+                ) as rev_mock, \
+                        mock.patch.object(
+                            subprocess, "Popen", side_effect=AssertionError("explorer не должен вызываться")
+                        ), \
                         mock.patch.object(sys, "platform", "win32"):
                     r_rev = self.auth_client.post(f"/api/clips/{clips[0]['id']}/reveal")
                 self.assertEqual(r_rev.status_code, 200, r_rev.text)
+                rev_mock.assert_called_once()
             finally:
                 os.environ.pop("STORAGE_ROOT", None)
                 os.environ.pop("ONBOARDING_DONE", None)
