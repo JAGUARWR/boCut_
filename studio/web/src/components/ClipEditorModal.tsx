@@ -34,6 +34,16 @@ interface Props {
   onRetentionsUpdated?: (items: AssetsInfo["retentions"]) => void;
 }
 
+function cropPreviewKey(cfg: Partial<StudioConfig>): string {
+  return JSON.stringify({
+    crop_mode: cfg.crop_mode ?? null,
+    retention_enabled: cfg.retention_enabled ?? null,
+    retention_preset: cfg.retention_preset ?? null,
+    retention_videos: cfg.retention_videos ?? null,
+    retention_height_pct: cfg.retention_height_pct ?? null,
+  });
+}
+
 function fmtMmSsDec(seconds: number): string {
   const s = Math.max(0, seconds);
   const mins = Math.floor(s / 60);
@@ -98,6 +108,8 @@ export const ClipEditorModal: React.FC<Props> = ({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [sourceVideoUrl, setSourceVideoUrl] = useState<string | null>(null);
   const [useSourceVideo, setUseSourceVideo] = useState(true);
+  const initialBoundsRef = useRef<{ start: number; end: number } | null>(null);
+  const initialCropKeyRef = useRef<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -141,7 +153,11 @@ export const ClipEditorModal: React.FC<Props> = ({
         setOverrides(loadedOv);
         setVideoUrl(data.video_url);
         setSourceVideoUrl(data.source_video_url);
-        setUseSourceVideo(Boolean(data.source_video_url));
+        // Если клип уже отрендерен — сразу показываем готовое видео,
+        // а не схему исходника.
+        setUseSourceVideo(Boolean(data.source_video_url) && !data.video_url);
+        initialBoundsRef.current = { start: data.start_sec, end: data.end_sec };
+        initialCropKeyRef.current = cropPreviewKey(loadedOv);
         setPlayTimeProj(data.start_sec);
       })
       .catch((e: Error) => {
@@ -164,6 +180,28 @@ export const ClipEditorModal: React.FC<Props> = ({
       cancelled = true;
     };
   }, [clipId]);
+
+  const overridesCropKey = cropPreviewKey(overrides);
+
+  // Изменили кроп/залипалку — готовый клип уже не отражает настройки,
+  // показываем живой превью исходника (если он доступен).
+  useEffect(() => {
+    if (!videoUrl || !sourceVideoUrl) return;
+    const initial = initialCropKeyRef.current;
+    if (initial === null) return;
+    if (overridesCropKey !== initial) setUseSourceVideo(true);
+  }, [overridesCropKey, videoUrl, sourceVideoUrl]);
+
+  // Сдвинули границы клипа — готовое видео больше не соответствует
+  // выбранному диапазону, переключаемся на исходник ±10 с.
+  useEffect(() => {
+    if (!videoUrl || !sourceVideoUrl) return;
+    const bounds = initialBoundsRef.current;
+    if (!bounds) return;
+    if (Math.abs(startSec - bounds.start) > 0.001 || Math.abs(endSec - bounds.end) > 0.001) {
+      setUseSourceVideo(true);
+    }
+  }, [startSec, endSec, videoUrl, sourceVideoUrl]);
 
   const activePlayerUrl = useSourceVideo && sourceVideoUrl ? sourceVideoUrl : videoUrl;
 
