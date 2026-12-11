@@ -40,6 +40,7 @@ export interface StudioConfig {
   webcam_locked?: boolean;
   separator: boolean;
   sep_color: string;
+  retention_enabled?: boolean;
   retention_preset?: string;
   retention_video?: string;
   retention_videos?: string[];

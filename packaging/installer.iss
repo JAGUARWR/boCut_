@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "1.3.1"
 #endif
 ; Пути параметризованы, чтобы один и тот же сценарий использовался и в CI
 ; (PyInstaller: dist\boCut Studio), и в локальной Nuitka-сборке
@@ -35,7 +35,10 @@ OutputDir={#AppOutputDir}
 OutputBaseFilename={#AppOutputName}
 SetupIconFile=..\assets\icon.ico
 Compression=lzma2/normal
-SolidCompression=yes
+; Веса моделей (*.bin, ~480 МБ) идут с nocompression: solid-блок на них
+; давал CRC «Исходный файл повреждён» на части ПК. Тяжёлые .bin исключены
+; из общего правила и добавлены отдельными строками ниже.
+SolidCompression=no
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#AppExeName}
 ArchitecturesAllowed=x64compatible
@@ -49,7 +52,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Общее правило: исходники и ассеты, но без *.bin (они добавляются ниже,
+; чтобы не упаковаться дважды и не попасть в solid-блок).
+Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.bin"
+; Веса моделей: без пережатия, чтобы не ловить CRC на whisper_small\model.bin.
+Source: "{#AppSourceDir}\_internal\models\*.bin"; DestDir: "{app}\_internal\models"; Flags: ignoreversion nocompression skipifsourcedoesntexist
+Source: "{#AppSourceDir}\_internal\models\whisper_small\*.bin"; DestDir: "{app}\_internal\models\whisper_small"; Flags: ignoreversion nocompression skipifsourcedoesntexist
+Source: "{#AppSourceDir}\_internal\models\e5_small_onnx\*.bin"; DestDir: "{app}\_internal\models\e5_small_onnx"; Flags: ignoreversion nocompression skipifsourcedoesntexist
+Source: "{#AppSourceDir}\_internal\models\e5_small_onnx\onnx\*.bin"; DestDir: "{app}\_internal\models\e5_small_onnx\onnx"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 Source: "..\build_deps\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "..\build_deps\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 

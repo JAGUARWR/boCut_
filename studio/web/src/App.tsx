@@ -1,5 +1,6 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, nativePickVideo } from "./api";
+import { normalizeStudioConfig, retentionPatchFromPreset } from "./utils/configNorm";
 import { BatchReelsModal } from "./components/BatchReelsModal";
 import { ClipEditorModal } from "./components/ClipEditorModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -36,7 +37,11 @@ const FALLBACK_CONFIG: StudioConfig = {
   webcam_locked: false,
   separator: false,
   sep_color: "white",
+  retention_enabled: true,
   retention_preset: "",
+  retention_video: "random",
+  retention_videos: [],
+  retention_height_pct: 50,
   audio_stream_index: null,
   movie_autocrop: true,
   movie_split_mode: "parts",
@@ -359,7 +364,11 @@ export default function App() {
   };
 
   const handleQuickStartPreset = (preset: Preset) => {
-    const merged = { ...FALLBACK_CONFIG, ...preset.config };
+    const merged = normalizeStudioConfig({
+      ...FALLBACK_CONFIG,
+      ...preset.config,
+      ...retentionPatchFromPreset(preset.config),
+    });
     setActivePresetId(preset.id);
     setConfig(merged);
     if (!source.trim()) {
@@ -605,7 +614,7 @@ export default function App() {
       setClips(res.clips);
       setProjectLogs(res.logs || []);
       setBatchRerender(res.batch_rerender || null);
-      setConfig({ ...FALLBACK_CONFIG, ...res.project.config });
+      setConfig(normalizeStudioConfig({ ...FALLBACK_CONFIG, ...res.project.config }));
       setSource(res.project.source_url_or_path);
       setSelectedClipId(res.clips.find((c) => c.status === "ready")?.id || null);
       setSelectedBatchIds([]);
@@ -718,7 +727,15 @@ export default function App() {
             batchRerender={batchRerender}
             assets={assets}
             presets={presets}
-            onApplyPreset={(p) => setConfig({ ...FALLBACK_CONFIG, ...p.config })}
+            onApplyPreset={(p) =>
+              setConfig(
+                normalizeStudioConfig({
+                  ...FALLBACK_CONFIG,
+                  ...p.config,
+                  ...retentionPatchFromPreset(p.config),
+                })
+              )
+            }
             onQuickStartPreset={handleQuickStartPreset}
             onOpenWizard={handleOpenWizard}
             onOpenRerenderWizard={handleOpenRerenderWizard}
@@ -836,7 +853,9 @@ export default function App() {
           mode={wizardMode}
           targetClipCount={selectedBatchIds.length > 0 ? selectedBatchIds.length : clips.length}
           source={wizardMode === "rerender" ? (activeProject?.title || source) : source}
-          initialConfig={wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config}
+          initialConfig={normalizeStudioConfig(
+            wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config
+          )}
           assets={assets}
           presets={presets}
           activePresetId={activePresetId}

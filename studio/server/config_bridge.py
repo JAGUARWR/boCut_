@@ -28,6 +28,7 @@ def default_studio_config() -> dict:
         "webcam_locked": False,
         "separator": False,
         "sep_color": "white",
+        "retention_enabled": True,          # False = залипалка выключена явно
         "retention_preset": "",             # '' | ring_escape | duplicator_traps | ...
         "retention_video": "random",        # '' | 'random' | '<filename>'
         "retention_videos": [],             # список выбранных имён файлов залипалок
@@ -135,19 +136,34 @@ def _as_float(value: Any, default: float | None) -> float | None:
 
 DEFAULT_RETENTION_PRESET = "ring_escape"
 
+# Поля залипалки: None в overrides означает «стереть», а не «не трогать» —
+# иначе снятие галочки в UI не доходило бы до сохранённого конфига.
+RETENTION_KEYS = ("retention_enabled", "retention_preset", "retention_video", "retention_videos")
+
 
 def _normalize_retention(cfg: dict) -> dict:
-    """Гарантирует непустой низ кадра в режиме «Фулл + Залипалка».
+    """Согласует поля залипалки; явное выключение важнее автоподстановки.
 
-    Если пользователь включил full_retention и ничего не выбрал, подставляем
-    встроенную заливку по умолчанию — иначе получаем «Выбрано: 0» и пустую зону.
+    Если пользователь выключил залипалку (`retention_enabled: False`), все
+    три поля очищаются и дефолтный стиль НЕ подставляется. Иначе для
+    «Фулл + Залипалка» без выбора оставляем базовый стиль, чтобы низ кадра
+    не был пустым.
     """
+    enabled = _as_bool(cfg.get("retention_enabled"), True)
+    cfg["retention_enabled"] = bool(enabled)
     raw = cfg.get("retention_videos")
     videos = [str(v).strip() for v in raw if str(v or "").strip()] if isinstance(raw, (list, tuple)) else []
-    cfg["retention_videos"] = videos
     preset = str(cfg.get("retention_preset") or "").strip()
     if preset not in retention_bg.RETENTION_PRESET_IDS:
         preset = ""
+    if cfg.get("retention_video") is None:
+        # None в overrides = «стереть» (снятие одиночного выбора в UI).
+        cfg["retention_video"] = ""
+    if not enabled:
+        cfg["retention_preset"] = ""
+        cfg["retention_videos"] = []
+        cfg["retention_video"] = ""
+        return cfg
     if cfg.get("crop_mode") == "full_retention" and not videos:
         preset = preset or DEFAULT_RETENTION_PRESET
         videos = [preset]
@@ -203,7 +219,9 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
                 cfg[k] = v
     if overrides:
         for k, v in overrides.items():
-            if v is not None or k == "subtitle_y_pct":
+            # None для полей залипалки = явная очистка (снятие галочки в UI),
+            # а не «оставить значение из базы».
+            if v is not None or k == "subtitle_y_pct" or k in RETENTION_KEYS:
                 cfg[k] = v
     return _normalize_config_types(cfg)
 
@@ -290,6 +308,7 @@ def build_split_settings(cfg: dict) -> SplitSettings | None:
         cam_pct=max(25, min(50, int(cfg.get("cam_pct", 35)))),
         separator=bool(cfg.get("separator", False)),
         sep_color=str(cfg.get("sep_color") or "white"),
+        region_locked=bool(cfg.get("webcam_locked")),
     )
 
 
@@ -318,19 +337,27 @@ def build_job_config(
     if is_movies and crop_mode_raw == "split":
         crop_mode_raw = "blur"
 
+    retention_enabled = bool(_as_bool(cfg.get("retention_enabled"), True))
     ret_raw = str(cfg.get("retention_preset") or "").strip()
     retention_preset = (
         ret_raw
         if ret_raw in retention_bg.RETENTION_PRESET_IDS
         else None
     )
-    ret_video = str(cfg.get("retention_video") if cfg.get("retention_video") is not None else "random").strip()
+    ret_video_raw = cfg.get("retention_video")
+    ret_video = str(ret_video_raw).strip() if ret_video_raw is not None else ""
     raw_ret_videos = cfg.get("retention_videos")
     ret_videos: list[str] = (
         [str(x).strip() for x in raw_ret_videos if str(x or "").strip()]
         if isinstance(raw_ret_videos, (list, tuple))
         else []
     )
+    if not retention_enabled:
+        # Явно выключенная залипалка не должна просачиваться в рендер
+        # из старых полей пресета/проекта.
+        retention_preset = None
+        ret_videos = []
+        ret_video = ""
     try:
         ret_height_pct = max(35, min(65, int(cfg.get("retention_height_pct", 50))))
     except (TypeError, ValueError):
@@ -480,6 +507,7 @@ def build_job_config(
         retention_video=ret_video,
         retention_videos=ret_videos,
         retention_height_pct=ret_height_pct,
+        retention_enabled=retention_enabled,
         audio_stream_index=audio_stream_index,
         movie_autocrop=is_movies and bool(cfg.get("movie_autocrop", True)),
         movie_split_mode=str(cfg.get("movie_split_mode") or "parts") if is_movies else "highlights",

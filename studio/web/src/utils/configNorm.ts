@@ -21,6 +21,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   webcam_locked: false,
   separator: false,
   sep_color: "white",
+  retention_enabled: true,
   retention_preset: "",
   retention_video: "random",
   retention_videos: [],
@@ -84,6 +85,69 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   max_clips: null,
 };
 
+/** Режимы кадра, в которых залипалка имеет смысл (совпадает с core.processor). */
+export const RETENTION_CAPABLE_MODES: ReadonlyArray<StudioConfig["crop_mode"]> = [
+  "full_retention",
+  "split",
+];
+
+export function isRetentionMode(mode: unknown): boolean {
+  return RETENTION_CAPABLE_MODES.includes(String(mode) as StudioConfig["crop_mode"]);
+}
+
+/** Полный сброс залипалки: пресет, одиночный файл, мультивыбор и флаг. */
+export const EMPTY_RETENTION: Pick<
+  StudioConfig,
+  "retention_enabled" | "retention_preset" | "retention_video" | "retention_videos"
+> = {
+  retention_enabled: false,
+  retention_preset: "",
+  retention_video: "",
+  retention_videos: [],
+};
+
+/** Есть ли реально выбранная залипалка (без учёта legacy-"random"). */
+export function hasRetentionSelection(
+  cfg: Partial<StudioConfig> | null | undefined
+): boolean {
+  if (!cfg || cfg.retention_enabled === false) return false;
+  const videos = Array.isArray(cfg.retention_videos)
+    ? cfg.retention_videos.filter((x): x is string => typeof x === "string" && x.length > 0)
+    : [];
+  const single = typeof cfg.retention_video === "string" ? cfg.retention_video.trim() : "";
+  return Boolean(
+    videos.length > 0 || (cfg.retention_preset || "").trim() || (single && single !== "random")
+  );
+}
+
+/**
+ * Поля залипалки из конфига пресета. Пресет без залипалки обязан её гасить,
+ * а не наследовать выбор из предыдущего пресета.
+ */
+export function retentionPatchFromPreset(
+  presetConfig: Partial<StudioConfig> | null | undefined
+): Pick<
+  StudioConfig,
+  "retention_enabled" | "retention_preset" | "retention_video" | "retention_videos"
+> {
+  const cfg = presetConfig || {};
+  const videos = Array.isArray(cfg.retention_videos)
+    ? cfg.retention_videos.filter((x): x is string => typeof x === "string" && x.length > 0)
+    : [];
+  const preset = typeof cfg.retention_preset === "string" ? cfg.retention_preset.trim() : "";
+  const single = typeof cfg.retention_video === "string" ? cfg.retention_video.trim() : "";
+  const selected =
+    cfg.retention_enabled !== false &&
+    (videos.length > 0 || Boolean(preset) || Boolean(single && single !== "random"));
+  if (!selected) return { ...EMPTY_RETENTION };
+  return {
+    retention_enabled: true,
+    retention_preset: preset,
+    retention_video: single || "random",
+    retention_videos: videos,
+  };
+}
+
 export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): StudioConfig {
   const src = raw && typeof raw === "object" ? raw : {};
   const merged = { ...DEFAULT_STUDIO_CONFIG, ...src } as StudioConfig;
@@ -91,6 +155,14 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
   const rawRegion = Array.isArray(src.webcam_region) && src.webcam_region.length === 4
     ? src.webcam_region
     : DEFAULT_STUDIO_CONFIG.webcam_region;
+
+  // Залипалка: выключенная явно не должна тянуть старые поля.
+  const retentionEnabled = merged.retention_enabled !== false;
+  const retentionVideos = Array.isArray(src.retention_videos)
+    ? src.retention_videos.filter((x): x is string => typeof x === "string" && x.length > 0)
+    : [];
+  const retentionPreset = typeof merged.retention_preset === "string" ? merged.retention_preset : "";
+  const retentionVideo = typeof merged.retention_video === "string" ? merged.retention_video : "random";
 
   return {
     ...merged,
@@ -103,10 +175,10 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
       safeNum(rawRegion[2], 0.3),
       safeNum(rawRegion[3], 0.33),
     ],
-    retention_video: typeof merged.retention_video === "string" ? merged.retention_video : "random",
-    retention_videos: Array.isArray(src.retention_videos)
-      ? src.retention_videos.filter((x): x is string => typeof x === "string" && x.length > 0)
-      : [],
+    retention_enabled: retentionEnabled,
+    retention_video: retentionEnabled ? retentionVideo : "",
+    retention_videos: retentionEnabled ? retentionVideos : [],
+    retention_preset: retentionEnabled ? retentionPreset : "",
     retention_height_pct: Math.max(35, Math.min(65, Math.round(safeNum(merged.retention_height_pct, 50)))),
     subtitle_y_pct:
       src.subtitle_y_pct == null

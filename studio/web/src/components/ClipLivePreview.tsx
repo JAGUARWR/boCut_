@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { authHeaders } from "../api";
 import type { AssetsInfo, StudioConfig } from "../types";
-import { safeNum } from "../utils/configNorm";
+import { hasRetentionSelection, isRetentionMode, safeNum } from "../utils/configNorm";
 
 interface Props {
   config: StudioConfig;
@@ -61,35 +61,59 @@ export const ClipLivePreview: React.FC<Props> = ({
     ACCENT_HEX[config.sub_accent] ||
     "#FACC15";
 
-  const retention = (assets?.retention_presets || []).find(
-    (r) => r.id === config.retention_preset
-  );
-  const hasRetention = Boolean(config.retention_preset);
-  const isFullRetention = config.crop_mode === "full_retention";
+  const retentionMode = isRetentionMode(config.crop_mode);
+  const retentionEnabled = config.retention_enabled !== false;
+  const hasRetention = retentionEnabled && retentionMode && hasRetentionSelection(config);
+  const retention = hasRetention
+    ? (assets?.retention_presets || []).find((r) => r.id === config.retention_preset)
+    : undefined;
+  const isFullRetention = config.crop_mode === "full_retention" && hasRetention;
   const retHeightPct = Math.max(35, Math.min(65, Math.round(safeNum(config.retention_height_pct, 50))));
   const retList = Array.isArray(assets?.retentions) ? assets.retentions : [];
   const presetList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
   const selectedRetList = Array.isArray(config.retention_videos)
     ? config.retention_videos.filter((x) => typeof x === "string" && Boolean(x))
     : [];
-  const retKey = String(previewRetention || selectedRetList[0] || config.retention_video || "random").trim();
+  const legacySingle =
+    config.retention_video && config.retention_video !== "random" ? config.retention_video : "";
+  const retKey = String(
+    (retentionEnabled && retentionMode ? previewRetention : "") ||
+      selectedRetList[0] ||
+      legacySingle ||
+      config.retention_preset ||
+      ""
+  ).trim();
   const retPresetId = presetList.some((p) => p.id === retKey)
     ? retKey
-    : !retKey || retKey === "random"
+    : !retKey
       ? String(config.retention_preset || "")
       : "";
   const retPreset = presetList.find((p) => p.id === retPresetId);
-  const retVideoUrl =
-    retPresetId
-      ? undefined
-      : retKey === "random"
-        ? retList[0]?.url
-        : retList.find((r) => r.name === retKey)?.url ||
-          (retKey && retKey !== "random" ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
+  const retVideoUrl = retPresetId
+    ? undefined
+    : retList.find((r) => r.name === retKey)?.url ||
+      (retKey ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
   const retPreviewUrl = retPresetId
     ? `/api/retention/preview/${encodeURIComponent(retPresetId)}?size=hd&v=${assets?.retention_preview_version || "1"}`
     : undefined;
   const isSplitCam = config.crop_mode === "split" && config.source_mode !== "movies";
+  // Верхняя зона — реальная вебка только если её выбрали/нашли. Иначе
+  // показываем полный кадр, как его рендерит FFmpeg (без кропа в угол).
+  const splitHasWebcam = isSplitCam && Boolean(config.webcam_locked);
+  const camCropStyle = (() => {
+    const reg = config.webcam_region;
+    if (!splitHasWebcam || !Array.isArray(reg) || reg.length !== 4) return undefined;
+    const [x, y, w, h] = reg.map(Number);
+    if (!(w > 0) || !(h > 0)) return undefined;
+    return {
+      position: "absolute" as const,
+      width: `${100 / w}%`,
+      height: `${100 / h}%`,
+      left: `${-(x / w) * 100}%`,
+      top: `${-(y / h) * 100}%`,
+      objectFit: "cover" as const,
+    };
+  })();
 
   const marginV = Math.max(40, Math.min(900, Number(config.sub_margin_v ?? 400)));
   const previewFontPx = Math.max(11, Math.min(22, Math.round((Number(config.sub_size || 96) / 96) * 15)));
@@ -547,7 +571,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                 )}
               </div>
             </>
-          ) : isSplitCam && !hasRetention ? (
+          ) : isSplitCam && !hasRetention && Boolean(config.webcam_locked) ? (
             <>
               <div
                 style={{ height: `${Math.max(20, Math.min(60, config.cam_pct || 35))}%` }}
@@ -586,7 +610,9 @@ export const ClipLivePreview: React.FC<Props> = ({
               </div>
             </>
           ) : hasRetention ? (() => {
-            const topPct = isSplitCam ? Math.max(20, Math.min(60, config.cam_pct || 35)) : 100 - retHeightPct;
+            const topPct = splitHasWebcam
+              ? Math.max(20, Math.min(60, config.cam_pct || 35))
+              : 100 - retHeightPct;
             const botPct = 100 - topPct;
             return (
             <>
@@ -595,18 +621,33 @@ export const ClipLivePreview: React.FC<Props> = ({
                 className="relative bg-[#161922] flex items-center justify-center border-b border-white/10 overflow-hidden"
               >
                 {videoUrl ? (
-                  <video
-                    ref={videoRef}
-                    src={videoUrl}
-                    onTimeUpdate={onVideoTimeUpdate}
-                    onEnded={onVideoEnded}
-                    className={`w-full h-full ${config.crop_mode === "blur" ? "object-contain" : "object-cover"}`}
-                  />
+                  splitHasWebcam && camCropStyle ? (
+                    <div className="absolute inset-0 overflow-hidden">
+                      <video
+                        ref={videoRef}
+                        src={videoUrl}
+                        onTimeUpdate={onVideoTimeUpdate}
+                        onEnded={onVideoEnded}
+                        style={camCropStyle}
+                        className="pointer-events-none"
+                      />
+                    </div>
+                  ) : (
+                    <video
+                      ref={videoRef}
+                      src={videoUrl}
+                      onTimeUpdate={onVideoTimeUpdate}
+                      onEnded={onVideoEnded}
+                      className={`w-full h-full ${config.crop_mode === "blur" ? "object-contain" : "object-cover"}`}
+                    />
+                  )
                 ) : (
                   <div className="text-center px-3">
                     <div className="text-[11px] font-medium text-[#D1D5DB]">
-                      {isSplitCam
+                      {splitHasWebcam
                         ? "Вебка"
+                        : isSplitCam
+                        ? "Основное видео"
                         : config.source_mode === "movies"
                         ? "Фильм (без чёрных полос)"
                         : config.crop_mode === "auto"
@@ -688,7 +729,7 @@ export const ClipLivePreview: React.FC<Props> = ({
         </div>
 
         {/* Разделитель */}
-        {config.separator && (isSplitCam || hasRetention) && (
+        {config.separator && ((isSplitCam && config.webcam_locked) || hasRetention) && (
           <div
             className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] z-10"
             style={{ backgroundColor: config.sep_color || "#FFFFFF" }}

@@ -1,7 +1,7 @@
 ﻿import React, { useEffect, useRef, useState } from "react";
 import { Eye, Pause, Play, Shield, Zap } from "lucide-react";
 import type { AssetsInfo, Clip, StudioConfig } from "../types";
-import { safeNum } from "../utils/configNorm";
+import { hasRetentionSelection, isRetentionMode, safeNum } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 
 interface Props {
@@ -115,26 +115,36 @@ export const WysiwygPreview: React.FC<Props> = ({
   const hookFontName = config.hook_font_name || "Montserrat ExtraBold, sans-serif";
   const hookTextColor = config.hook_text_color || config.hook_color || "#FFFFFF";
   const retentionVer = assets?.retention_preview_version || "1";
-  const isFullRetention = config.crop_mode === "full_retention";
+  const isFullRetentionMode = config.crop_mode === "full_retention";
+  const retentionMode = isRetentionMode(config.crop_mode);
+  const retentionEnabled = config.retention_enabled !== false;
+  const retentionSelected = hasRetentionSelection(config);
+  // Залипалка показывается только в поддерживающем режиме и только когда
+  // она реально выбрана (или пользователь кликнул строку для превью).
+  const showRetention =
+    retentionEnabled && retentionMode && (retentionSelected || Boolean(previewRetention));
+  const isFullRetention = isFullRetentionMode && showRetention;
   const retHeightPct = Math.max(35, Math.min(65, Math.round(safeNum(config.retention_height_pct, 50))));
   const retList = Array.isArray(assets?.retentions) ? assets.retentions : [];
   const retPresetList = Array.isArray(assets?.retention_presets) ? assets.retention_presets : [];
   const selectedRetList = Array.isArray(config.retention_videos)
     ? config.retention_videos.filter((x) => typeof x === "string" && Boolean(x))
     : [];
-  const retKey = String(previewRetention || selectedRetList[0] || config.retention_video || "random").trim();
+  const legacySingle =
+    config.retention_video && config.retention_video !== "random" ? config.retention_video : "";
+  const retKey = String(
+    (retentionEnabled ? previewRetention : "") || selectedRetList[0] || legacySingle || config.retention_preset || ""
+  ).trim();
   const retPresetId = retPresetList.some((p) => p.id === retKey)
     ? retKey
-    : !retKey || retKey === "random"
+    : !retKey
       ? String(config.retention_preset || "")
       : "";
   const retPreset = retPresetList.find((p) => p.id === retPresetId);
   const retVideoUrl = retPresetId
     ? undefined
-    : retKey === "random"
-      ? retList[0]?.url
-      : retList.find((r) => r.name === retKey)?.url ||
-        (retKey && retKey !== "random" ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
+    : retList.find((r) => r.name === retKey)?.url ||
+      (retKey ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
   const retPreviewUrl = retPresetId
     ? `/api/retention/preview/${encodeURIComponent(retPresetId)}?size=hd&v=${retentionVer}`
     : undefined;
@@ -209,8 +219,10 @@ export const WysiwygPreview: React.FC<Props> = ({
               onEnded={() => setPlaying(false)}
               className="w-full h-full object-cover"
             />
-          ) : isFullRetention || retPresetId || config.retention_preset ? (() => {
-            const topPct = !isFullRetention && config.crop_mode === "split"
+          ) : showRetention ? (() => {
+            const splitHasWebcam =
+              config.crop_mode === "split" && Boolean(config.webcam_locked);
+            const topPct = !isFullRetention && splitHasWebcam
               ? Math.max(20, Math.min(60, config.cam_pct || 35))
               : 100 - retHeightPct;
             const botPct = 100 - topPct;
@@ -224,7 +236,7 @@ export const WysiwygPreview: React.FC<Props> = ({
               >
                 {isFullRetention
                   ? `Видео целиком (${topPct}%)`
-                  : config.crop_mode === "split"
+                  : splitHasWebcam
                     ? `Вебка (${topPct}%)`
                     : `Основной кадр (${topPct}%)`}
               </div>

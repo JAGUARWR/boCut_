@@ -8,6 +8,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -93,11 +94,50 @@ def parse_quality_height(max_quality: str | None) -> int:
     return 1080
 
 
+_REPLACE_RETRY_ATTEMPTS = 14
+_REPLACE_RETRY_DELAY_SEC = 0.3
+_REPLACE_BUSY_WINERRORS = (5, 32, 33)
+
+
+def _is_file_busy_error(exc: OSError) -> bool:
+    return isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in _REPLACE_BUSY_WINERRORS
+
+
+def _replace_with_retry(
+    src: Path,
+    dst: Path,
+    *,
+    attempts: int = _REPLACE_RETRY_ATTEMPTS,
+    delay: float = _REPLACE_RETRY_DELAY_SEC,
+) -> None:
+    """os.replace с ретраями на WinError 32/33/5 (файл занят антивирусом/читателем)."""
+    last_exc: OSError | None = None
+    for attempt in range(max(1, attempts)):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if not _is_file_busy_error(exc):
+                raise
+            last_exc = exc
+            if attempt < attempts - 1:
+                time.sleep(delay)
+    if last_exc is not None:
+        raise last_exc
+
+
+def _cache_quality_ok(probed_h: int) -> bool:
+    """Единый порог кэша: 360p не отдаём."""
+    if not probed_h:
+        return True
+    return probed_h >= 480
+
+
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    _replace_with_retry(tmp, path, attempts=6, delay=0.2)
 
 
 def _read_meta(entry_dir: Path) -> dict[str, Any] | None:
@@ -239,13 +279,32 @@ def store_cached_video(
                 old_f.unlink(missing_ok=True)
 
         target = entry_dir / f"video{ext}"
-        staging = entry_dir / f"video.downloading{ext}"
+        # Уникальное имя на каждую загрузку: параллельные проекты не должны
+        # писать в один .downloading-файл (WinError 32).
+        staging = entry_dir / f"video.{os.getpid()}.{uuid.uuid4().hex[:8]}.downloading{ext}"
         if downloaded_file.resolve() != target.resolve():
             if move:
                 shutil.move(str(downloaded_file), str(staging))
             else:
                 shutil.copy2(str(downloaded_file), str(staging))
-            os.replace(staging, target)
+            try:
+                _replace_with_retry(staging, target)
+            except OSError as exc:
+                if not _is_file_busy_error(exc):
+                    staging.unlink(missing_ok=True)
+                    raise
+                # Файл уже занят читающим процессом, но валидный video.mp4 есть —
+                # не роняем проект, используем существующий.
+                if not (target.is_file() and target.stat().st_size > 0):
+                    staging.unlink(missing_ok=True)
+                    raise
+                _dur0, probed0 = _probe_video_info(ffprobe, target)
+                meta0 = _read_meta(entry_dir) or {}
+                known_h = int(probed0 or meta0.get("height") or 0)
+                if not _cache_quality_ok(known_h):
+                    staging.unlink(missing_ok=True)
+                    raise
+                staging.unlink(missing_ok=True)
 
         dur, probed_h = _probe_video_info(ffprobe, target)
         req_h = parse_quality_height(max_quality)

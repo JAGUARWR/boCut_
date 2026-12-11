@@ -117,6 +117,30 @@ WHISPER_CHUNK_THRESHOLD_SEC = 1200.0   # > 20 мин -> чанки
 WHISPER_CHUNK_SEC = 900.0              # длина куска, 15 мин
 WHISPER_CHUNK_OVERLAP_SEC = 2.0        # перекрытие соседних кусков, сек
 WHISPER_DEDUPE_MARGIN_SEC = 0.15       # запас на стыке при дедупликации слов
+_MIN_TAIL_CHUNK_SEC = 2.0              # хвост короче этого не режем отдельным чанком
+
+
+def _chunk_step_sec() -> float:
+    return max(1.0, WHISPER_CHUNK_SEC - WHISPER_CHUNK_OVERLAP_SEC)
+
+
+def _is_tail_chunk_too_short(remaining_sec: float) -> bool:
+    """Хвост <= перекрытия/2 с: предыдущий чанк уже дотянулся до конца файла."""
+    return remaining_sec <= max(WHISPER_CHUNK_OVERLAP_SEC, _MIN_TAIL_CHUNK_SEC)
+
+
+def count_long_audio_chunks(total_sec: float) -> int:
+    """Число чанков по тем же правилам, что и цикл (без микро-хвоста в конце)."""
+    total = max(0.0, float(total_sec))
+    step = _chunk_step_sec()
+    count = 0
+    start = 0.0
+    while start < total - 0.05:
+        if _is_tail_chunk_too_short(total - start):
+            break
+        count += 1
+        start += step
+    return max(1, count)
 
 # Библиотеки CUDA, без которых ctranslate2 падает на первом transcribe()
 # (RuntimeError: Library cublas64_12.dll is not found or cannot be loaded).
@@ -877,78 +901,143 @@ def _dedupe_chunk_boundary(
     return kept
 
 
+_CHUNK_DECODE_ERROR = threading.local()
+
+
+def _record_chunk_decode_error(text: str) -> None:
+    _CHUNK_DECODE_ERROR.text = (text or "").strip()[-800:]
+
+
+def take_chunk_decode_error() -> str:
+    """Возвращает и очищает причину последнего сбоя декодирования (на поток)."""
+    text = getattr(_CHUNK_DECODE_ERROR, "text", "")
+    _CHUNK_DECODE_ERROR.text = ""
+    return text
+
+
+def _decode_err_text(raw) -> str:
+    if not raw:
+        return ""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace").strip()
+    return str(raw).strip()
+
+
+def _chunk_pipe_cmd(
+    ffmpeg_bin: str,
+    src: Path,
+    start: float,
+    dur: float,
+    *,
+    accurate: bool = False,
+    ignore_err: bool = False,
+) -> list[str]:
+    cmd = [ffmpeg_bin, "-nostdin", "-v", "error"]
+    if ignore_err:
+        # Битый/обрезанный хвост VOD: игнорируем ошибки декодера.
+        cmd += ["-err_detect", "ignore_err"]
+    seek = ["-ss", f"{max(0.0, start):.3f}", "-t", f"{max(0.05, dur):.3f}"]
+    if accurate:
+        # Точный seek: вход открывается до -ss, иначе на VOD у EOF бывает пусто.
+        cmd += ["-i", str(src), *seek]
+    else:
+        cmd += [*seek, "-i", str(src)]
+    cmd += ["-vn", "-ac", "1", "-ar", "16000", "-acodec", "pcm_s16le", "-f", "s16le", "pipe:1"]
+    return cmd
+
+
+def _run_pipe_cmd(
+    cmd: list[str],
+    timeout_s: float,
+    cancel_event=None,
+) -> tuple[int | None, bytes, str]:
+    """Запускает ffmpeg, читает stdout+stderr без дедлока. Возвращает (rc, out, err)."""
+    from utils.system_check import run_hidden
+
+    if cancel_event is None:
+        proc = run_hidden(cmd, capture_output=True, timeout=timeout_s)
+        return proc.returncode, proc.stdout or b"", _decode_err_text(proc.stderr)
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **runtime.subprocess_hidden_kwargs(),
+    )
+    out_buf: list[bytes] = []
+    err_buf: list[bytes] = []
+
+    def _drain(pipe, buf: list[bytes]) -> None:
+        if pipe is None:
+            return
+        try:
+            while True:
+                block = pipe.read(256 * 1024)
+                if not block:
+                    break
+                if not isinstance(block, (bytes, bytearray)):
+                    # Защита от mock-объектов в тестах: Mock.read() всегда truthy.
+                    break
+                buf.append(bytes(block))
+        except Exception:
+            pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+    t_out.start()
+    t_err.start()
+    deadline = time.monotonic() + timeout_s
+    try:
+        while proc.poll() is None:
+            if cancel_event.is_set():
+                runtime.kill_process_tree(proc)
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                raise CancelledError("Транскрибация отменена пользователем")
+            if time.monotonic() >= deadline:
+                runtime.kill_process_tree(proc)
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                return None, b"", "ffmpeg не уложился в таймаут"
+            cancel_event.wait(0.1)
+        t_out.join(timeout=5.0)
+        t_err.join(timeout=3.0)
+        return proc.returncode, b"".join(out_buf), _decode_err_text(b"".join(err_buf))
+    finally:
+        if proc.poll() is None:
+            runtime.kill_process_tree(proc)
+
+
 def _read_chunk_audio(ffmpeg_bin: str, src: Path, start: float, dur: float, cancel_event=None):
     """Декодирует кусок аудио в float32 ~55 МБ (15 мин @ 16 кГц).
 
-    Раньше весь файл уходил в faster_whisper.decode_audio() одним массивом на
-    891 МиБ. Здесь пик памяти ограничен размером куска, буфер освобождается
-    сразу после конвертации. При передаче cancel_event завершает ffmpeg немедленно.
+    При ошибке ffmpeg делает один фолбэк: -err_detect ignore_err + точный seek
+    после -i. Пустой успешный ответ (rc=0) — это EOF дорожки, а не сбой.
     """
     import numpy as np
-
-    from utils.system_check import run_hidden
 
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Транскрибация отменена пользователем")
 
-    cmd = [
-        ffmpeg_bin, "-nostdin", "-v", "error",
-        "-ss", f"{max(0.0, start):.3f}", "-t", f"{max(0.05, dur):.3f}",
-        "-i", str(src),
-        "-vn", "-ac", "1", "-ar", "16000",
-        "-acodec", "pcm_s16le", "-f", "s16le", "pipe:1",
-    ]
+    take_chunk_decode_error()
     timeout_s = max(180.0, dur)
-    if cancel_event is None:
-        proc = run_hidden(cmd, capture_output=True, timeout=timeout_s)
-        if proc.returncode != 0 or not proc.stdout:
+    cmd = _chunk_pipe_cmd(ffmpeg_bin, src, start, dur)
+    rc, raw, err = _run_pipe_cmd(cmd, timeout_s, cancel_event)
+    if rc is None:
+        _record_chunk_decode_error(err)
+        return None
+    if rc != 0:
+        fallback = _chunk_pipe_cmd(ffmpeg_bin, src, start, dur, accurate=True, ignore_err=True)
+        rc2, raw2, err2 = _run_pipe_cmd(fallback, timeout_s, cancel_event)
+        if rc2 != 0 or not raw2:
+            _record_chunk_decode_error(err2 or err or f"ffmpeg код {rc2}")
             return None
-        raw = proc.stdout
-    else:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            **runtime.subprocess_hidden_kwargs(),
-        )
-        chunks_buf: list[bytes] = []
+        raw = raw2
+    elif not raw:
+        # Успешный ffmpeg без данных = физический конец аудиодорожки.
+        _record_chunk_decode_error("ffmpeg вернул пустой поток (EOF)")
+        return None
 
-        def _drain() -> None:
-            if proc.stdout is None:
-                return
-            try:
-                while True:
-                    block = proc.stdout.read(256 * 1024)
-                    if not block:
-                        break
-                    chunks_buf.append(block)
-            except Exception:
-                pass
-
-        reader = threading.Thread(target=_drain, daemon=True)
-        reader.start()
-        deadline = time.monotonic() + timeout_s
-        try:
-            while proc.poll() is None:
-                if cancel_event.is_set():
-                    runtime.kill_process_tree(proc)
-                    reader.join(timeout=2.0)
-                    raise CancelledError("Транскрибация отменена пользователем")
-                if time.monotonic() >= deadline:
-                    runtime.kill_process_tree(proc)
-                    reader.join(timeout=2.0)
-                    return None
-                cancel_event.wait(0.1)
-            reader.join(timeout=5.0)
-            if proc.returncode != 0:
-                return None
-            raw = b"".join(chunks_buf)
-            chunks_buf.clear()
-            if not raw:
-                return None
-        finally:
-            if proc.poll() is None:
-                runtime.kill_process_tree(proc)
     chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     del raw
     gc.collect()
@@ -1134,6 +1223,93 @@ def parse_whisper_cpp_json(payload: dict, *, offset: float = 0.0) -> tuple[list[
     return words, (lang or "auto"), 1.0 if lang else 0.0
 
 
+def _wav_segment_cmd(
+    ffmpeg_bin: str,
+    src: Path,
+    start: float,
+    dur: float,
+    dst_wav: Path,
+    *,
+    accurate: bool = False,
+    ignore_err: bool = False,
+) -> list[str]:
+    cmd = [ffmpeg_bin, "-y", "-nostdin", "-v", "error"]
+    if ignore_err:
+        cmd += ["-err_detect", "ignore_err"]
+    seek = ["-ss", f"{max(0.0, start):.3f}", "-t", f"{max(0.05, dur):.3f}"]
+    if accurate:
+        cmd += ["-i", str(src), *seek]
+    else:
+        cmd += [*seek, "-i", str(src)]
+    cmd += ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(dst_wav)]
+    return cmd
+
+
+def _run_ffmpeg_to_file(
+    cmd: list[str],
+    timeout_s: float,
+    cancel_event,
+    register_process: Callable[[subprocess.Popen], None] | None,
+    unregister_process: Callable[[subprocess.Popen], None] | None,
+) -> tuple[int | None, str]:
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        **runtime.subprocess_hidden_kwargs(),
+    )
+    if register_process is not None:
+        try:
+            register_process(proc)
+        except Exception:
+            pass
+    err_buf: list[bytes] = []
+
+    def _drain() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            while True:
+                block = proc.stderr.read(64 * 1024)
+                if not block:
+                    break
+                if not isinstance(block, (bytes, bytearray)):
+                    break
+                err_buf.append(bytes(block))
+        except Exception:
+            pass
+
+    reader = threading.Thread(target=_drain, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + timeout_s
+    try:
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                runtime.kill_process_tree(proc)
+                reader.join(timeout=2.0)
+                raise CancelledError("Транскрибация отменена пользователем")
+            if time.monotonic() >= deadline:
+                runtime.kill_process_tree(proc)
+                reader.join(timeout=2.0)
+                return None, "ffmpeg не уложился в таймаут"
+            time.sleep(0.1)
+        reader.join(timeout=3.0)
+        return proc.returncode, _decode_err_text(b"".join(err_buf))
+    finally:
+        if proc.poll() is None:
+            runtime.kill_process_tree(proc)
+        if unregister_process is not None:
+            try:
+                unregister_process(proc)
+            except Exception:
+                pass
+        if proc.stderr is not None:
+            try:
+                proc.stderr.close()
+            except OSError:
+                pass
+
+
 def _extract_wav_segment(
     ffmpeg_bin: str,
     src: Path,
@@ -1148,52 +1324,29 @@ def _extract_wav_segment(
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Транскрибация отменена пользователем")
     dst_wav.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        ffmpeg_bin, "-y", "-nostdin", "-v", "error",
-        "-ss", f"{max(0.0, start):.3f}",
-        "-t", f"{max(0.05, dur):.3f}",
-        "-i", str(src),
-        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-        str(dst_wav),
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **runtime.subprocess_hidden_kwargs(),
+    take_chunk_decode_error()
+    timeout_s = max(180.0, dur)
+    cmd = _wav_segment_cmd(ffmpeg_bin, src, start, dur, dst_wav)
+    rc, err = _run_ffmpeg_to_file(
+        cmd, timeout_s, cancel_event, register_process, unregister_process
     )
-    if register_process is not None:
-        try:
-            register_process(proc)
-        except Exception:
-            pass
-    try:
-        deadline = time.monotonic() + max(180.0, dur)
-        while proc.poll() is None:
-            if cancel_event is not None and cancel_event.is_set():
-                runtime.kill_process_tree(proc)
-                raise CancelledError("Транскрибация отменена пользователем")
-            if time.monotonic() >= deadline:
-                runtime.kill_process_tree(proc)
-                return False
-            time.sleep(0.1)
-        return proc.returncode == 0 and dst_wav.is_file() and dst_wav.stat().st_size > 1024
-    finally:
-        if proc.poll() is None:
-            runtime.kill_process_tree(proc)
-        if unregister_process is not None:
-            try:
-                unregister_process(proc)
-            except Exception:
-                pass
-        if proc.stderr is not None:
-            try:
-                proc.stderr.close()
-            except OSError:
-                pass
+    ok = rc == 0 and dst_wav.is_file() and dst_wav.stat().st_size > 1024
+    if ok:
+        return True
+    if rc == 0:
+        # Успешный ffmpeg с пустым WAV = физический конец дорожки.
+        _record_chunk_decode_error("ffmpeg вернул пустой WAV (EOF)")
+        return False
+    fallback = _wav_segment_cmd(
+        ffmpeg_bin, src, start, dur, dst_wav, accurate=True, ignore_err=True
+    )
+    rc2, err2 = _run_ffmpeg_to_file(
+        fallback, timeout_s, cancel_event, register_process, unregister_process
+    )
+    if rc2 == 0 and dst_wav.is_file() and dst_wav.stat().st_size > 1024:
+        return True
+    _record_chunk_decode_error(err2 or err or f"ffmpeg код {rc2}")
+    return False
 
 
 def _run_whisper_cli_chunk(
@@ -1400,8 +1553,8 @@ def _transcribe_with_whisper_cpp_vulkan(
 
         if not ffmpeg_bin:
             raise RuntimeError("ffmpeg недоступен для нарезки чанков Vulkan")
-        step = max(1.0, WHISPER_CHUNK_SEC - WHISPER_CHUNK_OVERLAP_SEC)
-        chunk_count = max(1, int((media_dur + step - 0.001) // step))
+        step = _chunk_step_sec()
+        chunk_count = count_long_audio_chunks(media_dur)
         log(f"Vulkan чанкинг длинного аудио: {chunk_count} чанков по {WHISPER_CHUNK_SEC / 60:.0f} мин")
         all_words: list[Word] = []
         detected_lang = language or ""
@@ -1412,7 +1565,14 @@ def _transcribe_with_whisper_cpp_vulkan(
         while chunk_start < media_dur - 0.05:
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError("Транскрибация отменена пользователем")
-            dur = min(WHISPER_CHUNK_SEC, media_dur - chunk_start)
+            remaining = media_dur - chunk_start
+            if _is_tail_chunk_too_short(remaining):
+                log(
+                    f"Хвост {remaining:.2f} с короче перекрытия — "
+                    "добираю его в предыдущий чанк"
+                )
+                break
+            dur = min(WHISPER_CHUNK_SEC, remaining)
             chunk_wav = work_dir / f"chunk_{index:03d}.wav"
             out_pref = work_dir / f"out_{index:03d}"
             chunk_json = out_pref.with_name(f"{out_pref.name}.json")
@@ -1423,7 +1583,17 @@ def _transcribe_with_whisper_cpp_vulkan(
                     register_process=register_process,
                     unregister_process=unregister_process,
                 ):
-                    raise RuntimeError(f"Не удалось извлечь WAV чанка {index + 1}")
+                    if index > 0 and index + 1 >= chunk_count:
+                        log(
+                            f"Достигнут конец аудиодорожки на чанке "
+                            f"{index + 1}/{chunk_count} — завершаю распознавание"
+                        )
+                        break
+                    reason = take_chunk_decode_error()
+                    raise RuntimeError(
+                        f"Не удалось извлечь WAV чанка {index + 1}"
+                        + (f": {reason}" if reason else "")
+                    )
                 chunk_words, c_lang, c_prob = _run_whisper_cli_chunk(
                     exe,
                     ggml_path,
@@ -1635,8 +1805,8 @@ def transcribe_words(
         if not ffmpeg_bin:
             raise RuntimeError("ffmpeg недоступен: невозможно нарезать длинное аудио на чанки")
         total = max(0.0, float(media_dur))
-        step = max(1.0, WHISPER_CHUNK_SEC - WHISPER_CHUNK_OVERLAP_SEC)
-        chunk_count = max(1, int((total + step - 0.001) // step))
+        step = _chunk_step_sec()
+        chunk_count = count_long_audio_chunks(total)
         if progress:
             progress(
                 f"Длинное аудио ({_fmt_mmss(total)}): {chunk_count} чанков по "
@@ -1658,7 +1828,14 @@ def transcribe_words(
         while chunk_start < total - 0.05:
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError("Транскрибация отменена пользователем")
-            dur = min(WHISPER_CHUNK_SEC, total - chunk_start)
+            remaining = total - chunk_start
+            if _is_tail_chunk_too_short(remaining):
+                log(
+                    f"Хвост {remaining:.2f} с короче перекрытия — "
+                    "добираю его в предыдущий чанк"
+                )
+                break
+            dur = min(WHISPER_CHUNK_SEC, remaining)
             if cancel_event is None:
                 chunk_audio = _read_chunk_audio(ffmpeg_bin, src, chunk_start, dur)
             else:
@@ -1666,7 +1843,17 @@ def transcribe_words(
                     ffmpeg_bin, src, chunk_start, dur, cancel_event=cancel_event
                 )
             if chunk_audio is None:
-                raise RuntimeError(f"Не удалось декодировать чанк {index + 1} ({chunk_start:.0f} с)")
+                if index > 0 and index + 1 >= chunk_count:
+                    log(
+                        f"Достигнут конец аудиодорожки на чанке "
+                        f"{index + 1}/{chunk_count} — завершаю распознавание"
+                    )
+                    break
+                reason = take_chunk_decode_error()
+                raise RuntimeError(
+                    f"Не удалось декодировать чанк {index + 1} ({chunk_start:.0f} с)"
+                    + (f": {reason}" if reason else "")
+                )
             try:
                 chunk_words, info = _run_with_model(
                     mdl,

@@ -144,33 +144,124 @@ def _extract_qualities(info: dict[str, Any]) -> list[dict[str, str]]:
     return opts
 
 
+YOUTUBE_LOGIN_REQUIRED_MSG = (
+    "YouTube запросил подтверждение входа. Выберите браузер для cookies "
+    "или загрузите cookies.txt в Настройках"
+)
+
+
+def _youtube_client_attempts(base_opts: dict[str, Any]) -> list[dict[str, Any]]:
+    """Та же цепочка клиентов, что в core.downloader (без деградации в 360p)."""
+    chain = tuple(getattr(downloader, "_YOUTUBE_VIDEO_CHAIN", ()) or ())
+    attempts: list[dict[str, Any]] = []
+    for step in chain:
+        opts = dict(base_opts)
+        clients = step.get("player_client") if isinstance(step, dict) else None
+        if clients:
+            opts["extractor_args"] = {"youtube": {"player_client": list(clients)}}
+        attempts.append(opts)
+    return attempts or [dict(base_opts)]
+
+
+def _cli_failure_text(returncode: int, stdout: str, stderr: str) -> str:
+    text = downloader._clean_ytdlp_error((stderr or stdout or "").strip())
+    return text or f"yt-dlp завершился с кодом {returncode}"
+
+
+def _run_with_cli_fallbacks(
+    url: str,
+    base_opts: dict[str, Any],
+    call,
+    *,
+    log=None,
+    attempts: list[dict[str, Any]] | None = None,
+):
+    """Повторяет call(opts) по цепочке клиентов YouTube и без cookies при DPAPI.
+
+    Для Twitch дополнительно делает один прямой повтор без прокси
+    (см. core.downloader._run_twitch_direct).
+    """
+    log = log or (lambda _msg: None)
+    is_youtube = downloader._is_youtube_url(url)
+    queue = list(attempts) if attempts is not None else (
+        _youtube_client_attempts(base_opts) if is_youtube else [dict(base_opts)]
+    )
+    last_error = ""
+    saw_bot_check = False
+    tried_without_cookies = False
+    idx = 0
+    while idx < len(queue):
+        opts = queue[idx]
+
+        def _call_bound(current=opts):
+            return call(current)
+
+        try:
+            return downloader._run_twitch_direct(url, opts, log, _call_bound)
+        except downloader.DownloadCancelled:
+            raise
+        except Exception as exc:
+            message = str(exc) or exc.__class__.__name__
+            last_error = message
+            if downloader._is_browser_cookie_error(message, opts) and not tried_without_cookies:
+                tried_without_cookies = True
+                log("Cookies из браузера недоступны (DPAPI) — пробую без cookies…")
+                stripped = {
+                    k: v for k, v in opts.items()
+                    if k not in ("cookiesfrombrowser", "cookiefile")
+                }
+                queue = _youtube_client_attempts(stripped) if is_youtube else [stripped]
+                idx = 0
+                continue
+            if is_youtube and downloader._is_bot_check_error(message):
+                saw_bot_check = True
+                log(
+                    "YouTube запросил проверку входа — пробую следующий клиент "
+                    f"({downloader._clean_ytdlp_error(message, 120)})…"
+                )
+                idx += 1
+                continue
+            if is_youtube and downloader._is_network_error(message) and idx + 1 < len(queue):
+                log(
+                    "Сетевой сбой YouTube — пробую следующий клиент "
+                    f"({downloader._clean_ytdlp_error(message, 120)})…"
+                )
+                idx += 1
+                continue
+            raise
+    if is_youtube and saw_bot_check:
+        raise RuntimeError(YOUTUBE_LOGIN_REQUIRED_MSG)
+    raise RuntimeError(last_error or "Не удалось получить данные о видео")
+
+
 def probe_media(url: str) -> dict[str, Any]:
     """Получает название, длительность, превью и доступные качества по URL через yt-dlp."""
     clean_url = validate_media_url(url)
     ytdlp_exe = downloader._require_ytdlp_exe()
     proxy = network.resolve_active_proxy(probe_local=True)
-    opts = _base_ytdlp_cli_opts(proxy)
-    args = downloader._build_cli_args(opts, is_probe=True)
-    args += ["--dump-single-json", "--skip-download", "--", clean_url]
+    base_opts = _base_ytdlp_cli_opts(proxy)
 
-    proc = subprocess.run(
-        [ytdlp_exe, *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=45.0,
-        env=downloader._cli_subprocess_env(),
-        **runtime.subprocess_hidden_kwargs(),
-    )
-    if proc.returncode != 0:
-        err_txt = downloader._clean_ytdlp_error((proc.stderr or proc.stdout or "").strip())
-        raise RuntimeError(err_txt or f"Не удалось получить данные о видео (код {proc.returncode})")
+    def _call(opts: dict[str, Any]) -> dict[str, Any]:
+        args = downloader._build_cli_args(opts, is_probe=True)
+        args += ["--dump-single-json", "--skip-download", "--", clean_url]
+        proc = subprocess.run(
+            [ytdlp_exe, *args],
+            capture_output=True,
+            text=False,
+            timeout=45.0,
+            env=downloader._cli_subprocess_env(),
+            **runtime.subprocess_hidden_kwargs(),
+        )
+        stdout = downloader.decode_subprocess_bytes(proc.stdout)
+        stderr = downloader.decode_subprocess_bytes(proc.stderr)
+        if proc.returncode != 0:
+            raise RuntimeError(_cli_failure_text(proc.returncode, stdout, stderr))
+        lines = (stdout or "").strip().splitlines()
+        if not lines:
+            raise RuntimeError("yt-dlp не вернул метаданные ссылки")
+        return json.loads(lines[-1])
 
-    raw_json = (proc.stdout or "").strip().splitlines()
-    if not raw_json:
-        raise RuntimeError("yt-dlp не вернул метаданные ссылки")
-    payload = json.loads(raw_json[-1])
+    payload = _run_with_cli_fallbacks(clean_url, base_opts, _call)
 
     thumb = str(payload.get("thumbnail") or "").strip()
     if not thumb and isinstance(payload.get("thumbnails"), list) and payload["thumbnails"]:
@@ -188,7 +279,7 @@ def probe_media(url: str) -> dict[str, Any]:
     }
 
 
-def build_download_args(
+def _build_download_request(
     url: str,
     stage_dir: Path,
     *,
@@ -198,8 +289,8 @@ def build_download_args(
     end_time: str | None = None,
     filename: str | None = None,
     proxy: str | None = None,
-) -> list[str]:
-    """Собирает CLI-аргументы `yt-dlp` для режимов video / audio (MP3) / thumbnail."""
+) -> dict[str, Any]:
+    """Валидирует параметры и собирает базовые opts yt-dlp (без клиентов/прокси-повторов)."""
     clean_url = validate_media_url(url)
     eff_mode = (mode or "video").strip().lower()
     if eff_mode not in VALID_MODES:
@@ -230,6 +321,20 @@ def build_download_args(
     elif eff_mode == "audio":
         opts["format"] = "bestaudio/best"
 
+    return {
+        "url": clean_url,
+        "mode": eff_mode,
+        "quality": eff_quality,
+        "start": start_sec,
+        "end": end_sec,
+        "opts": opts,
+    }
+
+
+def _download_args_from_opts(req: dict[str, Any], opts: dict[str, Any]) -> list[str]:
+    eff_mode = str(req["mode"])
+    start_sec = req["start"]
+    end_sec = req["end"]
     args = downloader._build_cli_args(opts, is_probe=False)
     args += ["--newline", "--progress"]
 
@@ -256,8 +361,33 @@ def build_download_args(
     if eff_mode in ("video", "audio"):
         args += ["--print", "after_move:filepath"]
 
-    args += ["--", clean_url]
+    args += ["--", str(req["url"])]
     return args
+
+
+def build_download_args(
+    url: str,
+    stage_dir: Path,
+    *,
+    mode: str = "video",
+    quality: str = "max",
+    start_time: str | None = None,
+    end_time: str | None = None,
+    filename: str | None = None,
+    proxy: str | None = None,
+) -> list[str]:
+    """Собирает CLI-аргументы `yt-dlp` для режимов video / audio (MP3) / thumbnail."""
+    req = _build_download_request(
+        url,
+        stage_dir,
+        mode=mode,
+        quality=quality,
+        start_time=start_time,
+        end_time=end_time,
+        filename=filename,
+        proxy=proxy,
+    )
+    return _download_args_from_opts(req, req["opts"])
 
 
 def _unique_dest_file(dest_dir: Path, src_file: Path) -> Path:
@@ -352,39 +482,26 @@ def _pick_final_media_file(stage_dir: Path, printed_lines: list[str], mode: str)
     return files[0]
 
 
-def _run_download_worker(task_id: str, payload: dict[str, Any], stage_dir: Path, dest_dir: Path) -> None:
-    cancel_ev = _CANCEL_EVENTS[task_id]
+def _stream_download_process(
+    task_id: str,
+    args: list[str],
+    cancel_ev: threading.Event,
+) -> tuple[int, list[str]]:
+    """Запускает yt-dlp, стримит прогресс в задачу, возвращает (rc, строки вывода)."""
+    ytdlp_exe = downloader._require_ytdlp_exe()
+    proc = subprocess.Popen(
+        [ytdlp_exe, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=False,
+        env=downloader._cli_subprocess_env(),
+        **runtime.subprocess_hidden_kwargs(),
+    )
+    with _TASKS_LOCK:
+        _ACTIVE_PROCS[task_id] = proc
+
+    output_lines: list[str] = []
     try:
-        _update_task(task_id, status="running", stage="Подключение к источнику…", progress_pct=1.0)
-        ytdlp_exe = downloader._require_ytdlp_exe()
-        proxy = network.resolve_active_proxy(probe_local=True)
-        args = build_download_args(
-            payload["url"],
-            stage_dir,
-            mode=payload["mode"],
-            quality=payload["quality"],
-            start_time=payload.get("start_time"),
-            end_time=payload.get("end_time"),
-            filename=payload.get("filename"),
-            proxy=proxy,
-        )
-
-        if cancel_ev.is_set():
-            _update_task(task_id, status="cancelled", stage="Отменено пользователем")
-            return
-
-        proc = subprocess.Popen(
-            [ytdlp_exe, *args],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=False,
-            env=downloader._cli_subprocess_env(),
-            **runtime.subprocess_hidden_kwargs(),
-        )
-        with _TASKS_LOCK:
-            _ACTIVE_PROCS[task_id] = proc
-
-        output_lines: list[str] = []
         assert proc.stdout is not None
         for raw_line in proc.stdout:
             if cancel_ev.is_set():
@@ -416,17 +533,70 @@ def _run_download_worker(task_id: str, payload: dict[str, Any], stage_dir: Path,
                     _update_task(task_id, progress_pct=97.0, stage="Сборка MP4…")
                 elif low.startswith("[thumbnailsconvertor]"):
                     _update_task(task_id, progress_pct=95.0, stage="Сохранение превью…")
-
         rc = proc.wait()
+    finally:
+        with _TASKS_LOCK:
+            if _ACTIVE_PROCS.get(task_id) is proc:
+                _ACTIVE_PROCS.pop(task_id, None)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+    return rc, output_lines
+
+
+def _run_download_worker(task_id: str, payload: dict[str, Any], stage_dir: Path, dest_dir: Path) -> None:
+    cancel_ev = _CANCEL_EVENTS[task_id]
+    try:
+        _update_task(task_id, status="running", stage="Подключение к источнику…", progress_pct=1.0)
+        proxy = network.resolve_active_proxy(probe_local=True)
+        req = _build_download_request(
+            payload["url"],
+            stage_dir,
+            mode=payload["mode"],
+            quality=payload["quality"],
+            start_time=payload.get("start_time"),
+            end_time=payload.get("end_time"),
+            filename=payload.get("filename"),
+            proxy=proxy,
+        )
+
+        if cancel_ev.is_set():
+            _update_task(task_id, status="cancelled", stage="Отменено пользователем")
+            return
+
+        base_opts = req["opts"]
+        attempts = (
+            _youtube_client_attempts(base_opts)
+            if downloader._is_youtube_url(req["url"])
+            else [base_opts]
+        )
+        all_output: list[str] = []
+
+        def _call(opts: dict[str, Any]) -> bool:
+            args = _download_args_from_opts(req, opts)
+            rc, lines = _stream_download_process(task_id, args, cancel_ev)
+            all_output.extend(lines)
+            if cancel_ev.is_set():
+                raise downloader.DownloadCancelled("Скачивание отменено пользователем")
+            if rc != 0:
+                raise RuntimeError(_cli_failure_text(rc, "\n".join(lines[-15:]), ""))
+            return True
+
+        _run_with_cli_fallbacks(
+            req["url"],
+            base_opts,
+            _call,
+            log=lambda msg: _update_task(task_id, stage=msg),
+            attempts=attempts,
+        )
+
         if cancel_ev.is_set():
             _update_task(task_id, status="cancelled", stage="Отменено пользователем", speed="", eta="")
             return
-        if rc != 0:
-            err = downloader._clean_ytdlp_error("\n".join(output_lines[-10:])) or f"yt-dlp завершился с кодом {rc}"
-            _update_task(task_id, status="error", stage="Ошибка скачивания", error=err, speed="", eta="")
-            return
 
-        src_file = _pick_final_media_file(stage_dir, output_lines, payload["mode"])
+        src_file = _pick_final_media_file(stage_dir, all_output, payload["mode"])
         if src_file is None or not src_file.is_file():
             _update_task(
                 task_id,
