@@ -166,7 +166,74 @@ def _find_moment_candidates(
     """
     candidates: list = []
     used_smart = False
-    if str(getattr(config, "search_engine", "smart") or "smart").lower() == "smart":
+    engine = str(getattr(config, "search_engine", "smart") or "smart").lower()
+    if engine == "ai":
+        if cancel_event is not None and cancel_event.is_set():
+            raise runtime.CancelledError("Умный поиск отменён пользователем")
+        log("[50%] Whisper завершён, освобождаю память…")
+        _release_gpu_memory()
+        on_progress("AI-отбор моментов (Gemini)…", 0.5)
+        log("[50%] AI-отбор моментов через Gemini...")
+        from core import ai_assistant
+
+        sentences = local_analyze.build_sentences(words)
+        segments = [
+            {"start": item["start"], "end": item["end"], "text": item["text"]}
+            for item in sentences
+        ]
+        try:
+            result = ai_assistant.select_moments_with_ai(
+                segments,
+                num_clips=config.ai_count,
+                min_duration=int(max(10, config.clip_len * 0.45)),
+                max_duration=int(max(30, config.clip_len * 1.45)),
+                style="яркие вирусные моменты для Shorts/Reels",
+            )
+        except ai_assistant.AIAssistantError as exc:
+            status = int(getattr(exc, "status", 0) or 0)
+            log(f"[50%] AI-отбор не удался: {exc}")
+            if status == 429:
+                raise RuntimeError(str(exc)) from exc
+            raise RuntimeError(f"AI-отбор моментов недоступен: {exc}") from exc
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise runtime.CancelledError("Умный поиск отменён пользователем")
+
+        moments = result.get("moments") or []
+        if not moments:
+            raise RuntimeError(
+                "AI-отбор не вернул ни одного момента. Попробуйте другой ролик "
+                "или переключите поиск моментов на локальный E5."
+            )
+
+        for idx, moment in enumerate(moments):
+            start = float(moment["start"])
+            end = float(moment["end"])
+            text = " ".join(
+                w.text for w in words if w.start < end and w.end > start
+            )[:1500]
+            candidates.append(
+                local_analyze.Candidate(
+                    start=start,
+                    end=end,
+                    score=float(moment.get("score") or 50.0),
+                    parts={"engine": "ai", "reason": str(moment.get("reason") or "")},
+                    title=str(moment.get("title") or f"Момент {idx + 1}"),
+                    text=text,
+                    hook_text=str(moment.get("hook") or ""),
+                )
+            )
+
+        remaining = result.get("remaining")
+        limit = result.get("limit") or 12
+        log(
+            f"[60%] AI-отбор завершён: {len(candidates)} моментов, "
+            f"осталось {remaining} из {limit} запросов"
+        )
+        on_progress("Моменты найдены (AI)…", 0.6)
+        return candidates, True
+
+    if engine == "smart":
         log("[50%] Whisper завершён, освобождаю память…")
         _release_gpu_memory()
         on_progress("Умный поиск моментов (смысл и хуки E5)…", 0.5)
@@ -528,6 +595,11 @@ def run_job(
                     "end": round(s.end, 3),
                     "title": titles[i][0] if i < len(titles) else "",
                     "score": titles[i][1] if i < len(titles) else None,
+                    "reason": (
+                        str(candidates[i].parts.get("reason", ""))
+                        if candidates and i < len(candidates) and isinstance(getattr(candidates[i], "parts", None), dict)
+                        else ""
+                    ),
                     "badge": (badges[i]["text"] if isinstance(badges[i], dict) else badges[i]) if i < len(badges) else "",
                 }
                 for i, s in enumerate(segments)
@@ -546,6 +618,11 @@ def run_job(
          "title": titles[i][0] if i < len(titles) else "",
          "score": titles[i][1] if i < len(titles) else None,
          "top_badge": badges[i] if i < len(badges) else "",
+         "reason": (
+             str(candidates[i].parts.get("reason", ""))
+             if candidates and i < len(candidates) and isinstance(getattr(candidates[i], "parts", None), dict)
+             else ""
+         ),
          "hook_text": (
              (candidates[i].hook_text if (candidates and i < len(candidates) and getattr(candidates[i], "hook_text", "")) else "")
              or getattr(s, "hook_text", "")
@@ -593,12 +670,22 @@ def run_job(
         if config.split is not None and not config.split.cam_top:
             _, h_scr = split_heights(config.split.cam_pct)
             margin_v = 1920 - h_scr + 30
+    engine_name = str(getattr(config, "search_engine", "smart") or "smart").lower()
+
     def _hook_for_clip(idx: int) -> dict | None:
-        if not config.hook_enabled:
-            return None
-        txt = (metas[idx].get("hook_text") or "").strip() or config.hook_text.strip()
-        if not txt:
-            return None
+        candidate_hook = str(metas[idx].get("hook_text") or "").strip()
+        manual_hook = config.hook_text.strip()
+        if engine_name == "ai":
+            # AI уже подобрал хук под момент; ручной текст пользователя важнее.
+            txt = manual_hook or candidate_hook
+            if not txt:
+                return None
+        else:
+            if not config.hook_enabled:
+                return None
+            txt = candidate_hook or manual_hook
+            if not txt:
+                return None
         return {
             "enabled": True,
             "text": txt,

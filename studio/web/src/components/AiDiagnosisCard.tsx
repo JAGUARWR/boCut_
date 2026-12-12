@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Bot, Loader2, Sparkles } from "lucide-react";
 import { api } from "../api";
 import type { AiDiagnosis } from "../types";
+import { isAiRelevantError } from "../utils/aiError";
 
 const ACTION_LABELS: Record<string, string> = {
   switch_whisper_small: "Переключить Whisper на small",
@@ -28,7 +29,7 @@ export const AiDiagnosisCard: React.FC<Props> = ({ aiEnabled, error, jobId, logs
   const [message, setMessage] = useState("");
   const [err, setErr] = useState("");
 
-  if (!aiEnabled || !error.trim()) return null;
+  if (!aiEnabled || !error.trim() || !isAiRelevantError(error)) return null;
 
   const run = async () => {
     setOpen(true);
@@ -65,7 +66,7 @@ export const AiDiagnosisCard: React.FC<Props> = ({ aiEnabled, error, jobId, logs
       <button
         type="button"
         onClick={() => (open ? setOpen(false) : void run())}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.1] text-[12.5px] font-medium text-[#D4D4D8] hover:text-[#F4F4F5] transition-colors"
+        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] border border-transparent text-[12.5px] font-semibold text-[#09090B] transition-colors"
       >
         <Sparkles className="w-3.5 h-3.5" />
         Разобрать с ИИ
@@ -114,8 +115,10 @@ export const AiDiagnosisCard: React.FC<Props> = ({ aiEnabled, error, jobId, logs
 
           {message && <div className="text-[12.5px] text-[#6EE7B7]">{message}</div>}
           {err && <div className="text-[12.5px] text-[#E57373] leading-relaxed">{err}</div>}
-          {diag && diag.remaining > 0 && (
-            <div className="text-[12.5px] text-[#9CA3AF] tabular-nums">Осталось запросов: {diag.remaining}</div>
+          {diag && (
+            <div className="text-[12.5px] text-[#9CA3AF] tabular-nums">
+              Осталось {diag.remaining} из {diag.limit || 12} запросов в час
+            </div>
           )}
         </div>
       )}

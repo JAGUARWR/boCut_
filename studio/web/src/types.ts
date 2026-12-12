@@ -27,7 +27,7 @@ export interface AudioTrackInfo {
 export interface StudioConfig {
   source_mode: "video" | "stream_vod" | "movies";
   mode: "local" | "ai" | "duration" | "loudness" | "timecodes";
-  search_engine?: "smart" | "fast";
+  search_engine?: "smart" | "fast" | "ai";
   smart_fill_mode?: "strict" | "fill";
   clip_len: number;
   timecodes: string;
@@ -645,6 +645,7 @@ export interface AiDiagnosis {
   explanation: string;
   actions: string[];
   remaining: number;
+  limit?: number;
 }
 
 export interface AiClipCopy {
@@ -653,6 +654,7 @@ export interface AiClipCopy {
   description: string;
   hashtags: string[];
   remaining: number;
+  limit?: number;
 }
 
 export interface AiActionResult {

@@ -72,7 +72,7 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
         <button
           type="button"
           onClick={() => (open ? setOpen(false) : void run())}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.1] text-[12.5px] font-medium text-[#D4D4D8] hover:text-[#F4F4F5] transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] border border-transparent text-[12.5px] font-semibold text-[#09090B] transition-colors"
         >
           <Sparkles className="w-3.5 h-3.5" />
           {open ? "Скрыть" : "Сгенерировать"}
@@ -172,6 +172,11 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
           )}
 
           {err && <div className="text-[12.5px] text-[#E57373] leading-relaxed">{err}</div>}
+          {result && (
+            <div className="text-[12.5px] text-[#9CA3AF] tabular-nums">
+              Осталось {result.remaining} из {result.limit || 12} запросов в час
+            </div>
+          )}
         </>
       )}
     </div>

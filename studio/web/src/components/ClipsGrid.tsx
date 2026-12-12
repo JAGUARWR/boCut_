@@ -413,6 +413,16 @@ export const ClipsGrid: React.FC<Props> = ({
           <span>
             Субтитры: <span className="text-[#F4F4F5] font-medium">{config.sub_style || "Выкл"}</span>
           </span>
+          <span>
+            Моменты:{" "}
+            <span className="text-[#F4F4F5] font-medium">
+              {(config.search_engine || "smart") === "ai"
+                ? "AI (Gemini)"
+                : (config.search_engine || "smart") === "fast"
+                ? "Быстрый"
+                : "Умный E5"}
+            </span>
+          </span>
           <label className="inline-flex items-center gap-2">
             <span>Уникализация</span>
             <select
@@ -461,15 +471,15 @@ export const ClipsGrid: React.FC<Props> = ({
         )}
 
         {errorMsg && (
-          <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
-            <span className="break-words">{errorMsg}</span>
+          <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-1.5 flex flex-wrap items-start gap-2">
+            <span className="min-w-0 flex-1 break-words">{errorMsg}</span>
             <button
               type="button"
               onClick={() => void handleCopyErrorReport()}
-              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#222226] hover:bg-red-800/50 border border-white/[0.07] text-[13px] text-red-100"
+              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#222226] hover:bg-red-800/50 border border-white/[0.07] text-[13px] text-red-100"
             >
               <ClipboardCopy className="w-3 h-3" />
-              {reportCopied ? "Отчёт скопирован" : "Скопировать отчёт об ошибке"}
+              {reportCopied ? "Отчёт скопирован" : "Копировать отчёт"}
             </button>
           </div>
         )}

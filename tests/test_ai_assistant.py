@@ -4,12 +4,15 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import httpx
 from fastapi.testclient import TestClient
 
-from core import ai_assistant
+from core import ai_assistant, pipeline
+from core.runtime import CancelledError
+from core.transcriber import Word
 from studio.server import app as studio_app
 from studio.server.db import StudioDB
 from studio.server.jobs import JobManager
@@ -110,7 +113,7 @@ class TestAiClient(unittest.TestCase):
         with patch, self.assertRaises(ai_assistant.AIAssistantError) as ctx:
             ai_assistant.diagnose_error("err", [], {})
         self.assertEqual(ctx.exception.status, 429)
-        self.assertIn("часовой лимит", str(ctx.exception))
+        self.assertIn("12 запросов/час", str(ctx.exception))
 
     def test_bad_gateway_502(self) -> None:
         patch, _ = _patch_client(_FakeResponse(502))
@@ -142,6 +145,120 @@ class TestAiClient(unittest.TestCase):
         self.assertEqual(result["hashtags"], ["#shorts", "reels"])
         self.assertEqual(result["remaining"], 5)
         self.assertIn("transcript", holder.payloads[0])
+
+
+class TestSelectMoments(unittest.TestCase):
+    def test_formats_segments_and_filters_moments(self) -> None:
+        payload = {
+            "moments": [
+                {"start": 0.0, "end": 10.0, "title": "Яркий момент", "hook": "Хук", "score": 74, "reason": "смешно"},
+                {"start": 5.0, "end": 15.0, "title": "Пересечение", "hook": "h2", "score": 60},
+                {"start": 20.0, "end": 18.0, "title": "Битые таймкоды"},
+                {"start": -3.0, "end": 4.0, "title": "Отрицательный старт"},
+            ],
+            "remaining": 9,
+            "limit": 12,
+        }
+        patch, holder = _patch_client(_FakeResponse(200, payload))
+        with patch:
+            result = ai_assistant.select_moments_with_ai(
+                [
+                    {"start": 0.04, "end": 1.54, "text": "Привет"},
+                    {"start": 2.0, "end": 4.0, "text": "Мир"},
+                ],
+                num_clips=3,
+            )
+        transcript = holder.payloads[0]["transcript"]
+        self.assertIn("[0.0-1.5] Привет", transcript)
+        self.assertIn("[2.0-4.0] Мир", transcript)
+        self.assertEqual(result["limit"], 12)
+        self.assertEqual(result["remaining"], 9)
+        self.assertEqual(len(result["moments"]), 1)
+        moment = result["moments"][0]
+        self.assertEqual(moment["title"], "Яркий момент")
+        self.assertEqual(moment["hook"], "Хук")
+        self.assertEqual(moment["reason"], "смешно")
+        self.assertEqual(moment["score"], 74.0)
+        self.assertEqual(moment["end"], 4.0)
+
+    def test_select_moments_rate_limit(self) -> None:
+        patch, _ = _patch_client(_FakeResponse(429))
+        with patch, self.assertRaises(ai_assistant.AIAssistantError) as ctx:
+            ai_assistant.select_moments_with_ai([{"start": 0, "end": 5, "text": "текст"}])
+        self.assertEqual(ctx.exception.status, 429)
+        self.assertIn("12 запросов/час", str(ctx.exception))
+
+
+class TestPipelineAiMoments(unittest.TestCase):
+    def _config(self):
+        return SimpleNamespace(
+            search_engine="ai",
+            ai_count=2,
+            clip_len=45.0,
+            source_mode="video",
+            smart_fill_mode="strict",
+        )
+
+    def _words(self) -> list[Word]:
+        return [
+            Word(text="Начало", start=0.0, end=2.0),
+            Word(text="истории", start=2.1, end=4.0),
+            Word(text="Финал", start=5.0, end=7.0),
+        ]
+
+    def test_ai_moments_get_hook_without_local_fallback(self) -> None:
+        ai_result = {
+            "moments": [
+                {"start": 0.0, "end": 6.0, "title": "История", "hook": "Смотри до конца", "score": 80, "reason": "инсайт"}
+            ],
+            "remaining": 10,
+            "limit": 12,
+        }
+        logs: list[str] = []
+        progress: list[tuple[str, float | None]] = []
+        with (
+            mock.patch("core.ai_assistant.select_moments_with_ai", return_value=ai_result) as select,
+            mock.patch("core.local_analyze.find_local", side_effect=AssertionError("нельзя фолбэкать")),
+        ):
+            candidates, used_smart = pipeline._find_moment_candidates(
+                self._words(),
+                10.0,
+                self._config(),
+                Path("video.mp4"),
+                on_progress=lambda stage, frac: progress.append((stage, frac)),
+                log=logs.append,
+            )
+        select.assert_called_once()
+        self.assertTrue(used_smart)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0].hook_text, "Смотри до конца")
+        self.assertEqual(candidates[0].parts.get("engine"), "ai")
+        self.assertIn("инсайт", candidates[0].parts.get("reason", ""))
+        self.assertTrue(any("[50%] AI-отбор моментов" in line for line in logs))
+        self.assertTrue(any("[60%] AI-отбор завершён" in line for line in logs))
+        self.assertIn(("Моменты найдены (AI)…", 0.6), progress)
+
+    def test_ai_rate_limit_stops_without_local_fallback(self) -> None:
+        with (
+            mock.patch(
+                "core.ai_assistant.select_moments_with_ai",
+                side_effect=ai_assistant.AIAssistantError(
+                    "Достигнут лимит ИИ (12 запросов/час).", status=429
+                ),
+            ),
+            mock.patch("core.local_analyze.find_local") as fallback,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                pipeline._find_moment_candidates(
+                    self._words(),
+                    10.0,
+                    self._config(),
+                    Path("video.mp4"),
+                    on_progress=lambda *_a: None,
+                    log=lambda _m: None,
+                )
+        self.assertIn("12 запросов/час", str(ctx.exception))
+        self.assertFalse(fallback.called)
 
 
 class TestAiApi(unittest.TestCase):
