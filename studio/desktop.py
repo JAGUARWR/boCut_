@@ -577,6 +577,13 @@ def _run_doctor() -> int:
 
 
 def main() -> None:
+    if "--run-e5-worker" in sys.argv[1:]:
+        # Изолированный E5-воркер: не импортируем webview/uvicorn и не
+        # открываем второе окно GUI в PyInstaller-сборке.
+        from core.e5_worker import main as run_e5_worker
+
+        raise SystemExit(run_e5_worker())
+
     if "--doctor" in sys.argv[1:]:
         raise SystemExit(_run_doctor())
 
