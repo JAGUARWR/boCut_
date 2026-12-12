@@ -100,7 +100,7 @@ class TestYoutube360pAndShortsFixes(unittest.TestCase):
                 )
 
         self.assertEqual(res, out_file)
-        self.assertEqual(calls["n"], 3, "Должен пройти 1 раунд из 3 клиентов без 2-го раунда (6 скачиваний)")
+        self.assertEqual(calls["n"], 5, "Должен пройти 1 раунд из 5 клиентов без 2-го раунда")
         self.assertTrue(any("только в 360p" in m for m in logs), logs)
 
     def test_source_cache_accepts_480p_and_rejects_360p(self):

@@ -21,6 +21,7 @@ import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
+import { AiClipCopyPanel } from "./AiClipCopyPanel";
 
 interface Props {
   clipId: string | null;
@@ -28,6 +29,7 @@ interface Props {
   projectConfig?: Partial<StudioConfig> | null;
   projectSourceMode?: string | null;
   assets?: AssetsInfo | null;
+  aiEnabled?: boolean;
   onClose: () => void;
   onSaved: (clip: Clip, rerendering: boolean) => void;
   onApplyToAll?: (overrides: Partial<StudioConfig>) => Promise<void>;
@@ -72,6 +74,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   projectConfig,
   projectSourceMode,
   assets,
+  aiEnabled = false,
   onClose,
   onSaved,
   onApplyToAll,
@@ -108,6 +111,15 @@ export const ClipEditorModal: React.FC<Props> = ({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [sourceVideoUrl, setSourceVideoUrl] = useState<string | null>(null);
   const [useSourceVideo, setUseSourceVideo] = useState(true);
+  const clipTranscript = useMemo(
+    () =>
+      words
+        .map((w) => String(w.word || "").trim())
+        .filter(Boolean)
+        .join(" ")
+        .slice(0, 12000),
+    [words]
+  );
   const initialBoundsRef = useRef<{ start: number; end: number } | null>(null);
   const initialCropKeyRef = useRef<string | null>(null);
 
@@ -922,6 +934,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                   fallback={safeGlobal}
                   fonts={Array.isArray(assets?.fonts) ? assets.fonts : undefined}
                   onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                />
+
+                <AiClipCopyPanel
+                  aiEnabled={aiEnabled}
+                  transcript={clipTranscript}
+                  onPickHook={(hook) =>
+                    setOverrides((prev) => ({ ...prev, hook_text: hook, hook_enabled: true }))
+                  }
                 />
 
                 <div className="text-[13px] text-slate-400 leading-relaxed">

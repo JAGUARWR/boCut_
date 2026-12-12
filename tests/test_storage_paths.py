@@ -133,15 +133,19 @@ class TestStagingFinalize(unittest.TestCase):
             self.assertFalse(staged.exists())
             self.assertEqual(final.stat().st_size, 20000)
 
-    def test_cross_drive_fallback_move(self):
+    def test_cross_drive_fallback_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp) / ".staged_001.mp4"
             final = Path(tmp) / "clip_001.mp4"
             staged.write_bytes(b"0" * 20000)
-            with mock.patch.object(Path, "replace", side_effect=OSError(17, "cross-drive")), \
-                    mock.patch.object(processor.shutil, "move") as move:
+            cross = OSError("cross-drive")
+            cross.winerror = 17
+            with mock.patch("core.fs_utils.os.replace", side_effect=cross), \
+                    mock.patch("core.fs_utils.time.sleep"):
                 processor.finalize_clip(staged, final)
-            move.assert_called_once_with(str(staged), str(final))
+            self.assertTrue(final.is_file())
+            self.assertEqual(final.stat().st_size, 20000)
+            self.assertFalse(staged.exists())
 
 
 if __name__ == "__main__":

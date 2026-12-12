@@ -794,10 +794,11 @@ export default function App() {
             audioTracks={audioTracks}
             audioTracksLoading={audioTracksLoading}
             errorMsg={errorMsg}
+            aiEnabled={Boolean(health?.ai_enabled)}
           />
       )}
 
-      {tab === "downloader" && <DownloaderView />}
+      {tab === "downloader" && <DownloaderView aiEnabled={Boolean(health?.ai_enabled)} />}
 
       {tab === "projects" && (
         <ProjectsView
@@ -995,6 +996,7 @@ export default function App() {
           projectConfig={activeProject?.config}
           projectSourceMode={activeProject?.source_mode}
           assets={assets}
+          aiEnabled={Boolean(health?.ai_enabled)}
           onClose={() => setEditorClipId(null)}
           onSaved={(updatedClip, rerendering) => {
             setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));

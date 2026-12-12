@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import platform
@@ -24,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from core import (
     ai,
+    ai_assistant,
     downloader,
     hardware,
     models_manager,
@@ -144,6 +146,24 @@ class TestRenderReq(BaseModel):
     source: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
     start_sec: float | None = None
+
+
+class AiDiagnoseReq(BaseModel):
+    job_id: str | None = None
+    error: str | None = None
+    logs: list[str] | None = None
+
+
+class AiActionReq(BaseModel):
+    action_id: str
+    job_id: str | None = None
+
+
+class AiClipCopyReq(BaseModel):
+    transcript: str | None = None
+    style: str | None = None
+    job_id: str | None = None
+    clip_id: str | None = None
 
 
 class WebcamDetectReq(BaseModel):
@@ -507,6 +527,8 @@ def create_app(
             "output_dir": str(paths.OUTPUT_DIR),
             "free_storage_gb": free_storage_gb,
             "free_system_gb": free_system_gb,
+            "ai_enabled": ai_assistant.is_enabled(),
+            "ai_proxy_url": ai_assistant.resolve_proxy_url(os.environ.get("AI_PROXY_URL")),
         }
 
     # ------------------------------------------------------------- projects
@@ -1903,6 +1925,188 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc))
         _schedule_process_exit(app)
         return {"ok": True, "installing": True}
+
+    # ------------------------------------------------------------------- AI
+    def _ai_proxy_url() -> str:
+        return ai_assistant.resolve_proxy_url(os.environ.get("AI_PROXY_URL"))
+
+    def _ai_system_info() -> dict[str, Any]:
+        info: dict[str, Any] = {
+            "os": platform.platform(),
+            "python": platform.python_version(),
+            "app_version": runtime.APP_VERSION,
+            "whisper_model": (os.environ.get("WHISPER_MODEL") or "auto").strip() or "auto",
+            "whisper_backend": (os.environ.get("WHISPER_BACKEND") or "auto").strip() or "auto",
+        }
+        try:
+            sysinfo = check_system()
+            hw = getattr(sysinfo, "hardware", None)
+            if hw is not None:
+                info["gpu"] = getattr(hw, "gpu_name", "") or ""
+                info["vram_gb"] = getattr(hw, "gpu_vram_total_gb", 0) or 0
+            info["encoder"] = getattr(sysinfo, "encoder", "") or ""
+        except Exception:
+            pass
+        try:
+            info["free_storage_gb"] = round(paths.free_gb(paths.STORAGE_ROOT), 2)
+        except Exception:
+            info["free_storage_gb"] = 0
+        return info
+
+    def _raise_ai_error(exc: Exception) -> None:
+        status = int(getattr(exc, "status", 0) or 0)
+        if status == 429:
+            raise HTTPException(status_code=429, detail=str(exc))
+        if status in (400, 403):
+            raise HTTPException(status_code=status, detail=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    def _require_ai() -> None:
+        if not ai_assistant.is_enabled():
+            raise HTTPException(status_code=403, detail="ИИ-помощник выключен в настройках")
+
+    @app.get("/api/ai/status")
+    def ai_status() -> dict:
+        return {
+            "enabled": ai_assistant.is_enabled(),
+            "proxy_url": _ai_proxy_url(),
+        }
+
+    @app.post("/api/ai/diagnose")
+    def ai_diagnose(req: AiDiagnoseReq) -> dict:
+        _require_ai()
+        error_text = (req.error or "").strip()
+        logs: list[str] = list(req.logs or [])
+        if req.job_id:
+            proj = studio_db.get_project(req.job_id)
+            if not proj:
+                raise HTTPException(status_code=404, detail="Задача не найдена")
+            if hasattr(manager, "get_logs"):
+                job_logs = manager.get_logs(req.job_id)
+                if isinstance(job_logs, list) and job_logs:
+                    logs = job_logs
+            if not error_text:
+                error_text = str(proj.get("error_text") or proj.get("stage") or "").strip()
+        if not error_text and not logs:
+            raise HTTPException(status_code=400, detail="Нет текста ошибки для разбора")
+        try:
+            return ai_assistant.diagnose_error(
+                error_text,
+                logs,
+                json.dumps(_ai_system_info(), ensure_ascii=False),
+                app_version=runtime.APP_VERSION,
+                proxy_url=_ai_proxy_url(),
+            )
+        except ai_assistant.AIAssistantError as exc:
+            _raise_ai_error(exc)
+            raise
+
+    @app.post("/api/ai/action")
+    def ai_action(req: AiActionReq) -> dict:
+        action = (req.action_id or "").strip()
+        if action not in ai_assistant.ALLOWED_ACTIONS:
+            raise HTTPException(status_code=400, detail="Неизвестное действие ИИ-помощника")
+        job_id = (req.job_id or "").strip()
+
+        if action == "switch_whisper_small":
+            save_settings_payload({"WHISPER_MODEL": "small"})
+            return {"ok": True, "action_id": action, "message": "Модель Whisper переключена на small"}
+
+        if action == "switch_cpu_render":
+            save_settings_payload({"FORCE_CPU_RENDER": "1"})
+            return {"ok": True, "action_id": action, "message": "Рендер переключён на CPU (libx264)"}
+
+        if action == "clear_cache":
+            active = manager.active_source_cache_keys() if hasattr(manager, "active_source_cache_keys") else set()
+            stats = source_cache.clear_source_cache(active_keys=active if isinstance(active, set) else set())
+            freed_mb = round(int(stats.get("freed_bytes", 0)) / (1024 * 1024), 1)
+            return {
+                "ok": True,
+                "action_id": action,
+                "message": f"Временный кэш очищен ({freed_mb} МБ)",
+                "stats": stats,
+            }
+
+        if action == "disable_retention":
+            if not job_id:
+                return {
+                    "ok": True,
+                    "action_id": action,
+                    "message": "Залипалка будет выключена в настройках нового проекта",
+                }
+            proj = studio_db.get_project(job_id)
+            if not proj:
+                raise HTTPException(status_code=404, detail="Задача не найдена")
+            cfg = dict(proj.get("config") or {})
+            cfg.update(
+                {
+                    "retention_enabled": False,
+                    "retention_preset": "",
+                    "retention_video": "",
+                    "retention_videos": [],
+                }
+            )
+            studio_db.update_project(job_id, config=cfg)
+            return {"ok": True, "action_id": action, "message": "Залипалка выключена в конфиге задачи"}
+
+        if action == "change_storage_dir":
+            return {
+                "ok": True,
+                "action_id": action,
+                "open_settings_storage": True,
+                "message": "Откройте настройки и выберите папку хранения",
+            }
+
+        if action == "retry_job":
+            retried = False
+            if job_id:
+                proj = studio_db.get_project(job_id)
+                if proj and proj.get("status") in ("error", "failed", "cancelled", "interrupted"):
+                    try:
+                        manager.resume_project(job_id, restart=False)
+                        retried = True
+                    except RuntimeError as exc:
+                        raise HTTPException(status_code=409, detail=str(exc))
+            return {
+                "ok": True,
+                "action_id": action,
+                "can_retry": True,
+                "retried": retried,
+                "message": "Задача перезапущена" if retried else "Задачу можно перезапустить",
+            }
+
+        raise HTTPException(status_code=400, detail="Неизвестное действие ИИ-помощника")
+
+    @app.post("/api/ai/clip-copy")
+    def ai_clip_copy(req: AiClipCopyReq) -> dict:
+        _require_ai()
+        transcript = (req.transcript or "").strip()
+        if not transcript and req.clip_id:
+            clip = studio_db.get_clip(req.clip_id)
+            if not clip:
+                raise HTTPException(status_code=404, detail="Клип не найден")
+            proj = studio_db.get_project(clip["project_id"])
+            if not proj:
+                raise HTTPException(status_code=404, detail="Проект не найден")
+            _src, _frag, min_start, max_end, _limit = _clip_editor_context(clip, proj)
+            words = _merged_editor_words(clip, clip["project_id"], min_start, max_end)
+            transcript = " ".join(str(w.get("word") or "").strip() for w in words).strip()
+        if not transcript and req.job_id:
+            words = studio_db.get_project_transcript(req.job_id)
+            transcript = " ".join(
+                str(w.get("word") or w.get("text") or "").strip() for w in words
+            ).strip()
+        if not transcript:
+            raise HTTPException(status_code=400, detail="Нет текста клипа для генерации")
+        try:
+            return ai_assistant.generate_clip_copy(
+                transcript,
+                style=(req.style or "динамичный Shorts/Reels"),
+                proxy_url=_ai_proxy_url(),
+            )
+        except ai_assistant.AIAssistantError as exc:
+            _raise_ai_error(exc)
+            raise
 
     @app.get("/api/onboarding/drives")
     def onboarding_drives() -> dict:

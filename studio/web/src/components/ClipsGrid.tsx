@@ -29,6 +29,7 @@ import { api } from "../api";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { cropModeLabel, retentionSummary } from "../utils/configNorm";
 import { HelpTip } from "./HelpTip";
+import { AiDiagnosisCard } from "./AiDiagnosisCard";
 
 interface Props {
   source: string;
@@ -66,6 +67,7 @@ interface Props {
   audioTracks?: AudioTrackInfo[];
   audioTracksLoading?: boolean;
   errorMsg: string;
+  aiEnabled?: boolean;
   batchRerender?: BatchRerenderStatus | null;
   assets?: AssetsInfo | null;
   presets?: Preset[];
@@ -162,6 +164,7 @@ export const ClipsGrid: React.FC<Props> = ({
   audioTracks = [],
   audioTracksLoading = false,
   errorMsg,
+  aiEnabled = false,
   batchRerender,
   assets,
   presets = [],
@@ -191,6 +194,7 @@ export const ClipsGrid: React.FC<Props> = ({
     project?.status === "cancelled" ||
     project?.status === "interrupted";
   const isQueued = project?.status === "queued";
+  const projectStopped = ["error", "failed", "cancelled", "interrupted"].includes(project?.status || "");
   const stageIdx = project && !isQueued ? activeStageIndex(project.stage, project.status) : -1;
   const displayPct = project ? (isQueued && !project.blocking_job ? 0 : Math.round((project.progress || 0) * 100)) : 0;
   const [showLogs, setShowLogs] = useState(false);
@@ -470,6 +474,14 @@ export const ClipsGrid: React.FC<Props> = ({
           </div>
         )}
 
+        <AiDiagnosisCard
+          aiEnabled={aiEnabled}
+          error={errorMsg || project?.error_text || ""}
+          jobId={project?.id}
+          logs={logs}
+          compact
+        />
+
         {/* Active Task Card (Linear / Raycast style) */}
         {project && (
           <div className="rounded-xl bg-[#18181B] border border-white/[0.07] p-3.5 space-y-2.5">
@@ -716,7 +728,8 @@ export const ClipsGrid: React.FC<Props> = ({
             )}
 
             {/* Short error line when failed (log stays collapsed by default) */}
-            {(project.status === "error" || project.status === "failed") && project.error_text && (
+            {(project.status === "error" || project.status === "failed") && project.error_text &&
+              project.error_text.trim() !== (errorMsg || "").trim() && (
               <div className="flex items-center justify-between gap-2 text-[13px] text-[#E57373] pt-0.5">
                 <span className="truncate" title={project.error_text}>{project.error_text}</span>
                 <button
@@ -1050,9 +1063,13 @@ export const ClipsGrid: React.FC<Props> = ({
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-[13px] text-slate-500">
                         {clip.status === "rendering"
-                          ? "Рендер FFmpeg…"
+                          ? projectStopped
+                            ? "Остановлено"
+                            : "Рендер FFmpeg…"
                           : clip.status === "queued"
-                          ? "В очереди…"
+                          ? projectStopped
+                            ? "Не запущено"
+                            : "В очереди…"
                           : "Ожидание…"}
                       </div>
                     )}
@@ -1153,8 +1170,12 @@ export const ClipsGrid: React.FC<Props> = ({
                       </div>
                     )}
 
+                    {projectStopped && (clip.status === "rendering" || clip.status === "queued") && !clip.error_text && (
+                      <div className="text-[13px] text-[#D4D4D8]">Остановлено вместе с задачей</div>
+                    )}
+
                     <div className="flex items-center gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
-                      {clip.status === "rendering" || clip.status === "queued" ? (
+                      {(clip.status === "rendering" || clip.status === "queued") && !projectStopped ? (
                         onCancelClipRerender && (
                           <button
                             type="button"
@@ -1192,7 +1213,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       )}
                       <button
                         type="button"
-                        disabled={clip.status === "rendering" || clip.status === "queued"}
+                        disabled={!projectStopped && (clip.status === "rendering" || clip.status === "queued")}
                         onClick={() => onRerenderClip(clip.id)}
                         className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-slate-200 flex items-center justify-center gap-1 disabled:opacity-40 transition"
                         title="Перерендерить с текущими настройками"

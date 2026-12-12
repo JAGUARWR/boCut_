@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { DownloaderProbeResult, DownloaderTask } from "../types";
+import { AiDiagnosisCard } from "./AiDiagnosisCard";
 
 const DEFAULT_QUALITIES = [
   { id: "max", label: "Максимальное" },
@@ -35,7 +36,7 @@ function fmtDuration(sec: number): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-export const DownloaderView: React.FC = () => {
+export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = false }) => {
   const [url, setUrl] = useState("");
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState("");
@@ -403,6 +404,13 @@ export const DownloaderView: React.FC = () => {
                         </div>
                         {t.error && (
                           <div className="text-[13px] text-[#E8A0A0] mt-1 break-words">{t.error}</div>
+                        )}
+                        {t.error && (
+                          <AiDiagnosisCard
+                            aiEnabled={aiEnabled}
+                            error={t.error}
+                            compact
+                          />
                         )}
                       </div>
 

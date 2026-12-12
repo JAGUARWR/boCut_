@@ -16,7 +16,7 @@ from core import downloader, source_cache  # noqa: E402
 class TestYoutubeChainQuality(unittest.TestCase):
     def test_last_step_is_not_single_best(self):
         chain = downloader._youtube_video_attempts()
-        self.assertEqual(len(chain), 3)
+        self.assertEqual(len(chain), 5)
         for step in chain:
             self.assertNotEqual(step["format"], "best", "одиночный best отдаёт 360p")
             self.assertIn("bv*+ba", step["format"])

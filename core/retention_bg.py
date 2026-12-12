@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import math
-import shutil
 import subprocess
 import threading
 import time
@@ -19,6 +18,7 @@ import cv2
 import numpy as np
 
 from core import paths, runtime
+from core.fs_utils import safe_replace_file, safe_unlink
 
 DEFAULT_WIDTH = 1080
 DEFAULT_HEIGHT = 960
@@ -1530,13 +1530,14 @@ def render_retention_video(
             if rc != 0 or not staged.is_file() or staged.stat().st_size < 1000:
                 raise RuntimeError(f"FFmpeg сбой при рендере залипалки (код {rc}): {stderr_data[-300:]}")
             try:
-                staged.replace(out_path)
+                safe_replace_file(staged, out_path)
             except OSError:
-                shutil.move(str(staged), str(out_path))
+                if not out_path.is_file() or out_path.stat().st_size < 1000:
+                    raise
             return out_path
         except BaseException:
             runtime.kill_process_tree(proc)
-            staged.unlink(missing_ok=True)
+            safe_unlink(staged)
             raise
         finally:
             for pipe in (proc.stdin, proc.stderr):

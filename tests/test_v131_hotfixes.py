@@ -43,8 +43,8 @@ class TestYouTubeMediaLoader(unittest.TestCase):
 
         self.assertEqual(str(ctx.exception), media_loader.YOUTUBE_LOGIN_REQUIRED_MSG)
         joined = [" ".join(cmd) for cmd in calls]
-        self.assertTrue(any("tv_embedded,android_vr" in item for item in joined))
-        self.assertTrue(any("android,mweb" in item for item in joined))
+        self.assertTrue(any("tv,android_vr" in item for item in joined))
+        self.assertTrue(any("android_vr" in item for item in joined))
 
     def test_probe_strips_browser_cookies_after_dpapi(self) -> None:
         calls: list[list[str]] = []

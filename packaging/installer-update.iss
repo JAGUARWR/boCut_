@@ -3,12 +3,14 @@
 ; Использует тот же AppId и папку установки, что и installer.iss, поэтому
 ; ставится поверх уже установленной версии и сохраняет пользовательские данные.
 ;
-; В патч НЕ входят тяжёлые статические файлы (модели, ffmpeg/ffprobe, deno,
-; yt-dlp): они уже лежат у пользователя и не должны перекачиваться при каждом
-; обновлении. Полный Setup.exe по-прежнему содержит всё необходимое.
+; В патч НЕ входят тяжёлые статические файлы (модели, ffmpeg/ffprobe, deno):
+; они уже лежат у пользователя и не должны перекачиваться при каждом
+; обновлении. yt-dlp.exe, наоборот, входит в патч: YouTube часто ломает
+; старые сборки (403 Forbidden), и обновление должно приносить свежий
+; yt-dlp.exe. Полный Setup.exe по-прежнему содержит всё необходимое.
 
 #ifndef AppVersion
-  #define AppVersion "1.5.1"
+  #define AppVersion "1.6.0"
 #endif
 #ifndef AppSourceDir
   #define AppSourceDir "..\dist\boCut Studio"
@@ -60,7 +62,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 ; Код приложения, Python-зависимости и studio/web/dist — всё, кроме тяжёлых
 ; статических файлов. Исключённые файлы остаются от предыдущей установки.
-Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "_internal\models\*,_internal\bin\ffmpeg.exe,_internal\bin\ffprobe.exe,_internal\bin\deno.exe,_internal\bin\yt-dlp.exe,*.bin"
+Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "_internal\models\*,_internal\bin\ffmpeg.exe,_internal\bin\ffprobe.exe,_internal\bin\deno.exe,*.bin"
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,boCut Studio}"; Flags: nowait postinstall skipifsilent

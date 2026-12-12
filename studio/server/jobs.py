@@ -27,6 +27,7 @@ from core import (
     webcam_detect,
 )
 from core.downloader import DownloadCancelled
+from core.fs_utils import safe_unlink
 from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer, SplitSettings, render_clips, split_heights
 from studio.server.config_bridge import build_job_config, merge_studio_config
@@ -964,7 +965,7 @@ class JobManager:
                 if scan_dir.is_dir():
                     for pat in ("clip_*.mp4", ".staged_*.mp4"):
                         for f in scan_dir.glob(pat):
-                            f.unlink(missing_ok=True)
+                            safe_unlink(f)
             if out_dir.is_dir():
                 thumbs = out_dir / "thumbs"
                 if thumbs.is_dir():

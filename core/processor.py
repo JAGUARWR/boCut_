@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime, uniquifier
+from core.fs_utils import safe_replace_file, safe_unlink
 from core.runtime import CancelledError
 from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
@@ -784,15 +785,8 @@ def _safe_ascii_fonts_dir(fonts_dir: Path | str | None) -> Path | str | None:
 
 
 def finalize_clip(staged: Path, out_path: Path) -> None:
-    """Атомарная замена staged -> final; fallback shutil.move при разных дисках.
-
-    WinError 17 (cross-drive replace) невозможен, пока staged лежит рядом
-    с выходом, но если диски вдруг разойдутся - переносим копированием.
-    """
-    try:
-        staged.replace(out_path)
-    except OSError:
-        shutil.move(str(staged), str(out_path))
+    """Безопасная замена staged -> final (WinError 5/32/33 и разные диски)."""
+    safe_replace_file(staged, out_path)
 
 
 def measure_loudness(
@@ -1554,13 +1548,13 @@ def render_clips(
                 if not staged.is_file() or staged.stat().st_size < 10000:
                     raise RuntimeError("FFmpeg вернул пустой или неполный файл")
             except BaseException:
-                staged.unlink(missing_ok=True)
+                safe_unlink(staged)
                 raise
             finally:
                 if tmp_sub_cleanup is not None:
-                    tmp_sub_cleanup.unlink(missing_ok=True)
+                    safe_unlink(tmp_sub_cleanup)
                 if uniq_sub is not None:
-                    uniq_sub.unlink(missing_ok=True)
+                    safe_unlink(uniq_sub)
 
         try:
             _attempt_render_with_fallback(
@@ -1574,7 +1568,7 @@ def render_clips(
             )
             finalize_clip(staged, out_path)
         except BaseException:
-            staged.unlink(missing_ok=True)
+            safe_unlink(staged)
             raise
         with lock:
             results[index] = out_path

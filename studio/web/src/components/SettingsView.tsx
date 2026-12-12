@@ -13,6 +13,8 @@ interface Props {
   update?: UpdateController;
 }
 
+const DEFAULT_AI_PROXY_URL = "https://cold-firefly-7e8c.jaguarwrlol77.workers.dev";
+
 const PERF_MODES: Array<{
   id: StudioSettings["PERFORMANCE_MODE"];
   label: string;
@@ -208,6 +210,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
         CUSTOM_PROXY: form.CUSTOM_PROXY ?? "",
         WHISPER_MODEL: form.WHISPER_MODEL || "auto",
         PERFORMANCE_MODE: form.PERFORMANCE_MODE,
+        AI_ENABLED: form.AI_ENABLED ?? "1",
+        AI_PROXY_URL: form.AI_PROXY_URL ?? "",
       });
       setForm(res.settings);
       await onHealthRefresh(false);
@@ -1219,6 +1223,52 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
             await load();
           }}
         />
+
+        {/* AI-помощник */}
+        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">AI-помощник</h2>
+              <p className="text-[13px] text-[#A1A1AA] leading-relaxed max-w-[65ch]">
+                Разбор ошибок и генерация хуков через защищённый прокси. Ключи Gemini хранятся
+                на стороне воркера и не попадают в студию.
+              </p>
+            </div>
+            <label className="shrink-0 inline-flex items-center gap-2 text-[13px] text-[#D4D4D8] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={(form.AI_ENABLED ?? "1") !== "0"}
+                onChange={(e) => updateField("AI_ENABLED", e.target.checked ? "1" : "0")}
+                className="rounded accent-[#E4E4E7]"
+              />
+              Включён
+            </label>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[13px] text-[#A1A1AA]">URL прокси-воркера</div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={form.AI_PROXY_URL || DEFAULT_AI_PROXY_URL}
+                onChange={(e) => updateField("AI_PROXY_URL", e.target.value)}
+                placeholder={DEFAULT_AI_PROXY_URL}
+                className="flex-1 bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5]"
+              />
+              <button
+                type="button"
+                onClick={() => updateField("AI_PROXY_URL", DEFAULT_AI_PROXY_URL)}
+                className="shrink-0 px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.1] text-[13px] text-[#D4D4D8] hover:text-[#F4F4F5] transition-colors"
+              >
+                Сбросить
+              </button>
+            </div>
+            <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+              По умолчанию используется {DEFAULT_AI_PROXY_URL}. Меняйте, только если развернули
+              собственный воркер.
+            </p>
+          </div>
+        </section>
 
         {/* Обновления */}
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">

@@ -1,4 +1,7 @@
 import type {
+  AiActionResult,
+  AiClipCopy,
+  AiDiagnosis,
   AssetsInfo,
   AudioTrackInfo,
   BannerAsset,
@@ -624,6 +627,19 @@ export const api = {
   checkUpdate: () => req<UpdateStatus>("/api/update/check", { method: "POST" }),
   downloadUpdate: () => req<UpdateStatus>("/api/update/download", { method: "POST" }),
   installUpdate: () => req<{ ok: boolean; installing: boolean }>("/api/update/install", { method: "POST" }),
+  aiDiagnose: (payload: { job_id?: string; error?: string; logs?: string[] }) =>
+    req<AiDiagnosis>("/api/ai/diagnose", { method: "POST", body: JSON.stringify(payload) }),
+  aiAction: (action_id: string, job_id?: string) =>
+    req<AiActionResult>("/api/ai/action", {
+      method: "POST",
+      body: JSON.stringify({ action_id, job_id }),
+    }),
+  aiClipCopy: (payload: {
+    transcript?: string;
+    style?: string;
+    job_id?: string;
+    clip_id?: string;
+  }) => req<AiClipCopy>("/api/ai/clip-copy", { method: "POST", body: JSON.stringify(payload) }),
 };
 
 export async function nativePickVideo(): Promise<string | null> {
