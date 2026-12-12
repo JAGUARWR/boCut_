@@ -342,6 +342,8 @@ export interface HealthInfo {
   zernio_ok: boolean;
   zernio_key_set?: boolean;
   ai_ready?: boolean;
+  ai_enabled?: boolean;
+  ai_proxy_url?: string;
   bot_running: boolean;
   storage_root: string;
   output_dir: string;
@@ -523,8 +525,7 @@ export interface DownloaderTask {
 }
 
 export interface StudioSettings {
-  LLM_PROVIDER?: "qwen" | "gemini" | "custom";
-  LLM_API_KEY: string;
+  LLM_PROVIDER?: "qwen" | "gemini" | "custom";  LLM_API_KEY: string;
   LLM_API_KEY_SET?: boolean;
   LLM_API_KEY_configured?: boolean;
   LLM_BASE_URL: string;
@@ -560,6 +561,9 @@ export interface StudioSettings {
   SOURCE_CACHE_TTL_DAYS?: string;
   PERFORMANCE_MODE: "auto" | "balanced" | "quiet" | "max";
   UNIQUIFY_MODE_DEFAULT?: "off" | "light" | "light_no_zoom";
+  AI_ENABLED?: string;
+  AI_PROXY_URL?: string;
+  FORCE_CPU_RENDER?: string;
 }
 
 export interface BotExportItem {
@@ -631,6 +635,30 @@ export interface UpdateStatus {
   installer_path?: string;
   can_install: boolean;
   busy: boolean;
+}
+
+export interface AiDiagnosis {
+  title: string;
+  explanation: string;
+  actions: string[];
+  remaining: number;
+}
+
+export interface AiClipCopy {
+  hooks: string[];
+  title: string;
+  description: string;
+  hashtags: string[];
+  remaining: number;
+}
+
+export interface AiActionResult {
+  ok: boolean;
+  action_id: string;
+  message: string;
+  open_settings_storage?: boolean;
+  can_retry?: boolean;
+  retried?: boolean;
 }
 
 declare global {

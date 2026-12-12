@@ -421,6 +421,14 @@ def build_job_config(
             render_workers = max(1, min(2, int(raw_rw)))
         except (TypeError, ValueError):
             pass
+    force_cpu = _as_bool(
+        cfg.get("force_cpu_render", os.environ.get("FORCE_CPU_RENDER")),
+        False,
+    )
+    if force_cpu:
+        encoder = "libx264"
+        w_device = "cpu"
+        w_compute = "int8"
     if encoder == "h264_amf":
         render_workers = 1
 
@@ -625,6 +633,9 @@ _PLAIN_KEYS = (
     "WHISPER_MODEL",
     "WHISPER_BACKEND",
     "UNIQUIFY_MODE_DEFAULT",
+    "AI_ENABLED",
+    "AI_PROXY_URL",
+    "FORCE_CPU_RENDER",
 )
 
 
@@ -656,6 +667,12 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     if not out.get("WHISPER_BACKEND"):
         out["WHISPER_BACKEND"] = "auto"
     out["UNIQUIFY_MODE_DEFAULT"] = normalize_uniquify_mode(out.get("UNIQUIFY_MODE_DEFAULT"))
+    ai_enabled = str(out.get("AI_ENABLED") or "").strip().lower()
+    out["AI_ENABLED"] = "0" if ai_enabled in ("0", "false", "no", "off") else "1"
+    if not out.get("AI_PROXY_URL"):
+        from core.ai_assistant import DEFAULT_AI_PROXY_URL
+
+        out["AI_PROXY_URL"] = DEFAULT_AI_PROXY_URL
 
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):
@@ -676,6 +693,10 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
                 val = hardware.normalize_performance_mode(val)
             elif key == "UNIQUIFY_MODE_DEFAULT":
                 val = normalize_uniquify_mode(val)
+            elif key == "AI_ENABLED":
+                val = "0" if val.lower() in ("0", "false", "no", "off") else "1"
+            elif key == "FORCE_CPU_RENDER":
+                val = "1" if val.lower() in ("1", "true", "yes", "on") else "0"
             updates[key] = val
 
     payload_secrets = [k for k in payload if is_secret_field(k) and not k.endswith(("_SET", "_configured", "_clear")) and not k.startswith("clear_")]
@@ -699,6 +720,9 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
             "WHISPER_MODEL",
             "PERFORMANCE_MODE",
             "UNIQUIFY_MODE_DEFAULT",
+            "AI_ENABLED",
+            "AI_PROXY_URL",
+            "FORCE_CPU_RENDER",
         ):
             if env_k in updates:
                 os.environ[env_k] = updates[env_k]
