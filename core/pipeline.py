@@ -9,6 +9,7 @@ UI и бот передают сюда только JobConfig и колбэки;
 """
 from __future__ import annotations
 
+import gc
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -133,6 +134,18 @@ class JobResult:
     duration: float
 
 
+def _release_gpu_memory() -> None:
+    """Отпускает память Whisper/CUDA перед ONNX-воркером E5."""
+    gc.collect()
+    try:
+        import torch  # noqa: F401 - опционально, в сборке обычно отсутствует
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def _find_moment_candidates(
     words: list,
     duration: float,
@@ -151,6 +164,8 @@ def _find_moment_candidates(
     candidates: list = []
     used_smart = False
     if str(getattr(config, "search_engine", "smart") or "smart").lower() == "smart":
+        log("[50%] Whisper завершён, освобождаю память…")
+        _release_gpu_memory()
         on_progress("Умный поиск моментов (смысл и хуки E5)…", 0.5)
         log("Моменты: запускаю умный поиск E5…")
         try:
@@ -175,7 +190,7 @@ def _find_moment_candidates(
             if candidates:
                 used_smart = True
                 on_progress("Моменты найдены (E5)…", 0.6)
-                log(f"Моменты: E5 отобрал {len(candidates)} клипов")
+                log(f"[60%] E5 завершён, выбрано {len(candidates)} моментов")
         except runtime.CancelledError:
             raise
         except Exception as exc:
