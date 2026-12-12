@@ -99,7 +99,10 @@ export const WysiwygPreview: React.FC<Props> = ({
 
   const bannerAsset = assets?.banners.find((b) => b.name === config.banner_file);
   const accentHex =
-    assets?.accents.find((a) => a.name === config.sub_accent)?.hex || "#FFE24A";
+    config.sub_accent_color ||
+    assets?.accents.find((a) => a.name === config.sub_accent)?.hex ||
+    "#FFE24A";
+  const subTextHex = config.sub_color || "#FFFFFF";
 
   const subPosY =
     config.subtitle_y_pct == null
@@ -411,12 +414,12 @@ export const WysiwygPreview: React.FC<Props> = ({
                       <span style={{ color: accentHex }}>
                         {config.sub_caps ? "ПРИМЕР " : "Пример "}
                       </span>
-                      <span className="text-white">
+                      <span style={{ color: subTextHex }}>
                         {config.sub_caps ? "СУБТИТРОВ" : "субтитров"}
                       </span>
                     </span>
                   ) : (
-                    <span className="text-white">Пример фразы субтитров</span>
+                    <span style={{ color: subTextHex }}>Пример фразы субтитров</span>
                   )}
                 </div>
               )}

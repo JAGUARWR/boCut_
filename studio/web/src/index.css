@@ -37,6 +37,36 @@ body {
   line-height: 1.5;
 }
 
+:root {
+  --ui-scale: 1;
+  --ui-vh: calc(100dvh / var(--ui-scale));
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Масштаб интерфейса: размер компенсируется, transform даёт полный viewport. */
+#root {
+  width: calc(100% / var(--ui-scale));
+  height: var(--ui-vh);
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}
+
+@media (max-height: 780px) {
+  .modal-compact-head {
+    padding-top: 0.625rem !important;
+    padding-bottom: 0.625rem !important;
+  }
+  .modal-compact-foot {
+    padding-top: 0.625rem !important;
+    padding-bottom: 0.625rem !important;
+  }
+}
+
 /* Числа в интерфейсе всегда одной ширины */
 .tabular-nums {
   font-variant-numeric: tabular-nums;

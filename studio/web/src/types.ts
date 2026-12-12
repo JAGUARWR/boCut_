@@ -67,6 +67,9 @@ export interface StudioConfig {
   sub_font: string;
   sub_size: number;
   sub_accent: string;
+  sub_color?: string;
+  sub_accent_color?: string;
+  sub_outline_color?: string;
   sub_caps: boolean;
   sub_margin_v: number;
   ai_subs_mode: string;

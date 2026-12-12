@@ -218,6 +218,9 @@ def _build_clip_ass(
                 clip_duration=duration,
                 top_badge=top_badge,
                 subtitle_y_pct=getattr(job_cfg, "subtitle_y_pct", None),
+                text_color=getattr(job_cfg, "sub_color", "#FFFFFF"),
+                accent_color=getattr(job_cfg, "sub_accent_color", ""),
+                outline_color=getattr(job_cfg, "sub_outline_color", "#000000"),
             )
         else:
             events = transcriber.phrases_to_events(transcriber.group_words(words))
@@ -232,6 +235,9 @@ def _build_clip_ass(
                 hook=hook_cfg,
                 top_badge=top_badge,
                 subtitle_y_pct=getattr(job_cfg, "subtitle_y_pct", None),
+                text_color=getattr(job_cfg, "sub_color", "#FFFFFF"),
+                accent_color=getattr(job_cfg, "sub_accent_color", ""),
+                outline_color=getattr(job_cfg, "sub_outline_color", "#000000"),
             )
         return ass_path, fonts_dir
 
@@ -2078,6 +2084,7 @@ class JobManager:
                 "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
                 "banner_pause_video", "banner_pause_at_sec", "banner_duck", "banner_audio_volume",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
+                "sub_color", "sub_accent_color", "sub_outline_color",
                 "subtitle_y_pct",
                 "retention_enabled", "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
                 "uniquify_mode",
