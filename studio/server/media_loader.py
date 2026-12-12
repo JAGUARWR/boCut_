@@ -149,16 +149,30 @@ YOUTUBE_LOGIN_REQUIRED_MSG = (
 )
 
 
-def _youtube_client_attempts(base_opts: dict[str, Any]) -> list[dict[str, Any]]:
-    """Та же цепочка клиентов, что в core.downloader (без деградации в 360p)."""
+def _youtube_client_attempts(
+    base_opts: dict[str, Any],
+    *,
+    quality: str | None = None,
+) -> list[dict[str, Any]]:
+    """Шаги цепочки: клиенты YouTube + (для max) смена формата при 403."""
     chain = tuple(getattr(downloader, "_YOUTUBE_VIDEO_CHAIN", ()) or ())
+    is_max = quality is not None and str(quality).strip().lower() in ("max", "")
     attempts: list[dict[str, Any]] = []
     for step in chain:
         opts = dict(base_opts)
         clients = step.get("player_client") if isinstance(step, dict) else None
         if clients:
             opts["extractor_args"] = {"youtube": {"player_client": list(clients)}}
+        if is_max and isinstance(step, dict) and step.get("format"):
+            opts["format"] = str(step["format"])
         attempts.append(opts)
+    if is_max:
+        # Если конкретный max-селектор стабильно ловит 403 — пробуем самый
+        # широкий селектор без явного ext=mp4 (merge_output_format всё равно mp4).
+        relaxed = dict(base_opts)
+        relaxed["format"] = "bestvideo+bestaudio/best"
+        relaxed.pop("extractor_args", None)
+        attempts.append(relaxed)
     return attempts or [dict(base_opts)]
 
 
@@ -187,6 +201,7 @@ def _run_with_cli_fallbacks(
     )
     last_error = ""
     saw_bot_check = False
+    saw_client_failure = False
     tried_without_cookies = False
     idx = 0
     while idx < len(queue):
@@ -212,6 +227,16 @@ def _run_with_cli_fallbacks(
                 queue = _youtube_client_attempts(stripped) if is_youtube else [stripped]
                 idx = 0
                 continue
+            if is_youtube and downloader._is_youtube_client_failure(message):
+                saw_client_failure = True
+                if idx + 1 < len(queue):
+                    log(
+                        "YouTube отклонил клиент/формат (403/nsig) — пробую следующий вариант "
+                        f"({downloader._clean_ytdlp_error(message, 120)})…"
+                    )
+                    idx += 1
+                    continue
+                break
             if is_youtube and downloader._is_bot_check_error(message):
                 saw_bot_check = True
                 log(
@@ -230,6 +255,12 @@ def _run_with_cli_fallbacks(
             raise
     if is_youtube and saw_bot_check:
         raise RuntimeError(YOUTUBE_LOGIN_REQUIRED_MSG)
+    if is_youtube and saw_client_failure:
+        detail = downloader._clean_ytdlp_error(last_error, 200)
+        raise RuntimeError(
+            "Не удалось скачать видео с YouTube: все клиенты получили отказ "
+            f"(403 Forbidden). Исходная ошибка: {detail or last_error}"
+        )
     raise RuntimeError(last_error or "Не удалось получить данные о видео")
 
 
@@ -242,6 +273,8 @@ def probe_media(url: str) -> dict[str, Any]:
 
     def _call(opts: dict[str, Any]) -> dict[str, Any]:
         args = downloader._build_cli_args(opts, is_probe=True)
+        if downloader._is_youtube_url(clean_url):
+            args.append("--no-cache-dir")
         args += ["--dump-single-json", "--skip-download", "--", clean_url]
         proc = subprocess.run(
             [ytdlp_exe, *args],
@@ -335,6 +368,9 @@ def _download_args_from_opts(req: dict[str, Any], opts: dict[str, Any]) -> list[
     start_sec = req["start"]
     end_sec = req["end"]
     args = downloader._build_cli_args(opts, is_probe=False)
+    if downloader._is_youtube_url(str(req["url"])):
+        # Кэш yt-dlp может хранить протухшие 403-ответы между попытками клиентов.
+        args.append("--no-cache-dir")
     args += ["--newline", "--progress"]
 
     if eff_mode == "audio":
@@ -567,7 +603,7 @@ def _run_download_worker(task_id: str, payload: dict[str, Any], stage_dir: Path,
 
         base_opts = req["opts"]
         attempts = (
-            _youtube_client_attempts(base_opts)
+            _youtube_client_attempts(base_opts, quality=payload["quality"])
             if downloader._is_youtube_url(req["url"])
             else [base_opts]
         )

@@ -17,18 +17,19 @@ from studio.server.jobs import JobManager  # noqa: E402
 
 
 class TestYoutubeFallbackChain(unittest.TestCase):
-    def test_chain_has_no_web_and_no_ios(self):
+    def test_chain_has_tv_web_safari_and_web_fallbacks(self):
         chain = downloader._youtube_video_attempts()
         clients = [tuple(a.get("player_client") or ()) for a in chain]
         flat = {c for group in clients for c in group}
-        self.assertNotIn("web", flat, "клиент web даёт new_player_ytcfg")
         self.assertNotIn("ios", flat, "ios даёт Requested format is not available")
-        self.assertEqual(clients[0], ("tv_embedded", "android_vr"))
-        self.assertEqual(clients[1], ("android", "mweb"))
-        self.assertIsNone(chain[2]["player_client"], "третий шаг — нативный дефолт yt-dlp")
+        self.assertEqual(clients[0], ("tv", "android_vr"))
+        self.assertEqual(clients[1], ("android_vr",))
+        self.assertIn(("web_safari",), clients)
+        self.assertIn(("web", "default"), clients)
+        self.assertIsNone(chain[-1]["player_client"], "последний шаг — нативный дефолт yt-dlp")
         self.assertEqual(chain[0]["format"], "bv*+ba/b")
         # Последний шаг тоже мердж: одиночный «best» отдавал 360p (format 18).
-        self.assertEqual(chain[2]["format"], "bv*+ba/b")
+        self.assertEqual(chain[-1]["format"], "bv*+ba/b")
 
     def test_triggers_recognised(self):
         for msg in (
@@ -73,9 +74,8 @@ class TestYoutubeFallbackChain(unittest.TestCase):
                 )
 
         self.assertEqual(len(calls), 3)
-        self.assertIn("tv_embedded,android_vr", " ".join(calls[0]))
-        self.assertIn("android,mweb", " ".join(calls[1]))
-        self.assertNotIn("--extractor-args", calls[2], "последний шаг — без клиента")
+        self.assertIn("tv,android_vr", " ".join(calls[0]))
+        self.assertIn("android_vr", " ".join(calls[1]))
         # Формат остаётся мердж-селектором качества, а не одиночным 360p «best».
         fmt_idx = calls[2].index("-f") + 1
         self.assertNotEqual(calls[2][fmt_idx], "best")
