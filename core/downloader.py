@@ -131,6 +131,10 @@ _YOUTUBE_CLIENT_FAILURE_MARKERS = (
     "cannot access local variable",
     "requested format is not available",
     "http error 403",
+    "unable to download video data",
+    "nsig",
+    "invalid player client",
+    "unsupported client",
     "failed to extract any player response",
 )
 # "Sign in to confirm" намеренно НЕ здесь: его обрабатывает отдельный контур
@@ -141,8 +145,10 @@ _YOUTUBE_CLIENT_FAILURE_MARKERS = (
 # web и ios намеренно исключены: на них ловим new_player_ytcfg и
 # "Requested format is not available".
 _YOUTUBE_VIDEO_CHAIN = (
-    {"player_client": ["tv_embedded", "android_vr"], "format": "bv*+ba/b"},
-    {"player_client": ["android", "mweb"], "format": "bv*+ba/b"},
+    {"player_client": ["tv", "android_vr"], "format": "bv*+ba/b"},
+    {"player_client": ["android_vr"], "format": "bv*+ba/b"},
+    {"player_client": ["web_safari"], "format": "bv*+ba/b"},
+    {"player_client": ["web", "default"], "format": "bv*+ba/b"},
     # Последний шаг тоже мерджит видео+аудио: одиночный "best" отдавал 360p (format 18).
     {"player_client": None, "format": "bv*+ba/b"},
 )
