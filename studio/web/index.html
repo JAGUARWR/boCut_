@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>boCut Studio</title>
+    <script>
+      try {
+        var s = parseFloat(localStorage.getItem("bocut_ui_scale"));
+        if (!(s >= 0.8 && s <= 1.2)) s = 1;
+        document.documentElement.style.setProperty("--ui-scale", String(s));
+      } catch (e) {}
+    </script>
   </head>
   <body class="bg-[#09090B] text-[#F4F4F5] antialiased selection:bg-white/20">
     <div id="root"></div>

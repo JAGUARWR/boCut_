@@ -9,6 +9,7 @@ UI и бот передают сюда только JobConfig и колбэки;
 """
 from __future__ import annotations
 
+import gc
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -49,6 +50,9 @@ class JobConfig:
     glossary: str = ""
     sub_style: str = "Фразы"            # Фразы | Караоке
     sub_accent: str = "Жёлтый"
+    sub_color: str = "#FFFFFF"
+    sub_accent_color: str = ""
+    sub_outline_color: str = "#000000"
     sub_caps: bool = True
     sub_font: str | None = None
     sub_size: int | None = None
@@ -133,6 +137,18 @@ class JobResult:
     duration: float
 
 
+def _release_gpu_memory() -> None:
+    """Отпускает память Whisper/CUDA перед ONNX-воркером E5."""
+    gc.collect()
+    try:
+        import torch  # noqa: F401 - опционально, в сборке обычно отсутствует
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def _find_moment_candidates(
     words: list,
     duration: float,
@@ -151,6 +167,8 @@ def _find_moment_candidates(
     candidates: list = []
     used_smart = False
     if str(getattr(config, "search_engine", "smart") or "smart").lower() == "smart":
+        log("[50%] Whisper завершён, освобождаю память…")
+        _release_gpu_memory()
         on_progress("Умный поиск моментов (смысл и хуки E5)…", 0.5)
         log("Моменты: запускаю умный поиск E5…")
         try:
@@ -175,7 +193,7 @@ def _find_moment_candidates(
             if candidates:
                 used_smart = True
                 on_progress("Моменты найдены (E5)…", 0.6)
-                log(f"Моменты: E5 отобрал {len(candidates)} клипов")
+                log(f"[60%] E5 завершён, выбрано {len(candidates)} моментов")
         except runtime.CancelledError:
             raise
         except Exception as exc:
@@ -659,7 +677,10 @@ def run_job(
                     size=int(config.sub_size or 96),
                     margin_v=margin_v, font_name=karaoke_font,
                     hook=_hook_for_clip(i), clip_duration=(eff_end - s.start),
-                    top_badge=badge_i, subtitle_y_pct=config.subtitle_y_pct))
+                    top_badge=badge_i, subtitle_y_pct=config.subtitle_y_pct,
+                    text_color=config.sub_color,
+                    accent_color=config.sub_accent_color,
+                    outline_color=config.sub_outline_color))
         else:
             phrases_font = config.sub_font or "Arial"
             if phrases_font == "Montserrat ExtraBold":
@@ -680,6 +701,9 @@ def run_job(
                         font_size=int(config.sub_size or 72), hook=_hook_for_clip(i),
                         top_badge=(badges[i] if i < len(badges) else "") or None,
                         subtitle_y_pct=config.subtitle_y_pct,
+                        text_color=config.sub_color,
+                        accent_color=config.sub_accent_color,
+                        outline_color=config.sub_outline_color,
                     )
                 )
         log(f"Субтитры ({config.sub_style}) подготовлены для {len(subtitle_paths)} клип(ов)")

@@ -11,6 +11,7 @@ from typing import Protocol
 import numpy as np
 
 from core import local_analyze, splitter
+from core.e5_worker import E5TimeoutError, E5WorkerClient
 from core.runtime import CancelledError
 
 _logger = logging.getLogger("core.smart_cutter")
@@ -19,10 +20,6 @@ _logger = logging.getLogger("core.smart_cutter")
 MAX_E5_CANDIDATES = 400
 E5_TIMEOUT_SEC = 180.0
 E5_BATCH_SIZE = 32
-
-
-class E5TimeoutError(RuntimeError):
-    """E5 не уложился в отведённое время — нужен быстрый фолбэк."""
 
 _FILLER_START_RE = re.compile(
     r"^(?:ну|ээ+|мм+|аа+|типа|короче|блин|вот|значит|слушай|это\s+самое)\b",
@@ -307,6 +304,14 @@ def find_smart_clips(
         return []
     report(0.0)
 
+    started = time.monotonic()
+    deadline = started + max(0.0, float(e5_timeout))
+
+    def _check_deadline() -> None:
+        if time.monotonic() > deadline:
+            raise E5TimeoutError(f"E5 не уложился в {e5_timeout:.0f} с")
+
+    client: E5WorkerClient | None = None
     owns_embedder = embedder is None
     if embedder is None:
         from core import models_manager
@@ -315,30 +320,49 @@ def find_smart_clips(
         # нет, честно уходим в быстрый фолбэк (модель ставится в Настройках).
         if not models_manager.is_e5_installed():
             raise RuntimeError("Модель E5 не установлена (скачайте её в Настройках)")
-        from core.e5_embedder import E5Embedder
-
-        embedder = E5Embedder(log_fn=log, cancel_event=cancel_event)
-
-    started = time.monotonic()
-    deadline = started + max(0.0, float(e5_timeout))
-
-    def _check_deadline() -> None:
-        if time.monotonic() > deadline:
-            raise E5TimeoutError(f"E5 не уложился в {e5_timeout:.0f} с")
+        resolved = models_manager.resolve_e5_paths()
+        if resolved is None:
+            raise RuntimeError("Файлы модели E5 не найдены")
+        onnx_p, tok_p = resolved
+        log("[50%] Старт E5-воркера (CPU, 4 потока)…")
+        client = E5WorkerClient(
+            onnx_p,
+            tok_p,
+            batch_size=E5_BATCH_SIZE,
+            max_length=192,
+            log=log,
+            cancel_event=cancel_event,
+            deadline=deadline,
+        )
+        client.start()
 
     def _encode(
         texts: list[str],
         prefix: str,
         phase_start: float,
         phase_end: float,
+        *,
+        name: str,
+        kind: str = "passage",
     ) -> np.ndarray:
         def _on_batch(done: int, total: int) -> None:
             _check_deadline()
             total_safe = max(1, total)
-            report(phase_start + (phase_end - phase_start) * (done / total_safe))
+            frac = phase_start + (phase_end - phase_start) * (done / total_safe)
+            report(frac)
             if done == 1 or done == total_safe or done % 5 == 0:
-                log(f"Анализ моментов E5: батч {done}/{total_safe}")
+                pct = 51 + int(round(8 * max(0.0, min(1.0, frac))))
+                log(f"[{pct}%] E5: батч {done}/{total_safe}")
 
+        if client is not None:
+            return client.encode(
+                texts,
+                name=name,
+                prefix=prefix,
+                batch_size=E5_BATCH_SIZE,
+                kind=kind,
+                on_batch=_on_batch,
+            )
         return embedder.encode(
             texts,
             prefix=prefix,
@@ -350,19 +374,13 @@ def find_smart_clips(
     try:
         utt_texts = [u.text for u in utterances]
         log(f"Анализ моментов E5: {len(utterances)} реплик, батч {E5_BATCH_SIZE}")
-        utt_vecs = _encode(utt_texts, "passage: ", 0.0, 0.45)
+        utt_vecs = _encode(utt_texts, "passage: ", 0.0, 0.45, name="utterances")
         topic_bounds = detect_topic_boundaries(utterances, utt_vecs)
 
         pos_queries = POSITIVE_STREAM_QUERIES if source_mode in ("stream", "stream_vod") else POSITIVE_VIDEO_QUERIES
-        hook_anc = embedder.encode(
-            HOOK_QUERIES, prefix="query: ", batch_size=E5_BATCH_SIZE, cancel_event=cancel_event
-        )
-        pos_anc = embedder.encode(
-            pos_queries, prefix="query: ", batch_size=E5_BATCH_SIZE, cancel_event=cancel_event
-        )
-        neg_anc = embedder.encode(
-            WATER_NEGATIVE_QUERIES, prefix="query: ", batch_size=E5_BATCH_SIZE, cancel_event=cancel_event
-        )
+        hook_anc = _encode(HOOK_QUERIES, "query: ", 0.45, 0.47, name="hook_queries", kind="query")
+        pos_anc = _encode(pos_queries, "query: ", 0.47, 0.49, name="positive_queries", kind="query")
+        neg_anc = _encode(WATER_NEGATIVE_QUERIES, "query: ", 0.49, 0.50, name="negative_queries", kind="query")
 
 
         # Опциональная аудио-энергия для оценки эмоциональной арки
@@ -421,8 +439,8 @@ def find_smart_clips(
         # Оптимизация: батчевое кодирование кандидатов (текст + первые 1-2 реплики как хук)
         cand_texts = [" ".join(u.text for u in utterances[i : j + 1]) for i, j in raw_spans]
         hook_texts = [" ".join(u.text for u in utterances[i : min(j + 1, i + 2)]) for i, j in raw_spans]
-        cand_vecs = _encode(cand_texts, "passage: ", 0.45, 0.8)
-        hook_vecs = _encode(hook_texts, "passage: ", 0.8, 0.95)
+        cand_vecs = _encode(cand_texts, "passage: ", 0.50, 0.85, name="candidates")
+        hook_vecs = _encode(hook_texts, "passage: ", 0.85, 0.98, name="hooks")
         _check_deadline()
         report(1.0)
 
@@ -570,10 +588,12 @@ def find_smart_clips(
 
         selected.sort(key=lambda c: c.start)
         log(
-            f"Анализ моментов E5: готово, {len(selected)} моментов за "
+            f"[60%] E5 завершён: выбрано {len(selected)} моментов за "
             f"{time.monotonic() - started:.1f} с"
         )
         return selected
     finally:
-        if owns_embedder:
+        if client is not None:
+            client.close()
+        if owns_embedder and embedder is not None:
             embedder.close()

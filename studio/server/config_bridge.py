@@ -70,6 +70,9 @@ def default_studio_config() -> dict:
         "sub_font": "Montserrat ExtraBold",
         "sub_size": 96,
         "sub_accent": "Жёлтый",
+        "sub_color": "#FFFFFF",
+        "sub_accent_color": "",
+        "sub_outline_color": "#000000",
         "sub_caps": True,
         "sub_margin_v": 400,                # отступ снизу в 1080x1920 (posY = 1920 - margin_v)
         "subtitle_y_pct": None,             # None = авто по раскладке | 10..92 (центр субтитров, % от 1920)
@@ -510,6 +513,9 @@ def build_job_config(
         glossary=str(cfg.get("glossary") or ""),
         sub_style=sub_style,
         sub_accent=str(cfg.get("sub_accent") or "Жёлтый"),
+        sub_color=str(cfg.get("sub_color") or "#FFFFFF"),
+        sub_accent_color=str(cfg.get("sub_accent_color") or ""),
+        sub_outline_color=str(cfg.get("sub_outline_color") or "#000000"),
         sub_caps=bool(cfg.get("sub_caps", True)),
         sub_font=str(cfg.get("sub_font") or "Montserrat ExtraBold"),
         sub_size=sub_size,

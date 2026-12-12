@@ -1,6 +1,9 @@
 """Офлайн-тесты E5-поиска моментов: батчи, отмена, таймаут и фолбэк."""
 from __future__ import annotations
 
+import json
+import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -10,10 +13,11 @@ from unittest import mock
 
 import numpy as np
 
-from core import local_analyze, pipeline, smart_cutter
+from core import e5_worker, local_analyze, pipeline, smart_cutter
 from core.e5_embedder import E5Embedder
 from core.runtime import CancelledError
 from core.transcriber import Word
+from studio import desktop as studio_desktop
 
 
 def _long_words(total: int = 20_000, duration: float = 3 * 3600.0) -> list[Word]:
@@ -221,6 +225,160 @@ class TestTimeoutsAndFallbacks(unittest.TestCase):
                     log=logs.append,
                 )
         self.assertFalse(fast_mock.called)
+
+
+class _FakeProc:
+    def __init__(self, stdout_lines: list[str]) -> None:
+        self.stdin_writes: list[str] = []
+        self.stdin = SimpleNamespace(write=self.stdin_writes.append, flush=lambda: None)
+        self.stdout = iter(stdout_lines)
+        self.stderr = iter([])
+        self.terminated = False
+        self.killed = False
+        self.returncode = None
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        del timeout
+        return 0
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.killed = True
+
+
+class TestWorkerIsolation(unittest.TestCase):
+    def test_frozen_entry_uses_cli_flag(self) -> None:
+        with mock.patch.object(e5_worker, "is_frozen", return_value=True):
+            self.assertEqual(
+                e5_worker._worker_cmd(),
+                [sys.executable, e5_worker.WORKER_FLAG],
+            )
+        with mock.patch.object(e5_worker, "is_frozen", return_value=False):
+            self.assertIn("-m", e5_worker._worker_cmd())
+            self.assertIn("studio.desktop", e5_worker._worker_cmd())
+
+    def test_desktop_routes_worker_flag_without_gui(self) -> None:
+        with (
+            mock.patch.object(sys, "argv", ["boCut Studio.exe", "--run-e5-worker"]),
+            mock.patch("core.e5_worker.main", return_value=0) as worker_main,
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                studio_desktop.main()
+        self.assertEqual(ctx.exception.code, 0)
+        worker_main.assert_called_once()
+
+    def test_start_passes_offline_env_and_ready_log(self) -> None:
+        captured: dict = {}
+        proc = _FakeProc(['{"event":"ready","load_seconds":0.2}\n'])
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return proc
+
+        logs: list[str] = []
+        client = e5_worker.E5WorkerClient(
+            Path("model.onnx"), Path("tokenizer.json"), log=logs.append
+        )
+        with (
+            mock.patch.object(e5_worker, "is_frozen", return_value=True),
+            mock.patch.object(e5_worker.subprocess, "Popen", side_effect=fake_popen),
+            mock.patch("core.runtime.subprocess_hidden_kwargs", return_value={}),
+        ):
+            client.start()
+            client.close()
+
+        env = captured["kwargs"]["env"]
+        self.assertEqual(env["TOKENIZERS_PARALLELISM"], "false")
+        self.assertEqual(env["OMP_NUM_THREADS"], "4")
+        self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+        self.assertTrue(any("[51%] E5: токенизатор и ONNX-сессия" in line for line in logs))
+
+    def test_cancel_terminates_worker_immediately(self) -> None:
+        event = threading.Event()
+        event.set()
+        proc = _FakeProc([])
+        client = e5_worker.E5WorkerClient(Path("m"), Path("t"), cancel_event=event)
+        client._proc = proc
+        with self.assertRaises(CancelledError):
+            client.encode(["текст"], name="utterances")
+        self.assertTrue(proc.terminated)
+
+    def test_onnx_uses_cpu_provider_and_thread_limits(self) -> None:
+        seen: dict = {}
+
+        class _Options:
+            def __init__(self) -> None:
+                self.inter_op_num_threads = 0
+                self.intra_op_num_threads = 0
+                self.execution_mode = None
+
+        class _Session:
+            def __init__(self, _path, sess_options=None, providers=None):
+                seen["options"] = sess_options
+                seen["providers"] = providers
+
+            def get_inputs(self):
+                return [SimpleNamespace(name="input_ids"), SimpleNamespace(name="attention_mask")]
+
+        class _Tokenizer:
+            @classmethod
+            def from_file(cls, _path):
+                obj = cls()
+                obj.enable_truncation = lambda **_kw: None
+                obj.enable_padding = lambda **_kw: None
+                return obj
+
+        fake_ort = SimpleNamespace(
+            SessionOptions=_Options,
+            InferenceSession=_Session,
+            ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+        )
+        fake_tok = SimpleNamespace(Tokenizer=_Tokenizer)
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.dict(sys.modules, {"onnxruntime": fake_ort, "tokenizers": fake_tok}),
+        ):
+            embedder = E5Embedder(Path(td) / "m.onnx", Path(td) / "t.json")
+        self.assertEqual(seen["providers"], ["CPUExecutionProvider"])
+        self.assertEqual(seen["options"].inter_op_num_threads, 1)
+        self.assertGreaterEqual(seen["options"].intra_op_num_threads, 1)
+        self.assertLessEqual(seen["options"].intra_op_num_threads, 4)
+        self.assertEqual(seen["options"].execution_mode, "sequential")
+        embedder.close()
+
+    def test_pipeline_logs_50_to_60_boundary(self) -> None:
+        cfg = SimpleNamespace(
+            search_engine="smart",
+            ai_count=1,
+            clip_len=45.0,
+            source_mode="video",
+            smart_fill_mode="strict",
+        )
+        cand = local_analyze.Candidate(
+            start=5.0, end=35.0, score=55.0, parts={}, title="t", text="x", hook_text="h"
+        )
+        logs: list[str] = []
+        progress: list[tuple[str, float | None]] = []
+        with mock.patch("core.smart_cutter.find_smart_clips", return_value=[cand]):
+            candidates, used_smart = pipeline._find_moment_candidates(
+                _long_words(100, 120.0),
+                120.0,
+                cfg,
+                Path("video.mp4"),
+                on_progress=lambda stage, frac: progress.append((stage, frac)),
+                log=logs.append,
+            )
+        self.assertTrue(used_smart)
+        self.assertEqual(len(candidates), 1)
+        self.assertTrue(any("[50%] Whisper завершён" in line for line in logs))
+        self.assertTrue(any("[60%] E5 завершён" in line for line in logs))
+        self.assertIn(("Моменты найдены (E5)…", 0.6), progress)
 
 
 if __name__ == "__main__":

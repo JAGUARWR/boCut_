@@ -23,6 +23,7 @@ class E5Embedder:
         max_length: int = 192,
         log_fn: Callable[[str], None] | None = None,
         cancel_event=None,
+        stage_cb: Callable[[str], None] | None = None,
     ) -> None:
         import onnxruntime as ort
         from tokenizers import Tokenizer
@@ -35,10 +36,14 @@ class E5Embedder:
         else:
             onnx_p, tok_p = Path(onnx_path), Path(tokenizer_path)
 
+        if stage_cb is not None:
+            stage_cb("load_tokenizer")
         self._tokenizer = Tokenizer.from_file(str(tok_p))
         self._tokenizer.enable_truncation(max_length=max_length)
         self._tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
 
+        if stage_cb is not None:
+            stage_cb("load_onnx_session")
         sess_opts = ort.SessionOptions()
         sess_opts.inter_op_num_threads = 1
         # Не даём ONNX забрать все ядра: иначе UI и рендер конкурируют за CPU.

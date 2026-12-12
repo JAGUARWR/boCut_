@@ -58,9 +58,11 @@ export const ClipLivePreview: React.FC<Props> = ({
   const bannerPreviewUrlRef = useRef<string | null>(null);
 
   const accentHex =
+    config.sub_accent_color ||
     assets?.accents?.find((a) => a.name === config.sub_accent)?.hex ||
     ACCENT_HEX[config.sub_accent] ||
     "#FACC15";
+  const subTextHex = config.sub_color || "#FFFFFF";
 
   const retentionMode = isRetentionMode(config.crop_mode);
   const retentionEnabled = config.retention_enabled !== false;
@@ -968,8 +970,8 @@ export const ClipLivePreview: React.FC<Props> = ({
                     return (
                       <span
                         key={`${lw.word}_${wi}`}
-                        style={!lw.censored && lw.active ? { color: accentHex } : undefined}
-                        className={lw.censored ? "text-[#E57373]" : lw.active ? "" : "text-white"}
+                        style={!lw.censored ? { color: lw.active ? accentHex : subTextHex } : undefined}
+                        className={lw.censored ? "text-[#E57373]" : ""}
                       >
                         {txt}
                       </span>
@@ -978,8 +980,8 @@ export const ClipLivePreview: React.FC<Props> = ({
                 </span>
               ) : (
                 <span
-                  className="inline-block px-2 py-0.5 rounded bg-black/70 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
-                  style={{ borderBottom: `2px solid ${accentHex}` }}
+                  className="inline-block px-2 py-0.5 rounded bg-black/70 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+                  style={{ borderBottom: `2px solid ${accentHex}`, color: subTextHex }}
                 >
                   {liveSubtitleWords
                     .map((lw) => (lw.censored ? "***" : lw.word))
@@ -988,14 +990,14 @@ export const ClipLivePreview: React.FC<Props> = ({
               )
             ) : config.sub_style === "Караоке" ? (
               <span className="inline-flex flex-wrap justify-center gap-1 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">
-                <span className="text-white">{sampleWords[0]}</span>
+                <span style={{ color: subTextHex }}>{sampleWords[0]}</span>
                 <span style={{ color: accentHex }}>{sampleWords[1]}</span>
-                <span className="text-white">{sampleWords[2]}</span>
+                <span style={{ color: subTextHex }}>{sampleWords[2]}</span>
               </span>
             ) : (
               <span
-                className="inline-block px-2 py-0.5 rounded bg-black/70 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
-                style={{ borderBottom: `2px solid ${accentHex}` }}
+                className="inline-block px-2 py-0.5 rounded bg-black/70 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+                style={{ borderBottom: `2px solid ${accentHex}`, color: subTextHex }}
               >
                 {sampleWords.join(" ")}
               </span>

@@ -4,10 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>boCut Studio</title>
-    <script type="module" crossorigin src="/assets/index-DvUIkZnR.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DWU7VXM5.css">
+    <script>
+      try {
+        var s = parseFloat(localStorage.getItem("bocut_ui_scale"));
+        if (!(s >= 0.8 && s <= 1.2)) s = 1;
+        document.documentElement.style.setProperty("--ui-scale", String(s));
+      } catch (e) {}
+    </script>
+    <script type="module" crossorigin src="/assets/index-DnLKPwOV.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-DMspB3Pc.css">
   </head>
   <body class="bg-[#09090B] text-[#F4F4F5] antialiased selection:bg-white/20">
-    <div id="root"></div>
+    <div id="root"></div>
   </body>
 </html>

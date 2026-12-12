@@ -6,6 +6,7 @@ import type { UpdateController } from "../hooks/useUpdateStatus";
 import { HelpTip } from "./HelpTip";
 import { CudaCard } from "./CudaCard";
 import { VulkanCard } from "./VulkanCard";
+import { UI_SCALE_OPTIONS, useUiScale } from "../utils/uiScale";
 
 interface Props {
   health: HealthInfo | null;
@@ -27,6 +28,7 @@ const PERF_MODES: Array<{
 ];
 
 export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update }) => {
+  const { scale: uiScale, setScale: setUiScale } = useUiScale();
   const [form, setForm] = useState<StudioSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
@@ -1223,6 +1225,37 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
             await load();
           }}
         />
+
+        {/* Масштаб интерфейса */}
+        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Масштаб интерфейса</h2>
+              <p className="text-[13px] text-[#A1A1AA]">
+                Для ноутбуков и экранов с высоким DPI. Горячие клавиши: Ctrl +, Ctrl −, Ctrl 0.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5 shrink-0">
+              {UI_SCALE_OPTIONS.map((option) => {
+                const active = Math.abs(option - uiScale) < 0.001;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    onClick={() => setUiScale(option)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[13px] font-medium tabular-nums transition-colors ${
+                      active
+                        ? "bg-[#FAFAFA] text-[#09090B] border-transparent"
+                        : "bg-[#18181B] text-[#D4D4D8] border-white/[0.1] hover:text-[#F4F4F5]"
+                    }`}
+                  >
+                    {Math.round(option * 100)}%
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
 
         {/* AI-помощник */}
         <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">

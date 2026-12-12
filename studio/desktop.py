@@ -46,6 +46,68 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _enable_dpi_awareness() -> None:
+    """Сообщает Windows, что окно само учитывает DPI (иначе рабочая область занижена)."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+def _get_work_area() -> tuple[int, int]:
+    """Рабочая область основного монитора без панели задач (px), либо (0, 0)."""
+    if not sys.platform.startswith("win"):
+        return (0, 0)
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_long),
+            ("top", ctypes.c_long),
+            ("right", ctypes.c_long),
+            ("bottom", ctypes.c_long),
+        ]
+
+    _enable_dpi_awareness()
+    rect = _RECT()
+    try:
+        ok = ctypes.windll.user32.SystemParametersInfoW(
+            0x0030, 0, ctypes.byref(rect), 0  # SPI_GETWORKAREA
+        )
+    except Exception:
+        return (0, 0)
+    width = int(rect.right - rect.left)
+    height = int(rect.bottom - rect.top)
+    if not ok or width <= 0 or height <= 0:
+        return (0, 0)
+    return width, height
+
+
+def fit_window_size(
+    work_width: int,
+    work_height: int,
+    *,
+    preferred: tuple[int, int] = (1440, 900),
+    min_size: tuple[int, int] = (960, 600),
+) -> tuple[int, int]:
+    """Ограничивает окно 92% рабочей области и не даёт ему вылезти за экран."""
+    if work_width <= 0 or work_height <= 0:
+        return preferred
+    max_width = max(320, int(work_width * 0.92))
+    max_height = max(240, int(work_height * 0.92))
+    min_width = min(min_size[0], max_width)
+    min_height = min(min_size[1], max_height)
+    width = max(min_width, min(preferred[0], max_width))
+    height = max(min_height, min(preferred[1], max_height))
+    return width, height
+
+
 def _wait_health(port: int, api_token: str = "", timeout: float = 15.0) -> bool:
     url = f"http://127.0.0.1:{port}/api/health"
     headers = {"X-API-Token": api_token} if api_token else {}
@@ -577,6 +639,13 @@ def _run_doctor() -> int:
 
 
 def main() -> None:
+    if "--run-e5-worker" in sys.argv[1:]:
+        # Изолированный E5-воркер: не импортируем webview/uvicorn и не
+        # открываем второе окно GUI в PyInstaller-сборке.
+        from core.e5_worker import main as run_e5_worker
+
+        raise SystemExit(run_e5_worker())
+
     if "--doctor" in sys.argv[1:]:
         raise SystemExit(_run_doctor())
 
@@ -720,13 +789,15 @@ def main() -> None:
         js_api = StudioApi()
         icon = runtime.icon_path()
 
+        work_w, work_h = _get_work_area()
+        win_w, win_h = fit_window_size(work_w, work_h)
         window = webview.create_window(
             f"boCut Studio v{runtime.APP_VERSION}",
             url=target_url,
             js_api=js_api,
-            width=1440,
-            height=900,
-            min_size=(1160, 740),
+            width=win_w,
+            height=win_h,
+            min_size=(min(960, win_w), min(600, win_h)),
             background_color="#09090B",
         )
         js_api.bind(window)

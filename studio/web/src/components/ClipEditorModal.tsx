@@ -22,6 +22,7 @@ import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 import { AiClipCopyPanel } from "./AiClipCopyPanel";
+import { ColorPalettePicker } from "./ColorPalettePicker";
 
 interface Props {
   clipId: string | null;
@@ -462,9 +463,9 @@ export const ClipEditorModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80  flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl max-h-[92vh] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-5xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
+        <div className="modal-compact-head px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
             <Pencil className="w-4 h-4 text-[#F4F4F5] shrink-0" />
             <span className="text-sm font-semibold text-white shrink-0">Изменить клип</span>
@@ -491,7 +492,7 @@ export const ClipEditorModal: React.FC<Props> = ({
             Загружаю редактор клипа и расшифровку…
           </div>
         ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 pb-8 space-y-4">
             {/* Top 2 Columns: 9:16 Live Preview + Overrides */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               {/* Vertical 9:16 Video Preview */}
@@ -692,6 +693,32 @@ export const ClipEditorModal: React.FC<Props> = ({
                       <option value="Выкл">Выкл</option>
                     </select>
                   </div>
+                  {String(overrides.sub_style ?? globalConfig.sub_style) !== "Выкл" && (() => {
+                    const textColor = String(overrides.sub_color ?? globalConfig.sub_color ?? "#FFFFFF");
+                    const accentColor = String(overrides.sub_accent_color ?? globalConfig.sub_accent_color ?? "");
+                    const accentName = String(overrides.sub_accent ?? globalConfig.sub_accent ?? "Жёлтый");
+                    const accentFallback =
+                      assets?.accents?.find((a) => a.name === accentName)?.hex || "#FFE600";
+                    return (
+                      <div className="col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3 p-2.5 rounded-xl bg-[#111113] border border-white/[0.07]">
+                        <ColorPalettePicker
+                          label="Цвет текста"
+                          value={textColor}
+                          onChange={(hex) => setOverrides((prev) => ({ ...prev, sub_color: hex }))}
+                        />
+                        <ColorPalettePicker
+                          label="Подсветка"
+                          value={accentColor || accentFallback}
+                          onChange={(hex) => setOverrides((prev) => ({ ...prev, sub_accent_color: hex }))}
+                        />
+                        <ColorPalettePicker
+                          label="Обводка"
+                          value={String(overrides.sub_outline_color ?? globalConfig.sub_outline_color ?? "#000000")}
+                          onChange={(hex) => setOverrides((prev) => ({ ...prev, sub_outline_color: hex }))}
+                        />
+                      </div>
+                    );
+                  })()}
                   {isRetentionMode(String(overrides.crop_mode ?? globalConfig.crop_mode)) && (
                   <div>
                     <label className="block text-[13px] text-slate-400 mb-1">Залипалка</label>

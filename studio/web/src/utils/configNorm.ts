@@ -6,6 +6,16 @@ export function safeNum(val: unknown, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** #RGB / #RRGGBB -> #RRGGBB; битая строка -> fallback. */
+export function normalizeHexColor(value: unknown, fallback: string): string {
+  const text = String(value ?? "").trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{3}$/.test(text)) {
+    return `#${text.split("").map((c) => c + c).join("").toUpperCase()}`;
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(text)) return `#${text.toUpperCase()}`;
+  return fallback;
+}
+
 export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   mode: "local",
   search_engine: "smart",
@@ -47,6 +57,9 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   glossary: "",
   sub_style: "Караоке",
   sub_accent: "Жёлтый",
+  sub_color: "#FFFFFF",
+  sub_accent_color: "",
+  sub_outline_color: "#000000",
   sub_caps: true,
   sub_font: "Montserrat ExtraBold",
   sub_size: 96,
@@ -223,6 +236,11 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     part_start_number: safeNum(merged.part_start_number, 1),
     sub_size: safeNum(merged.sub_size, 96),
     sub_margin_v: safeNum(merged.sub_margin_v, 400),
+    sub_color: normalizeHexColor(merged.sub_color, "#FFFFFF"),
+    sub_accent_color: merged.sub_accent_color
+      ? normalizeHexColor(merged.sub_accent_color, "")
+      : "",
+    sub_outline_color: normalizeHexColor(merged.sub_outline_color, "#000000"),
     banner_y: safeNum(merged.banner_y, 320),
     banner_scale: safeNum(merged.banner_scale, 60),
     banner_key_similarity: safeNum(merged.banner_key_similarity, merged.banner_bg_mode === "black" ? 0.12 : 0.2),

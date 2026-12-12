@@ -177,7 +177,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Shorts,{font},{size},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,60,60,{margin_v},1
+Style: Shorts,{font},{size},{primary},{secondary},{outline},&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,60,60,{margin_v},1
 {extra_styles}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -185,9 +185,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def _hex_to_ass_bgr(hex_color: str, fallback: str = "FFFFFF") -> str:
+    """#RRGGBB / #RGB -> &H00BBGGRR с переворотом R/B и безопасным фолбэком."""
     clean = (hex_color or "").strip().lstrip("#")
+    if len(clean) == 3 and all(c in "0123456789abcdefABCDEF" for c in clean):
+        clean = "".join(ch * 2 for ch in clean)
     if len(clean) != 6 or any(c not in "0123456789abcdefABCDEF" for c in clean):
-        clean = fallback
+        clean = (fallback or "FFFFFF").strip().lstrip("#")
+        if len(clean) == 3:
+            clean = "".join(ch * 2 for ch in clean)
+        if len(clean) != 6 or any(c not in "0123456789abcdefABCDEF" for c in clean):
+            clean = "FFFFFF"
     clean = clean.upper()
     return "&H00" + clean[4:6] + clean[2:4] + clean[0:2]
 
@@ -2103,6 +2110,9 @@ def write_ass_events(
     hook: dict | None = None,
     top_badge: str | None = None,
     subtitle_y_pct: float | None = None,
+    text_color: str = "#FFFFFF",
+    accent_color: str = "",
+    outline_color: str = "#000000",
 ) -> Path:
     """ASS-файл для одного клипа из готовых событий; тайминги сдвигаются к началу клипа.
 
@@ -2121,7 +2131,20 @@ def write_ass_events(
         hook, max(0.2, clip_end - clip_start), font_name=font, top_badge=top_badge
     )
     extra_styles = (hook_style + "\n") if hook_style else ""
-    lines = [_ASS_HEADER.format(margin_v=margin_v, font=font, size=size, extra_styles=extra_styles)]
+    primary = _hex_to_ass_bgr(text_color, fallback="FFFFFF")
+    secondary = _hex_to_ass_bgr(accent_color or "#FFE600", fallback="FFE600")
+    outline = _hex_to_ass_bgr(outline_color, fallback="000000")
+    lines = [
+        _ASS_HEADER.format(
+            margin_v=margin_v,
+            font=font,
+            size=size,
+            primary=primary,
+            secondary=secondary,
+            outline=outline,
+            extra_styles=extra_styles,
+        )
+    ]
     if hook_event:
         lines.append(hook_event)
     for ev in events:
@@ -2157,11 +2180,15 @@ def write_ass_events(
 
 def write_ass(words: list[Word], clip_start: float, clip_end: float, out_path,
               margin_v: int = 400, font_name: str = "Arial", font_size: int = 72,
-              hook: dict | None = None, subtitle_y_pct: float | None = None) -> Path:
+              hook: dict | None = None, subtitle_y_pct: float | None = None,
+              text_color: str = "#FFFFFF", accent_color: str = "",
+              outline_color: str = "#000000") -> Path:
     """ASS-файл для одного клипа: тайминги слов сдвигаются относительно начала клипа."""
     return write_ass_events(phrases_to_events(group_words(words)), clip_start, clip_end,
                             out_path, margin_v=margin_v, font_name=font_name,
-                            font_size=font_size, hook=hook, subtitle_y_pct=subtitle_y_pct)
+                            font_size=font_size, hook=hook, subtitle_y_pct=subtitle_y_pct,
+                            text_color=text_color, accent_color=accent_color,
+                            outline_color=outline_color)
 
 
 def write_ass_hook(
@@ -2205,7 +2232,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Karaoke,{font},{size},{primary},&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,1,0,1,7,3,2,70,70,{margin_v},1
+Style: Karaoke,{font},{size},{primary},{secondary},{outline},&H80000000,0,0,0,0,100,100,1,0,1,7,3,2,70,70,{margin_v},1
 {extra_styles}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -2292,21 +2319,39 @@ def write_ass_karaoke(
     clip_duration: float = 0.0,
     top_badge: str | None = None,
     subtitle_y_pct: float | None = None,
+    text_color: str = "#FFFFFF",
+    accent_color: str = "",
+    outline_color: str = "#000000",
 ) -> Path:
     """ASS с караоке-подсветкой \\k по словам; по умолчанию Montserrat ExtraBold (assets/fonts).
 
     subtitle_y_pct (10..92) ставит центр блока на заданную высоту и перебивает
     MarginV; хук остаётся на Layer=2 и не конфликтует.
     """
-    hexcol = KARAOKE_ACCENTS.get(accent, KARAOKE_ACCENTS["Жёлтый"])
-    primary = "&H00" + hexcol[4:6] + hexcol[2:4] + hexcol[0:2]
+    accent_hex = (accent_color or "").strip().lstrip("#")
+    valid = len(accent_hex) in (3, 6) and all(c in "0123456789abcdefABCDEF" for c in accent_hex)
+    if not valid:
+        accent_hex = KARAOKE_ACCENTS.get(accent, KARAOKE_ACCENTS["Жёлтый"])
+    primary = _hex_to_ass_bgr(accent_hex, fallback="FFE600")
+    secondary = _hex_to_ass_bgr(text_color, fallback="FFFFFF")
+    outline = _hex_to_ass_bgr(outline_color, fallback="000000")
     font = (font_name or "Montserrat ExtraBold").replace(",", " ").strip() or "Montserrat ExtraBold"
     inferred_dur = max([clip_duration] + [float(c.get("end", 0.0)) for c in cues])
     hook_style, hook_event = _hook_style_and_event(
         hook, max(0.2, inferred_dur), font_name=font, top_badge=top_badge
     )
     extra_styles = (hook_style + "\n") if hook_style else ""
-    lines = [_KARAOKE_HEADER.format(size=size, primary=primary, margin_v=margin_v, font=font, extra_styles=extra_styles)]
+    lines = [
+        _KARAOKE_HEADER.format(
+            size=size,
+            primary=primary,
+            secondary=secondary,
+            outline=outline,
+            margin_v=margin_v,
+            font=font,
+            extra_styles=extra_styles,
+        )
+    ]
     if hook_event:
         lines.append(hook_event)
     for cue in cues:

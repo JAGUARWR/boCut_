@@ -19,6 +19,7 @@ import { StreamersView } from "./components/StreamersView";
 import { Drawer } from "./components/ui";
 import { WebcamPickerModal } from "./components/WebcamPickerModal";
 import { useUpdateStatus } from "./hooks/useUpdateStatus";
+import { applyUiScale, getUiScale, isEditableTarget, stepUiScale } from "./utils/uiScale";
 import { WysiwygPreview } from "./components/WysiwygPreview";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, RepairResult, StudioConfig } from "./types";
 
@@ -62,6 +63,9 @@ const FALLBACK_CONFIG: StudioConfig = {
   sub_font: "Montserrat ExtraBold",
   sub_size: 96,
   sub_accent: "Жёлтый",
+  sub_color: "#FFFFFF",
+  sub_accent_color: "",
+  sub_outline_color: "#000000",
   sub_caps: true,
   sub_margin_v: 400,
   ai_subs_mode: "Выкл",
@@ -124,6 +128,27 @@ export default function App() {
   useEffect(() => {
     void updater.check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Масштаб интерфейса: сохраняется в localStorage и работает по Ctrl +/-/0.
+  useEffect(() => {
+    applyUiScale(getUiScale());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (isEditableTarget(event.target)) return;
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        stepUiScale(1);
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        stepUiScale(-1);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        applyUiScale(1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   const refreshHealth = async (refreshHw = false): Promise<HealthInfo | null> => {
@@ -660,14 +685,14 @@ export default function App() {
 
   if (!sessionReady) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#09090B] text-[13px] text-[#A1A1AA]">
+      <div className="h-full w-full flex items-center justify-center bg-[#09090B] text-[13px] text-[#A1A1AA]">
         Инициализация защищённой сессии boCut Studio…
       </div>
     );
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#09090B] text-[#F4F4F5]">
+    <div className="h-full w-full overflow-hidden flex bg-[#09090B] text-[#F4F4F5]">
       <SidebarConfig
         tab={tab}
         onTabChange={setTab}

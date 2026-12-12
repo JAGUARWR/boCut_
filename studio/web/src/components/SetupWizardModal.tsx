@@ -36,6 +36,7 @@ import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
+import { ColorPalettePicker } from "./ColorPalettePicker";
 
 interface Props {
   open: boolean;
@@ -335,6 +336,9 @@ export const SetupWizardModal: React.FC<Props> = ({
     { name: "Оранжевый", hex: "#FB923C" },
   ];
 
+  const accentFallback =
+    accents.find((a) => a.name === draft.sub_accent)?.hex || "#FFE600";
+
   const stepHint = (id: WizardStep): string => {
     switch (id) {
       case "frame":
@@ -357,9 +361,9 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden max-h-[92vh]">
+      <div className="w-full max-w-5xl rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden max-h-[calc(var(--ui-vh)-24px)]">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4">
+        <div className="modal-compact-head px-6 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4">
           <div className="min-w-0">
             <h2 className="text-base font-medium text-[#F3F4F6] flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#F4F4F5]" />
@@ -429,7 +433,7 @@ export const SetupWizardModal: React.FC<Props> = ({
             </div>
 
             {/* Step Content */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            <div className="flex-1 overflow-y-auto p-6 pb-10 space-y-5">
               {step === "frame" && (
                 <>
                   <div>
@@ -898,37 +902,33 @@ export const SetupWizardModal: React.FC<Props> = ({
                         />
                       </div>
 
-                      <div className="col-span-2">
-                        <label className="block text-[13px] text-[#9CA3AF] mb-2">Подсветка активного слова</label>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {accents.map((a) => (
-                            <button
-                              key={a.name}
-                              type="button"
-                              onClick={() => patch({ sub_accent: a.name })}
-                              className={`px-3 py-1.5 rounded-lg border text-[13px] inline-flex items-center gap-2 transition-colors ${
-                                draft.sub_accent === a.name
-                                  ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                                  : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
-                              }`}
-                            >
-                              <span
-                                className="w-3 h-3 rounded-full border border-white/20"
-                                style={{ backgroundColor: a.hex }}
-                              />
-                              {a.name}
-                            </button>
-                          ))}
-                          <label className="ml-auto inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={draft.sub_caps}
-                              onChange={(e) => patch({ sub_caps: e.target.checked })}
-                              className="rounded accent-[#E4E4E7]"
-                            />
-                            Заглавные (CAPS)
-                          </label>
+                      <div className="col-span-2 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                          <ColorPalettePicker
+                            label="Цвет текста"
+                            value={draft.sub_color || "#FFFFFF"}
+                            onChange={(hex) => patch({ sub_color: hex })}
+                          />
+                          <ColorPalettePicker
+                            label="Подсветка (караоке)"
+                            value={draft.sub_accent_color || accentFallback}
+                            onChange={(hex) => patch({ sub_accent_color: hex })}
+                          />
+                          <ColorPalettePicker
+                            label="Обводка"
+                            value={draft.sub_outline_color || "#000000"}
+                            onChange={(hex) => patch({ sub_outline_color: hex })}
+                          />
                         </div>
+                        <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={draft.sub_caps}
+                            onChange={(e) => patch({ sub_caps: e.target.checked })}
+                            className="rounded accent-[#E4E4E7]"
+                          />
+                          Заглавные (CAPS)
+                        </label>
                       </div>
                     </div>
                   )}
@@ -1418,7 +1418,7 @@ export const SetupWizardModal: React.FC<Props> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-white/[0.08] bg-[#111113] flex flex-wrap items-center justify-between gap-3">
+        <div className="modal-compact-foot px-6 py-4 border-t border-white/[0.08] bg-[#111113] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             {savingPreset ? (
               <div className="flex items-center gap-2">
