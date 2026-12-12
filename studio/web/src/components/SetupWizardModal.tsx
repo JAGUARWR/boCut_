@@ -1041,13 +1041,18 @@ export const SetupWizardModal: React.FC<Props> = ({
                       {(draft.mode === "local" || draft.mode === "ai") && (
                         <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-2">
                           <div className="text-[13px] text-[#9CA3AF]">Движок автопоиска</div>
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             {(
                               [
                                 [
                                   "smart",
-                                  "Умный поиск (смысл и хуки)",
-                                  "Находит цельные истории, сильное начало и чистые границы (E5, ~120 МБ скачается один раз)",
+                                  "Умный поиск (E5)",
+                                  "Смысл и хуки, чистые границы. E5 (~120 МБ скачается один раз)",
+                                ],
+                                [
+                                  "ai",
+                                  "AI-отбор (Gemini)",
+                                  "Понимает смысл, шутки и эмоции, сам ставит ровные границы и хуки · лимит 12/час",
                                 ],
                                 [
                                   "fast",
@@ -1068,12 +1073,22 @@ export const SetupWizardModal: React.FC<Props> = ({
                                       : "bg-[#111113] border-white/[0.06] text-[#9CA3AF]"
                                   }`}
                                 >
-                                  <div className="text-[13px] font-medium text-[#F3F4F6]">{title}</div>
-                                  <div className="text-[13px] text-[#9CA3AF] mt-0.5 leading-snug">{desc}</div>
+                                  <div className="text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5">
+                                    {eng === "ai" && <Sparkles className="w-3.5 h-3.5 text-[#F4F4F5]" />}
+                                    {title}
+                                  </div>
+                                  <div className="text-[12.5px] text-[#9CA3AF] mt-0.5 leading-snug">{desc}</div>
                                 </button>
                               );
                             })}
                           </div>
+
+                          {(draft.search_engine || "smart") === "ai" && (
+                            <div className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                              AI-отбор не откатывается на локальный поиск: при лимите или ошибке задача
+                              остановится с понятным сообщением. Лимит — 12 запросов в час.
+                            </div>
+                          )}
 
                           {(draft.search_engine || "smart") === "smart" && (
                             <div className="pt-2 border-t border-white/[0.06] space-y-2">
@@ -1366,6 +1381,14 @@ export const SetupWizardModal: React.FC<Props> = ({
                       {(
                         [
                           ["Кадр", cropModeLabel(draft.crop_mode)],
+                          [
+                            "Моменты",
+                            (draft.search_engine || "smart") === "ai"
+                              ? "AI (Gemini)"
+                              : (draft.search_engine || "smart") === "fast"
+                              ? "Быстрый"
+                              : "Умный E5",
+                          ],
                           ["Залипалка", retentionSummary(draft)],
                           ["Субтитры", draft.sub_style || "Выкл"],
                           ["Уникализация", uniquifyLabel(draft.uniquify_mode || "off")],
