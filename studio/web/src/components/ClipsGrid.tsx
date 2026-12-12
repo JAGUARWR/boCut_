@@ -29,6 +29,7 @@ import { api } from "../api";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { cropModeLabel, retentionSummary } from "../utils/configNorm";
 import { HelpTip } from "./HelpTip";
+import { AiDiagnosisCard } from "./AiDiagnosisCard";
 
 interface Props {
   source: string;
@@ -66,6 +67,7 @@ interface Props {
   audioTracks?: AudioTrackInfo[];
   audioTracksLoading?: boolean;
   errorMsg: string;
+  aiEnabled?: boolean;
   batchRerender?: BatchRerenderStatus | null;
   assets?: AssetsInfo | null;
   presets?: Preset[];
@@ -162,6 +164,7 @@ export const ClipsGrid: React.FC<Props> = ({
   audioTracks = [],
   audioTracksLoading = false,
   errorMsg,
+  aiEnabled = false,
   batchRerender,
   assets,
   presets = [],
@@ -470,6 +473,14 @@ export const ClipsGrid: React.FC<Props> = ({
             </button>
           </div>
         )}
+
+        <AiDiagnosisCard
+          aiEnabled={aiEnabled}
+          error={errorMsg || project?.error_text || ""}
+          jobId={project?.id}
+          logs={logs}
+          compact
+        />
 
         {/* Active Task Card (Linear / Raycast style) */}
         {project && (
