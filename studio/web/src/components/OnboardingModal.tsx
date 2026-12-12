@@ -55,8 +55,8 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80  flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl overflow-hidden flex flex-col">
-        <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
+      <div className="w-full max-w-2xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl overflow-hidden flex flex-col">
+        <div className="modal-compact-head px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <HardDrive className="w-5 h-5 text-[#F4F4F5]" />
             <div>
@@ -70,7 +70,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
           </div>
         </div>
 
-        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+        <div className="flex-1 min-h-0 p-5 pb-8 space-y-4 overflow-y-auto">
           {/* Detected Hardware card */}
           {hw && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-1.5">

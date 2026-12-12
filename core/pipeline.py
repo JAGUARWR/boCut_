@@ -49,6 +49,9 @@ class JobConfig:
     glossary: str = ""
     sub_style: str = "Фразы"            # Фразы | Караоке
     sub_accent: str = "Жёлтый"
+    sub_color: str = "#FFFFFF"
+    sub_accent_color: str = ""
+    sub_outline_color: str = "#000000"
     sub_caps: bool = True
     sub_font: str | None = None
     sub_size: int | None = None
@@ -659,7 +662,10 @@ def run_job(
                     size=int(config.sub_size or 96),
                     margin_v=margin_v, font_name=karaoke_font,
                     hook=_hook_for_clip(i), clip_duration=(eff_end - s.start),
-                    top_badge=badge_i, subtitle_y_pct=config.subtitle_y_pct))
+                    top_badge=badge_i, subtitle_y_pct=config.subtitle_y_pct,
+                    text_color=config.sub_color,
+                    accent_color=config.sub_accent_color,
+                    outline_color=config.sub_outline_color))
         else:
             phrases_font = config.sub_font or "Arial"
             if phrases_font == "Montserrat ExtraBold":
@@ -680,6 +686,9 @@ def run_job(
                         font_size=int(config.sub_size or 72), hook=_hook_for_clip(i),
                         top_badge=(badges[i] if i < len(badges) else "") or None,
                         subtitle_y_pct=config.subtitle_y_pct,
+                        text_color=config.sub_color,
+                        accent_color=config.sub_accent_color,
+                        outline_color=config.sub_outline_color,
                     )
                 )
         log(f"Субтитры ({config.sub_style}) подготовлены для {len(subtitle_paths)} клип(ов)")
