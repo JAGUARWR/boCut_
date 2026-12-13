@@ -22,6 +22,8 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   smart_fill_mode: "strict",
   clip_len: 45,
   timecodes: "00:01:10-00:01:55\n00:03:00-00:03:45",
+  range_start: "",
+  range_end: "",
   ai_count: 5,
   hybrid: true,
   crop_mode: "blur",
@@ -103,6 +105,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
 export const RETENTION_CAPABLE_MODES: ReadonlyArray<StudioConfig["crop_mode"]> = [
   "full_retention",
   "split",
+  "webcam_retention",
 ];
 
 export function isRetentionMode(mode: unknown): boolean {
@@ -126,6 +129,8 @@ export const CROP_MODE_LABELS: Record<string, string> = {
   center: "Центр кадра",
   split: "Вебка + экран",
   full_retention: "Фулл + залипалка",
+  webcam_retention: "Вебка + залипалка",
+  webcam_blur: "Вебка по центру + блюр",
 };
 
 export function cropModeLabel(mode: unknown): string {
@@ -198,7 +203,7 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     : DEFAULT_STUDIO_CONFIG.webcam_region;
 
   // Залипалка: выключенная явно не должна тянуть старые поля.
-  const retentionEnabled = merged.retention_enabled !== false;
+  const retentionEnabled = merged.retention_enabled !== false || merged.crop_mode === "webcam_retention";
   const retentionVideos = Array.isArray(src.retention_videos)
     ? src.retention_videos.filter((x): x is string => typeof x === "string" && x.length > 0)
     : [];
@@ -207,6 +212,18 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
 
   return {
     ...merged,
+    range_start:
+      typeof merged.range_start === "string"
+        ? merged.range_start
+        : merged.range_start == null
+          ? ""
+          : String(merged.range_start),
+    range_end:
+      typeof merged.range_end === "string"
+        ? merged.range_end
+        : merged.range_end == null
+          ? ""
+          : String(merged.range_end),
     clip_len: safeNum(merged.clip_len, 45),
     ai_count: Math.max(1, Math.min(50, Math.round(safeNum(merged.ai_count, 5)))),
     cam_pct: safeNum(merged.cam_pct, 35),

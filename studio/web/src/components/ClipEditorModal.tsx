@@ -160,9 +160,6 @@ export const ClipEditorModal: React.FC<Props> = ({
         setFragOffset(data.frag_offset || 0);
         setWords(data.words || []);
         const loadedOv = { ...(data.overrides || {}) };
-        if (!loadedOv.hook_text && data.clip.hook_text) {
-          loadedOv.hook_text = data.clip.hook_text;
-        }
         setOverrides(loadedOv);
         setVideoUrl(data.video_url);
         setSourceVideoUrl(data.source_video_url);
@@ -673,6 +670,8 @@ export const ClipEditorModal: React.FC<Props> = ({
                       <option value="blur">Размытый фон</option>
                       <option value="center">Центр</option>
                       <option value="split">Вебка + экран</option>
+                      <option value="webcam_retention">Вебка + залипалка</option>
+                      <option value="webcam_blur">Вебка по центру + блюр</option>
                       <option value="full_retention">Фулл + Залипалка</option>
                     </select>
                   </div>

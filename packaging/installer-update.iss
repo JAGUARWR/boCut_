@@ -10,7 +10,7 @@
 ; yt-dlp.exe. Полный Setup.exe по-прежнему содержит всё необходимое.
 
 #ifndef AppVersion
-  #define AppVersion "1.6.1"
+  #define AppVersion "1.7.0"
 #endif
 #ifndef AppSourceDir
   #define AppSourceDir "..\dist\boCut Studio"
@@ -34,9 +34,11 @@ AppVersion={#AppVersion}
 AppVerName=boCut Studio v{#AppVersion}
 AppPublisher=boCut
 DefaultDirName={code:GetDefaultInstallDir}
+UsePreviousAppDir=yes
 DefaultGroupName=boCut Studio
 DisableProgramGroupPage=yes
 DisableDirPage=auto
+AppMutex=boCutStudioAppMutex
 LicenseFile=..\LICENSE
 PrivilegesRequired=lowest
 OutputDir={#AppOutputDir}
@@ -63,6 +65,18 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 ; Код приложения, Python-зависимости и studio/web/dist — всё, кроме тяжёлых
 ; статических файлов. Исключённые файлы остаются от предыдущей установки.
 Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "_internal\models\*,_internal\bin\ffmpeg.exe,_internal\bin\ffprobe.exe,_internal\bin\deno.exe,*.bin"
+
+[InstallDelete]
+; Чистим устаревшие файлы ядра и фронтенда, но НЕ трогаем
+; пользовательские .env, projects, models и скачанные бинарники.
+Type: filesandordirs; Name: "{app}\_internal\core"
+Type: filesandordirs; Name: "{app}\_internal\studio"
+Type: filesandordirs; Name: "{app}\_internal\bot"
+Type: filesandordirs; Name: "{app}\_internal\utils"
+Type: filesandordirs; Name: "{app}\studio\web\dist"
+Type: files; Name: "{app}\_internal\*.pyd"
+Type: files; Name: "{app}\_internal\*.pyc"
+Type: files; Name: "{app}\*.pyd"
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,boCut Studio}"; Flags: nowait postinstall skipifsilent

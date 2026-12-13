@@ -99,7 +99,11 @@ export const ClipLivePreview: React.FC<Props> = ({
   const retPreviewUrl = retPresetId
     ? `/api/retention/preview/${encodeURIComponent(retPresetId)}?size=hd&v=${assets?.retention_preview_version || "1"}`
     : undefined;
-  const isSplitCam = config.crop_mode === "split" && config.source_mode !== "movies";
+  const isSplitCam =
+    (config.crop_mode === "split" ||
+      config.crop_mode === "webcam_retention" ||
+      config.crop_mode === "webcam_blur") &&
+    config.source_mode !== "movies";
   // Верхняя зона — реальная вебка только если её выбрали/нашли. Иначе
   // показываем полный кадр, как его рендерит FFmpeg (без кропа в угол).
   const splitHasWebcam = isSplitCam && Boolean(config.webcam_locked);
@@ -574,7 +578,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                 )}
               </div>
             </>
-          ) : isSplitCam && !hasRetention && Boolean(config.webcam_locked) ? (
+          ) : config.crop_mode === "split" && !hasRetention && Boolean(config.webcam_locked) ? (
             <>
               <div
                 style={{ height: `${Math.max(20, Math.min(60, config.cam_pct || 35))}%` }}
@@ -720,7 +724,69 @@ export const ClipLivePreview: React.FC<Props> = ({
               </div>
             </>
             );
-          })() : config.crop_mode === "blur" ? (
+          })() : config.crop_mode === "webcam_retention" ? (
+            <div className="flex-1 flex flex-col">
+              <div
+                style={{ height: `${Math.max(20, Math.min(60, config.cam_pct || 35))}%` }}
+                className="relative bg-[#161922] border-b border-white/10 overflow-hidden flex items-center justify-center"
+              >
+                {videoUrl && splitHasWebcam && camCropStyle ? (
+                  <div className="absolute inset-0 overflow-hidden">
+                    <video src={videoUrl} muted playsInline style={camCropStyle} className="pointer-events-none" />
+                  </div>
+                ) : (
+                  <span className="text-[13px] text-[#D1D5DB]">Вебка</span>
+                )}
+              </div>
+              <div className="flex-1 bg-[#0A0C10] flex items-center justify-center text-center px-3">
+                <span className="text-[12.5px] text-[#9CA3AF]">Выберите залипалку на шаге 2</span>
+              </div>
+            </div>
+          ) : config.crop_mode === "webcam_blur" ? (
+            <div className="flex-1 relative bg-[#0B0D12] overflow-hidden">
+              {videoUrl ? (
+                <>
+                  <video
+                    src={videoUrl}
+                    muted
+                    playsInline
+                    aria-hidden="true"
+                    className="absolute inset-0 w-full h-full object-cover blur-2xl brightness-75 scale-110 pointer-events-none"
+                  />
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <div className="relative w-full max-h-[62%] aspect-video overflow-hidden rounded-md border border-white/10">
+                      {splitHasWebcam && camCropStyle ? (
+                        <video
+                          ref={videoRef}
+                          src={videoUrl}
+                          onTimeUpdate={onVideoTimeUpdate}
+                          onEnded={onVideoEnded}
+                          style={camCropStyle}
+                          className="pointer-events-none"
+                        />
+                      ) : (
+                        <video
+                          ref={videoRef}
+                          src={videoUrl}
+                          onTimeUpdate={onVideoTimeUpdate}
+                          onEnded={onVideoEnded}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="absolute inset-0 bg-[#12151C]">
+                  <div className="absolute inset-0 bg-[#1B1F2A]/60 blur-2xl" />
+                  <div className="absolute inset-x-0 top-[30%] h-[40%] rounded-md bg-[#1E2430] border-y border-white/10 flex flex-col items-center justify-center px-3">
+                    <span className="text-[13px] font-medium text-[#E5E7EB]">Вебка по центру</span>
+                    <span className="text-[12.5px] text-[#9CA3AF] mt-0.5">Сверху и снизу мягкий блюр</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : config.crop_mode === "blur" ? (
             <div className="flex-1 relative bg-[#12151C] flex items-center justify-center overflow-hidden">
               <div className="absolute inset-0 bg-[#1B1F2A]/60" />
               {videoUrl ? (

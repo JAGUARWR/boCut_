@@ -67,7 +67,7 @@ def card_text(d: Draft) -> str:
         "🎛 Задача нарезки",
         f"Источник: {d.src}",
         f"Режим: {kb.MODE_LABELS[s['source_mode']]} | поиск: автопоиск (локальный)",
-        f"Формат: {kb.CROP_LABELS[s['crop_mode']]}",
+        f"Формат: {kb.CROP_LABELS.get(s['crop_mode'], s['crop_mode'])}",
     ]
     if s["crop_mode"] == "split":
         cx, cy, cw, ch = s["region"]
@@ -632,8 +632,9 @@ async def on_callback(callback: CallbackQuery, worker: Worker, bot_cfg: BotConfi
     if key == "m":
         s["source_mode"] = "stream" if s["source_mode"] == "video" else "video"
     elif key == "f":
-        s["crop_mode"] = kb.CROP_CYCLE[(kb.CROP_CYCLE.index(s["crop_mode"]) + 1)
-                                       % len(kb.CROP_CYCLE)]
+        cur_crop = s.get("crop_mode", kb.CROP_CYCLE[0])
+        cur_idx = kb.CROP_CYCLE.index(cur_crop) if cur_crop in kb.CROP_CYCLE else -1
+        s["crop_mode"] = kb.CROP_CYCLE[(cur_idx + 1) % len(kb.CROP_CYCLE)]
     elif key == "o":
         s["cam_top"] = not s["cam_top"]
     elif key == "c":

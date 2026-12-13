@@ -177,6 +177,6 @@ class TestV124ContextAndHooks(unittest.TestCase):
             layout="full_retention",
         )
         self.assertIn("vstack=inputs=2", graph)
-        self.assertIn("chromakey=0x14C832", graph)
+        self.assertIn("colorkey=0x14C832", graph)
         self.assertIn("ass=", graph)
         self.assertEqual(graph.count("[vout]"), 1)

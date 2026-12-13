@@ -102,7 +102,9 @@ class TestTimedFilter(unittest.TestCase):
                             "blur", "libx264", self.BANNER)
         self.assertIn("-stream_loop", cmd)
         graph = cmd[cmd.index("-filter_complex") + 1]
-        self.assertNotIn("setpts", graph)
+        # В loop-режиме нет сдвига старта баннера; обычный setpts=PTS-STARTPTS
+        # для синхронизации потока теперь допустим.
+        self.assertNotIn("setpts=PTS-STARTPTS+", graph)
         self.assertNotIn("enable=", graph)
 
 

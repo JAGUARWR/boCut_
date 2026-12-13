@@ -224,7 +224,10 @@ export const WysiwygPreview: React.FC<Props> = ({
             />
           ) : showRetention ? (() => {
             const splitHasWebcam =
-              config.crop_mode === "split" && Boolean(config.webcam_locked);
+              (config.crop_mode === "split" ||
+                config.crop_mode === "webcam_retention" ||
+                config.crop_mode === "webcam_blur") &&
+              Boolean(config.webcam_locked);
             const topPct = !isFullRetention && splitHasWebcam
               ? Math.max(20, Math.min(60, config.cam_pct || 35))
               : 100 - retHeightPct;
@@ -277,7 +280,7 @@ export const WysiwygPreview: React.FC<Props> = ({
             );
           })() : (
             <div className="w-full h-full flex flex-col items-center justify-between p-4 bg-[#18181B]">
-              {config.crop_mode === "split" ? (
+              {config.crop_mode === "split" || config.crop_mode === "webcam_retention" ? (
                 <div className="w-full h-full flex flex-col gap-1 opacity-75">
                   <div
                     className={`w-full rounded-lg border border-dashed border-white/[0.16] bg-violet-950/20 flex items-center justify-center text-[13px] text-[#F4F4F5] ${
@@ -293,7 +296,17 @@ export const WysiwygPreview: React.FC<Props> = ({
                     }`}
                     style={{ height: `${100 - config.cam_pct}%` }}
                   >
-                    Экран / Игра
+                    {config.crop_mode === "webcam_retention" ? "Залипалка" : "Экран / Игра"}
+                  </div>
+                </div>
+              ) : config.crop_mode === "webcam_blur" ? (
+                <div className="relative w-full h-full rounded-lg border border-dashed border-white/[0.12] bg-[#0B0D12] overflow-hidden">
+                  <div className="absolute inset-0 bg-white/[0.05] blur-2xl" />
+                  <div className="absolute inset-x-0 top-[30%] h-[40%] rounded-lg bg-violet-950/30 border border-dashed border-white/[0.16] flex items-center justify-center text-[13px] text-[#F4F4F5]">
+                    Вебка по центру
+                  </div>
+                  <div className="absolute bottom-2 inset-x-0 text-center text-[12.5px] text-slate-500">
+                    Мягкий блюр сверху и снизу
                   </div>
                 </div>
               ) : (

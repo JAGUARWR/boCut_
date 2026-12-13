@@ -28,6 +28,10 @@ from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
+# Единый FPS для всех веток filter_complex: рассинхрон FPS/PTS между
+# основной картинкой, вебкой и залипалкой даёт замирание в конце клипа.
+_RENDER_FPS = 30
+_VIDEO_NORM = f"fps={_RENDER_FPS},setpts=PTS-STARTPTS,setsar=1"
 
 # FFmpeg progress пишет служебные строки в тот же поток, что и ошибки.
 _FFMPEG_PROGRESS_PREFIXES = (
@@ -172,6 +176,122 @@ def split_heights(cam_pct: int) -> tuple[int, int]:
     h_cam = round(HEIGHT * cam_pct / 100 / 2) * 2
     h_cam = max(2, min(HEIGHT - 2, h_cam))
     return h_cam, HEIGHT - h_cam
+
+
+def webcam_crop_rect(
+    region: tuple[float, float, float, float] | list[float],
+    width: int,
+    height: int,
+) -> tuple[int, int, int, int]:
+    """Переводит нормализованный region в пиксельный crop=W:H:X:Y.
+
+    W/H всегда чётные, центр выделенной области сохраняется (с точностью
+    до округления пикселя). Нормализованные координаты не зависят от SAR/DAR,
+    поэтому для кадра после поворота достаточно передать его реальные WxH.
+    """
+    if width < 2 or height < 2:
+        raise ValueError("Некорректный размер кадра")
+    try:
+        x, y, w, h = (float(v) for v in region[:4])
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError("Некорректная область вебки") from exc
+    x = max(0.0, min(1.0, x))
+    y = max(0.0, min(1.0, y))
+    w = max(0.0, min(1.0 - x, w))
+    h = max(0.0, min(1.0 - y, h))
+    if w <= 0 or h <= 0:
+        raise ValueError("Пустая область вебки")
+
+    crop_w = max(2, min(width, int(round(width * w))))
+    crop_h = max(2, min(height, int(round(height * h))))
+    crop_w -= crop_w % 2
+    crop_h -= crop_h % 2
+    crop_w = max(2, crop_w)
+    crop_h = max(2, crop_h)
+
+    center_x = width * (x + w / 2)
+    center_y = height * (y + h / 2)
+    crop_x = int(round(center_x - crop_w / 2))
+    crop_y = int(round(center_y - crop_h / 2))
+    crop_x = max(0, min(width - crop_w, crop_x))
+    crop_y = max(0, min(height - crop_h, crop_y))
+    return crop_w, crop_h, crop_x, crop_y
+
+
+def probe_video_frame_size(ffprobe: str, path: str | Path) -> tuple[int, int] | None:
+    """Реальные размеры кадра после автоповорота FFmpeg (WxH)."""
+    try:
+        proc = run_hidden(
+            [
+                ffprobe, "-v", "error", "-select_streams", "v:0",
+                "-show_entries",
+                "stream=width,height:stream_tags=rotate:stream_side_data=rotation",
+                "-of", "json", str(path),
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+        )
+        data = json.loads(proc.stdout or "{}")
+        stream = (data.get("streams") or [{}])[0]
+        width = int(stream.get("width") or 0)
+        height = int(stream.get("height") or 0)
+        if width <= 0 or height <= 0:
+            return None
+        rotation = (stream.get("tags") or {}).get("rotate")
+        if rotation is None:
+            side = (stream.get("side_data_list") or [{}])[0]
+            rotation = side.get("rotation")
+        try:
+            rotation_deg = int(float(rotation or 0))
+        except (TypeError, ValueError):
+            rotation_deg = 0
+        if abs(rotation_deg) % 180 == 90:
+            width, height = height, width
+        return width, height
+    except Exception:
+        return None
+
+
+def _region_crop_chain(
+    vsrc: str,
+    region: tuple[float, float, float, float] | list[float],
+    source_size: tuple[int, int] | None,
+) -> str:
+    """crop выбранной вебки: точные пиксели при известном размере кадра."""
+    if source_size and source_size[0] > 1 and source_size[1] > 1:
+        cw, ch, cx, cy = webcam_crop_rect(region, int(source_size[0]), int(source_size[1]))
+        return f"{vsrc}crop={cw}:{ch}:{cx}:{cy},"
+    cx, cy, cw, ch = region
+    return f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
+
+
+def _map_region_through_pre_crop(
+    region: tuple[float, float, float, float] | list[float],
+    source_size: tuple[int, int] | None,
+    pre_crop: str | None,
+) -> tuple[tuple[float, float, float, float], tuple[int, int] | None]:
+    """Пересчитывает region, если перед split уже вырезан letterbox."""
+    if not source_size or not pre_crop:
+        return tuple(region), source_size  # type: ignore[return-value]
+    match = re.search(r"crop=(\d+):(\d+):(\d+):(\d+)", pre_crop)
+    if not match:
+        return tuple(region), source_size  # type: ignore[return-value]
+    crop_w, crop_h, crop_x, crop_y = (int(v) for v in match.groups())
+    width, height = source_size
+    if crop_w <= 1 or crop_h <= 1 or crop_w > width or crop_h > height:
+        return tuple(region), source_size  # type: ignore[return-value]
+    x, y, w, h = (float(v) for v in region[:4])
+    left = max(0.0, min(float(crop_w), width * x - crop_x))
+    top = max(0.0, min(float(crop_h), height * y - crop_y))
+    right = max(left, min(float(crop_w), width * (x + w) - crop_x))
+    bottom = max(top, min(float(crop_h), height * (y + h) - crop_y))
+    if right <= left or bottom <= top:
+        return tuple(region), source_size  # type: ignore[return-value]
+    return (
+        left / crop_w,
+        top / crop_h,
+        (right - left) / crop_w,
+        (bottom - top) / crop_h,
+    ), (crop_w, crop_h)
 
 
 def preflight_hardware_encoder(
@@ -506,7 +626,7 @@ def resolve_retention_video_for_clip(
 
 # Режимы кадра, в которых залипалка вообще имеет смысл: полный кадр сверху
 # или вебка сверху. В center/blur/auto залипалка — это утечка старого выбора.
-RETENTION_CAPABLE_MODES = frozenset({"full_retention", "split"})
+RETENTION_CAPABLE_MODES = frozenset({"full_retention", "split", "webcam_retention"})
 
 
 def resolve_retention_settings(
@@ -548,6 +668,7 @@ def build_filter_complex(
     retention_height_pct: int = 50,
     layout: str | None = None,
     uniquify: uniquifier.UniquifyPlan | None = None,
+    source_size: tuple[int, int] | None = None,
 ) -> str:
     """Собирает graph фильтров для кадра 1080x1920."""
     eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
@@ -557,10 +678,41 @@ def build_filter_complex(
         parts.append(f"[0:v]{pre_crop}[v_precrop]")
         vsrc = "[v_precrop]"
 
-    if eff_mode == "full_retention" and retention_video is not None:
+    if eff_mode == "webcam_retention" and retention_video is not None and split is not None and split.region_locked:
+        h_cam, h_bot = split_heights(split.cam_pct)
+        cam_region, cam_size = _map_region_through_pre_crop(split.region, source_size, pre_crop)
+        parts.append(
+            _region_crop_chain(vsrc, cam_region, cam_size)
+            + f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,"
+            f"crop=1080:{h_cam},{_VIDEO_NORM}[cam_ret]"
+        )
+        parts.append(
+            f"[{int(retention_input_idx)}:v]scale=1080:{h_bot}:force_original_aspect_ratio=decrease:flags=bicubic,"
+            f"pad=1080:{h_bot}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,{_VIDEO_NORM}[bot_ret]"
+        )
+        chain = "[cam_ret][bot_ret]vstack=inputs=2:shortest=1"
+        if split.separator:
+            chain += f",drawbox=x=0:y={h_cam - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
+        parts.append(chain + "[base]")
+    elif eff_mode in ("webcam_retention", "webcam_blur") and split is not None and split.region_locked:
+        cam_region, cam_size = _map_region_through_pre_crop(split.region, source_size, pre_crop)
+        parts.append(
+            _region_crop_chain(vsrc, cam_region, cam_size)
+            + f"{_VIDEO_NORM},split=2[wb_bg][wb_fg]"
+        )
+        parts.append(
+            "[wb_bg]scale=1080:1920:force_original_aspect_ratio=increase:flags=bicubic,"
+            "crop=1080:1920,gblur=sigma=24,eq=brightness=-0.06,setsar=1[wb_bg_blur]"
+        )
+        parts.append(
+            "[wb_fg]scale=1080:1200:force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2,setsar=1[wb_fg]"
+        )
+        parts.append("[wb_bg_blur][wb_fg]overlay=(W-w)/2:(H-h)/2:shortest=1[base]")
+    elif eff_mode == "full_retention" and retention_video is not None:
         top_h, bot_h = full_retention_heights(retention_height_pct)
         q_top_h = max(2, (top_h // 4) // 2 * 2)
-        parts.append(f"{vsrc}split=2[fr_bgsrc][fr_fgsrc]")
+        parts.append(f"{vsrc}{_VIDEO_NORM},split=2[fr_bgsrc][fr_fgsrc]")
         parts.append(
             f"[fr_bgsrc]scale=270:{q_top_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
             f"crop=270:{q_top_h},boxblur=5:2,"
@@ -570,15 +722,15 @@ def build_filter_complex(
             f"[fr_fgsrc]scale=1080:{top_h}:force_original_aspect_ratio=decrease:"
             f"force_divisible_by=2,setsar=1[fr_fg]"
         )
-        parts.append("[fr_bg][fr_fg]overlay=(W-w)/2:(H-h)/2[fr_top]")
+        parts.append("[fr_bg][fr_fg]overlay=(W-w)/2:(H-h)/2:shortest=1[fr_top]")
         parts.append(
             f"[{int(retention_input_idx)}:v]scale=1080:{bot_h}:force_original_aspect_ratio=decrease,"
-            f"pad=1080:{bot_h}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[fr_bot]"
+            f"pad=1080:{bot_h}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,{_VIDEO_NORM}[fr_bot]"
         )
-        parts.append("[fr_top][fr_bot]vstack=inputs=2[base]")
+        parts.append("[fr_top][fr_bot]vstack=inputs=2:shortest=1[base]")
     elif eff_mode == "full_retention":
         # Безопасный фолбэк, если залипалка не выбрана или файл отсутствует
-        parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
+        parts.append(f"{vsrc}{_VIDEO_NORM},split=2[bgsrc][fgsrc]")
         parts.append(
             "[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,"
             "crop=270:480,gblur=sigma=5,scale=1080:1920:flags=fast_bilinear,setsar=1[bg]"
@@ -587,14 +739,14 @@ def build_filter_complex(
             "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
             "force_divisible_by=2,setsar=1[fg]"
         )
-        parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
+        parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1[base]")
     elif retention_video is not None:
         # Кроп по cam_box допустим только для реально выбранной/найденной
         # вебки. Иначе дефолтный region (правый нижний угол) утащил бы
         # верхнюю зону в HUD, как это было в v1.3.0.
         cam_split = (
             split
-            if (crop_mode == "split" and split is not None and split.region_locked)
+            if (crop_mode in ("split", "webcam_retention") and split is not None and split.region_locked)
             else None
         )
         if cam_split is not None:
@@ -602,32 +754,34 @@ def build_filter_complex(
         else:
             h_top, h_bot = full_retention_heights(retention_height_pct)
         if cam_split is not None:
-            cx, cy, cw, ch = cam_split.region
+            cam_region, cam_size = _map_region_through_pre_crop(
+                cam_split.region, source_size, pre_crop
+            )
             parts.append(
-                f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-                f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
-                f"crop=1080:{h_top},setsar=1[top_ret]"
+                _region_crop_chain(vsrc, cam_region, cam_size)
+                + f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
+                f"crop=1080:{h_top},{_VIDEO_NORM}[top_ret]"
             )
         else:
             parts.append(
                 f"{vsrc}scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
-                f"crop=1080:{h_top},setsar=1[top_ret]"
+                f"crop=1080:{h_top},{_VIDEO_NORM}[top_ret]"
             )
         parts.append(
             f"[{int(retention_input_idx)}:v]scale=1080:{h_bot}:force_original_aspect_ratio=decrease:flags=bicubic,"
-            f"pad=1080:{h_bot}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[bot_ret]"
+            f"pad=1080:{h_bot}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,{_VIDEO_NORM}[bot_ret]"
         )
-        chain = "[top_ret][bot_ret]vstack=inputs=2"
+        chain = "[top_ret][bot_ret]vstack=inputs=2:shortest=1"
         if cam_split is not None and cam_split.separator:
             chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={cam_split.sep_color}:t=fill"
         parts.append(chain + "[base]")
     elif crop_mode == "split" and split is not None and split.region_locked:
-        cx, cy, cw, ch = split.region
         h_cam, h_scr = split_heights(split.cam_pct)
-        parts.append(f"{vsrc}split=2[v_cam][v_scr]")
+        parts.append(f"{vsrc}{_VIDEO_NORM},split=2[v_cam][v_scr]")
+        cam_region, cam_size = _map_region_through_pre_crop(split.region, source_size, pre_crop)
         parts.append(
-            f"[v_cam]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-            f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,"
+            _region_crop_chain("[v_cam]", cam_region, cam_size)
+            + f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop=1080:{h_cam},setsar=1[cam]"
         )
         parts.append(
@@ -635,7 +789,7 @@ def build_filter_complex(
             f"crop=1080:{h_scr},setsar=1[scr]"
         )
         top, bottom = ("cam", "scr") if split.cam_top else ("scr", "cam")
-        chain = f"[{top}][{bottom}]vstack=inputs=2"
+        chain = f"[{top}][{bottom}]vstack=inputs=2:shortest=1"
         if split.separator:
             h_top = h_cam if split.cam_top else h_scr
             chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
@@ -645,10 +799,10 @@ def build_filter_complex(
         cw, ch = int(crop_path["crop_w"]), int(crop_path["crop_h"])
         parts.append(
             f"{vsrc}crop={cw}:{ch}:x='{x_expr}':y='{y_expr}',"
-            f"scale=1080:1920:flags=bicubic,setsar=1[base]"
+            f"scale=1080:1920:flags=bicubic,{_VIDEO_NORM}[base]"
         )
-    elif crop_mode == "blur" or crop_mode == "auto":
-        parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
+    elif crop_mode == "blur" or crop_mode == "auto" or eff_mode in ("webcam_retention", "webcam_blur"):
+        parts.append(f"{vsrc}{_VIDEO_NORM},split=2[bgsrc][fgsrc]")
         parts.append(
             "[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,"
             "crop=270:480,gblur=sigma=5,scale=1080:1920:flags=fast_bilinear,setsar=1[bg]"
@@ -657,11 +811,11 @@ def build_filter_complex(
             "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
             "force_divisible_by=2,setsar=1[fg]"
         )
-        parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
+        parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1[base]")
     else:
         parts.append(
             f"{vsrc}scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,setsar=1[base]"
+            f"crop=1080:1920,{_VIDEO_NORM}[base]"
         )
 
     if banner is not None:
@@ -674,7 +828,8 @@ def build_filter_complex(
             chain += f",setpts=PTS-STARTPTS+{timed_plan[0]:.3f}/TB"
         elif pause_mode:
             chain += ",setpts=PTS-STARTPTS"
-        chain += f",scale={banner_w}:-2"
+        # Ключ обязан идти ДО scale: иначе масштабирование размывает края
+        # зелёного фона и оставляет зелёную кайму.
         key_filter = banner_utils.build_banner_key_filter(
             banner.key_mode,
             key_color=banner_key_color or banner.key_color or banner_utils.DEFAULT_GREEN_HEX,
@@ -682,7 +837,8 @@ def build_filter_complex(
             blend=banner.key_blend,
         )
         if key_filter:
-            chain += f",{key_filter}"
+            chain += f",{key_filter},format=rgba"
+        chain += f",fps={_RENDER_FPS},scale={banner_w}:-2,format=rgba"
         if pause_mode and timed_plan is not None:
             _b_dur = max(0.2, float(timed_plan[1]) - float(timed_plan[0]))
             chain += f",trim=0:{_b_dur:.3f},setpts=PTS-STARTPTS"
@@ -716,6 +872,13 @@ def build_filter_complex(
             if timed_plan is not None:
                 overlay += (f":eof_action=pass:enable='between(t,{timed_plan[0]:.3f},"
                             f"{timed_plan[1]:.3f})'")
+            else:
+                # Видео-баннер зациклен (-stream_loop -1): не даём ему
+                # остановить основной клип. Статичный PNG не трогаем:
+                # у него один кадр, shortest=1 обрезал бы весь клип.
+                ext = Path(banner.path).suffix.lower()
+                if ext in (".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif"):
+                    overlay += ":shortest=1"
             parts.append(f"{overlay}{out_label}")
         last = "[ov]"
     else:
@@ -955,6 +1118,14 @@ def build_command(
     pause_mode = bool(timed_plan is not None and banner is not None and banner.pause_video)
     banner_dur = max(0.2, float(timed_plan[1]) - float(timed_plan[0])) if pause_mode and timed_plan else 0.0
 
+    source_size = (
+        probe_video_frame_size(ffprobe, input_path)
+        if crop_mode in ("split", "webcam_retention", "webcam_blur")
+        and split is not None
+        and split.region_locked
+        else None
+    )
+
     graph = build_filter_complex(
         crop_mode, banner, subtitles, fonts_dir,
         crop_path, split, timed_plan,
@@ -966,6 +1137,7 @@ def build_command(
         retention_height_pct=retention_height_pct,
         layout=layout,
         uniquify=plan,
+        source_size=source_size,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
     cens_list = normalize_censor_intervals(censor_intervals, segment.duration)
@@ -973,9 +1145,14 @@ def build_command(
     a_spec = f"0:a:{int(audio_stream_index)}" if audio_stream_index is not None else "0:a"
     a_spec_opt = f"{a_spec}?"
 
+    # aresample=async=1:first_pts=0 выравнивает старт звука по нулю и
+    # подтягивает расхождения PTS после input-seek, из-за которых звук
+    # уходил вперёд картинки на последних секундах клипа.
+    _async_audio = "aresample=async=1:first_pts=0"
+
     def _main_audio_filter() -> str:
         base = audio_filter or build_audio_filter(None, segment.duration)
-        return f"{base},{uniq_af}" if uniq_af else base
+        return f"{base},{uniq_af},{_async_audio}" if uniq_af else f"{base},{_async_audio}"
 
     if has_censor:
         main_af = _main_audio_filter()
@@ -1062,7 +1239,8 @@ def build_command(
     plain_af = audio_filter or ""
     if uniq_af:
         plain_af = f"{plain_af},{uniq_af}" if plain_af else uniq_af
-    if plain_af and not mix_audio and not has_censor and not pause_mode:
+    plain_af = f"{plain_af},{_async_audio}" if plain_af else _async_audio
+    if not mix_audio and not has_censor and not pause_mode:
         args += ["-af", plain_af]
     base_duration = segment.duration
     out_duration = base_duration + banner_dur
@@ -1074,6 +1252,11 @@ def build_command(
     args += uniquifier.metadata_args(plan)
     args += [
         "-pix_fmt", "yuv420p",
+        # CFR убирает VFR-дыры исходника и замирание последнего кадра, когда
+        # звук ещё идёт. -shortest не даёт бесконечной залипалке растянуть
+        # клип сверх аудиодорожки.
+        "-fps_mode", "cfr",
+        "-shortest",
         # Зацикленный баннер бесконечен: -t ограничивает выход длиной клипа (+ пауза мидролла).
         "-t", f"{out_duration:.3f}",
         "-movflags", uniquifier.movflags(plan),
@@ -1382,7 +1565,7 @@ def render_clips(
         video=retention_video,
     )
     max_seg_dur = max((s.duration for s in segments), default=30.0)
-    if crop_mode == "split" and split is not None and split.region_locked:
+    if crop_mode in ("split", "webcam_retention") and split is not None and split.region_locked:
         _, zone_h = split_heights(split.cam_pct)
     else:
         _, zone_h = full_retention_heights(int(retention_height_pct))

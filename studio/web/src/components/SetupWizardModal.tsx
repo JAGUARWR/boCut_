@@ -37,6 +37,7 @@ import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 import { ColorPalettePicker } from "./ColorPalettePicker";
+import { rangeSummary, validateTimeRange } from "../utils/timeRange";
 
 interface Props {
   open: boolean;
@@ -81,6 +82,16 @@ const FrameGlyph: React.FC<{ mode: string }> = ({ mode }) => (
         <div className="flex-1 rounded-[2px] bg-white/[0.1]" />
         <div className="h-[32%] rounded-[2px] bg-white/[0.22]" />
       </>
+    ) : mode === "webcam_retention" ? (
+      <>
+        <div className="h-[38%] rounded-[2px] bg-white/[0.24]" />
+        <div className="flex-1 rounded-[2px] bg-white/[0.18]" />
+      </>
+    ) : mode === "webcam_blur" ? (
+      <div className="relative flex-1 rounded-[2px] bg-white/[0.08] overflow-hidden">
+        <div className="absolute inset-0 bg-white/[0.05] blur-[2px]" />
+        <div className="absolute inset-x-0 top-[28%] h-[44%] rounded-[2px] bg-white/[0.24]" />
+      </div>
     ) : mode === "blur" ? (
       <div className="flex-1 rounded-[2px] bg-white/[0.06] flex items-center justify-center">
         <div className="h-full w-[62%] rounded-[2px] bg-white/[0.18]" />
@@ -219,7 +230,9 @@ export const SetupWizardModal: React.FC<Props> = ({
     setDraft((prev) => {
       const next = { ...prev, ...p };
       if (p.source_mode === "movies") {
-        if (next.crop_mode === "split") next.crop_mode = "blur";
+        if (next.crop_mode === "split" || next.crop_mode === "webcam_retention" || next.crop_mode === "webcam_blur") {
+          next.crop_mode = "blur";
+        }
         if (!next.movie_split_mode) next.movie_split_mode = "parts";
         if (!next.movie_part_len) next.movie_part_len = 75;
         if (prev.source_mode !== "movies") {
@@ -273,10 +286,16 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   const handleLaunch = async () => {
     setLaunchError("");
-    // «Фулл + залипалка» без выбранного ролика дал бы пустой низ кадра.
+    const rangeError = validateTimeRange(draft.range_start, draft.range_end);
+    if (rangeError) {
+      setStep("slicing");
+      setLaunchError(rangeError);
+      return;
+    }
+    // «Фулл + залипалка» и «Вебка + залипалка» без выбранного ролика дали бы пустой низ кадра.
     if (
       draft.source_mode !== "movies" &&
-      draft.crop_mode === "full_retention" &&
+      (draft.crop_mode === "full_retention" || draft.crop_mode === "webcam_retention") &&
       draft.retention_enabled !== false &&
       !hasRetentionSelection(draft)
     ) {
@@ -348,7 +367,9 @@ export const SetupWizardModal: React.FC<Props> = ({
       case "subs":
         return draft.sub_style || "Выкл";
       case "slicing":
-        return `${draft.clip_len} с · ${draft.ai_count} клипов`;
+        return `${draft.clip_len} с · ${draft.ai_count} клипов${
+          draft.range_start || draft.range_end ? ` · ${rangeSummary(draft.range_start, draft.range_end)}` : ""
+        }`;
       case "uniquify":
         return uniquifyLabel(draft.uniquify_mode || "off");
       default:
@@ -476,7 +497,11 @@ export const SetupWizardModal: React.FC<Props> = ({
                         [
                           ["auto", "Авто", "Умный кроп следит за лицом спикера"],
                           ...(draft.source_mode !== "movies"
-                            ? ([["split", "Вебка + экран", "Верх — вебка, низ — экран или игра"]] as const)
+                            ? ([
+                                ["split", "Вебка + экран", "Верх - вебка, низ - экран или игра"],
+                                ["webcam_retention", "Вебка + залипалка", "Сверху кроп вебки, снизу залипалка"],
+                                ["webcam_blur", "Вебка по центру + блюр", "Вебка по центру, сверху и снизу размытый фон"],
+                              ] as const)
                             : []),
                           ["blur", "Размытый фон", "Весь широкий кадр на размытом фоне"],
                           ["center", "Центр", "Быстрая обрезка по центру"],
@@ -487,8 +512,19 @@ export const SetupWizardModal: React.FC<Props> = ({
                           key={val}
                           type="button"
                           onClick={() => {
+                            const retentionPatch =
+                              val === "webcam_retention"
+                                ? {
+                                    retention_enabled: true,
+                                    retention_preset:
+                                      draft.retention_preset ||
+                                      assets?.retention_presets?.[0]?.id ||
+                                      "",
+                                  }
+                                : {};
                             patch({
                               crop_mode: val,
+                              ...retentionPatch,
                               ...(isRetentionMode(val) ? {} : EMPTY_RETENTION),
                             });
                             if (!isRetentionMode(val)) setPreviewRetention("");
@@ -510,7 +546,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {draft.crop_mode === "split" && draft.source_mode !== "movies" && (
+                  {(draft.crop_mode === "split" ||
+                    draft.crop_mode === "webcam_retention" ||
+                    draft.crop_mode === "webcam_blur") &&
+                    draft.source_mode !== "movies" && (
                     <div className="p-4 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[13px] font-medium text-[#F3F4F6]">Зона веб-камеры</span>
@@ -545,7 +584,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                 type="button"
                                 onClick={() =>
                                   patch({
-                                    crop_mode: "split",
+                                    crop_mode: draft.crop_mode,
                                     webcam_locked: preset.locked,
                                     webcam_region: preset.region,
                                   })
@@ -954,6 +993,46 @@ export const SetupWizardModal: React.FC<Props> = ({
 
               {step === "slicing" && (
                 <div className="space-y-4">
+                  <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-[#F4F4F5]">Диапазон нарезки</span>
+                      <span className="text-[12.5px] text-[#9CA3AF]">Пусто - всё видео</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1">
+                        <span className="block text-[12.5px] text-[#9CA3AF]">Начало</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={String(draft.range_start ?? "")}
+                          placeholder="00:00:00"
+                          onChange={(e) => patch({ range_start: e.target.value })}
+                          className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] tabular-nums placeholder:text-[#52525B]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="block text-[12.5px] text-[#9CA3AF]">Конец</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={String(draft.range_end ?? "")}
+                          placeholder="01:00:00"
+                          onChange={(e) => patch({ range_end: e.target.value })}
+                          className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] tabular-nums placeholder:text-[#52525B]"
+                        />
+                      </label>
+                    </div>
+                    <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                      Обрабатывается только этот отрезок: Whisper, AI/E5 и рендер работают быстрее.
+                      Формат ЧЧ:ММ:СС, ММ:СС или секунды.
+                    </p>
+                    {validateTimeRange(draft.range_start, draft.range_end) && (
+                      <p className="text-[12.5px] text-[#E57373]">
+                        {validateTimeRange(draft.range_start, draft.range_end)}
+                      </p>
+                    )}
+                  </div>
+
                   {draft.source_mode === "movies" ? (
                     <div className="grid grid-cols-2 gap-4">
                       <div className="col-span-2 flex gap-2">
@@ -1381,6 +1460,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       {(
                         [
                           ["Кадр", cropModeLabel(draft.crop_mode)],
+                          ["Диапазон", rangeSummary(draft.range_start, draft.range_end)],
                           [
                             "Моменты",
                             (draft.search_engine || "smart") === "ai"

@@ -23,6 +23,7 @@ from core import (
     runtime,
     source_cache,
     splitter,
+    time_range,
     transcriber,
     webcam_detect,
 )
@@ -46,6 +47,33 @@ def _project_out_dir(proj: dict) -> Path:
 
 def _project_clips_dir(proj: dict) -> Path:
     return paths.resolve_project_clips_dir(_project_out_dir(proj))
+
+
+def _project_range_bounds(proj: dict) -> tuple[float | None, float | None]:
+    cfg = proj.get("config") or {}
+    try:
+        return time_range.normalize_time_range(cfg.get("range_start"), cfg.get("range_end"))
+    except (TypeError, ValueError):
+        return None, None
+
+
+def _prepare_range_checkpoint(
+    cp: dict,
+    cfg_range: tuple[float | None, float | None],
+) -> tuple[dict, bool, bool]:
+    """Сбрасывает чекпоинт при смене диапазона и проставляет range metadata."""
+    had_cp = bool(cp)
+    mismatch = False
+    if cp and (cp.get("range_start"), cp.get("range_end")) != cfg_range:
+        cp = {}
+        had_cp = False
+        mismatch = True
+    if had_cp or cfg_range != (None, None):
+        cp["range_start"], cp["range_end"] = cfg_range
+    else:
+        cp.pop("range_start", None)
+        cp.pop("range_end", None)
+    return cp, had_cp, mismatch
 
 
 def _project_work_dir(project_id: str, proj: dict | None = None) -> Path:
@@ -116,9 +144,13 @@ def _build_clip_ass(
     top_badge: str | None = None,
     timed_plan: tuple[float, float] | None = None,
     hook_text_override: str | None = None,
+    clip_hook_text: str | None = None,
 ) -> tuple[Path | None, Path | None]:
     """Собирает ASS-файл для одного клипа из сохранённых words_json без повторного Whisper."""
-    eff_hook_text = (hook_text_override if hook_text_override is not None else "").strip() or job_cfg.hook_text.strip()
+    explicit_hook = (hook_text_override or "").strip()
+    manual_hook = job_cfg.hook_text.strip()
+    ai_hook = (clip_hook_text or "").strip()
+    eff_hook_text = explicit_hook or manual_hook or ai_hook
     hook_cfg = (
         {
             "enabled": True,
@@ -254,7 +286,11 @@ def _maybe_autodetect_split(
     ffmpeg: str,
 ) -> tuple[float, float, float, float] | None:
     """Если включён split без зафиксированной вебки — пробует найти её локально до рендера."""
-    if not (job_cfg.crop_mode == "split" and job_cfg.split is not None and job_cfg.auto_detect_webcam):
+    if not (
+        job_cfg.crop_mode in ("split", "webcam_retention", "webcam_blur")
+        and job_cfg.split is not None
+        and job_cfg.auto_detect_webcam
+    ):
         return None
     if not src_media.is_file():
         return None
@@ -1151,17 +1187,6 @@ class JobManager:
             clips_dir.mkdir(parents=True, exist_ok=True)
             work_dir = _project_work_dir(project_id, proj)
             work_dir.mkdir(parents=True, exist_ok=True)
-            with self._cond:
-                is_resume = bool(self._resume_flags.pop(key, False)) or bool(proj.get("checkpoint"))
-            cp = dict(proj.get("checkpoint") or {})
-            if not cp.get("downloaded") and proj.get("source_media_path"):
-                sm = Path(str(proj["source_media_path"]))
-                if sm.is_file() and sm.stat().st_size > 0 and not sm.name.endswith((".part", ".ytdl")):
-                    cp["downloaded"] = True
-                    cp["media_path"] = str(sm)
-            if cp.get("transcribed") and not cp.get("words"):
-                cp["words"] = self.db.get_project_transcript(project_id)
-
             job_cfg = build_job_config(
                 proj["source_url_or_path"],
                 proj["config"],
@@ -1169,6 +1194,22 @@ class JobManager:
                 out_dir,
             )
             job_cfg.clips_dir = clips_dir
+            cfg_range = (job_cfg.range_start, job_cfg.range_end)
+            with self._cond:
+                resume_flag = bool(self._resume_flags.pop(key, False))
+            cp = dict(proj.get("checkpoint") or {})
+            cp, had_cp, range_mismatch = _prepare_range_checkpoint(cp, cfg_range)
+            if range_mismatch:
+                resume_flag = False
+            is_resume = resume_flag or had_cp
+            if not range_mismatch and not cp.get("downloaded") and proj.get("source_media_path"):
+                sm = Path(str(proj["source_media_path"]))
+                if sm.is_file() and sm.stat().st_size > 0 and not sm.name.endswith((".part", ".ytdl")):
+                    cp["downloaded"] = True
+                    cp["media_path"] = str(sm)
+            if cp.get("transcribed") and not cp.get("words"):
+                cp["words"] = self.db.get_project_transcript(project_id)
+
             self._append_log(
                 project_id,
                 "Возобновление нарезки с сохранённого чекпоинта…" if is_resume else "Запуск задачи нарезки…",
@@ -1918,11 +1959,41 @@ class JobManager:
         cancel_event: threading.Event | None = None,
         status_cb=None,
     ) -> Path:
+        range_start, range_end = _project_range_bounds(proj)
+        cp = proj.get("checkpoint") or {}
+        range_trimmed = bool(cp.get("range_trimmed"))
+        work_dir = _project_work_dir(proj["id"], proj)
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        def _cut_range(path: Path, target_name: str = "restored_range_source.mp4") -> Path:
+            return downloader.cut_local_section(
+                path,
+                work_dir / target_name,
+                range_start or 0.0,
+                range_end,
+                Path(sysinfo.ffmpeg).parent,
+                cancel_event=cancel_event,
+            )
+
+        def _maybe_cut(path: Path) -> Path:
+            if range_start is not None and not range_trimmed:
+                if status_cb:
+                    status_cb("Подготовка источника в границах выбранного диапазона.")
+                restored = _cut_range(path)
+                cp_state = dict(proj.get("checkpoint") or {})
+                cp_state["range_trimmed"] = True
+                self.db.update_project(proj["id"], checkpoint=cp_state, source_media_path=str(restored))
+                return restored
+            return path
+
         raw_src_media = str(proj.get("source_media_path") or "").strip()
         if raw_src_media:
             p = Path(raw_src_media)
             if p.is_file() and p.stat().st_size > 0 and processor.has_video_stream(sysinfo.ffprobe, p):
-                return p
+                restored = _maybe_cut(p)
+                if restored != p:
+                    self.db.update_project(proj["id"], source_media_path=str(restored))
+                return restored
 
         src_url_or_path = str(proj.get("source_url_or_path") or "").strip()
         cached = source_cache.find_cached_video_for_project(
@@ -1930,8 +2001,9 @@ class JobManager:
             src_url_or_path,
         )
         if cached is not None:
-            self.db.update_project(proj["id"], source_media_path=str(cached))
-            return cached
+            restored = _maybe_cut(cached)
+            self.db.update_project(proj["id"], source_media_path=str(restored))
+            return restored
 
         # Совместимость со старыми проектами: исходник внутри projects/<name>/source/
         work_dir = _project_work_dir(proj["id"], proj)
@@ -1943,13 +2015,17 @@ class JobManager:
                 ]
                 if cands:
                     chosen = max(cands, key=lambda f: f.stat().st_size)
-                    self.db.update_project(proj["id"], source_media_path=str(chosen))
-                    return chosen
+                    restored = _maybe_cut(chosen)
+                    self.db.update_project(proj["id"], source_media_path=str(restored))
+                    return restored
 
         is_url = src_url_or_path.lower().startswith(("http://", "https://"))
         if not is_url:
             if src_url_or_path and Path(src_url_or_path).is_file():
-                return Path(src_url_or_path)
+                restored = _maybe_cut(Path(src_url_or_path))
+                if restored != Path(src_url_or_path):
+                    self.db.update_project(proj["id"], source_media_path=str(restored))
+                return restored
             raise FileNotFoundError(f"Исходный локальный файл не найден на диске: {src_url_or_path}")
 
         if status_cb:
@@ -1957,18 +2033,63 @@ class JobManager:
         self._append_log(proj["id"], "Исходник не найден в кэше — восстанавливаю из ссылки…")
         dl_temp = work_dir / "restore_dl"
         dl_temp.mkdir(parents=True, exist_ok=True)
+        job_cfg = build_job_config(src_url_or_path, proj.get("config") or {}, sysinfo, _project_out_dir(proj))
+        section_range = None
+        if range_start is not None:
+            section_range = (range_start, range_end if range_end is not None else range_start + 1_000_000_000.0)
+        restored: Path | None = None
         try:
-            job_cfg = build_job_config(src_url_or_path, proj.get("config") or {}, sysinfo, _project_out_dir(proj))
-            restored = downloader.download_video(
-                src_url_or_path,
-                dl_temp,
-                Path(sysinfo.ffmpeg).parent,
-                log=lambda m: self._append_log(proj["id"], m),
-                cancel_event=cancel_event,
-                max_quality=job_cfg.max_quality,
-            )
+            try:
+                restored = downloader.download_video(
+                    src_url_or_path,
+                    dl_temp,
+                    Path(sysinfo.ffmpeg).parent,
+                    log=lambda m: self._append_log(proj["id"], m),
+                    cancel_event=cancel_event,
+                    max_quality=job_cfg.max_quality,
+                    section_range=section_range,
+                )
+            except DownloadCancelled:
+                raise
+            except Exception as exc:
+                if section_range is None:
+                    raise
+                self._append_log(
+                    proj["id"],
+                    f"Не удалось скачать диапазон ({exc}) — качаю полный источник и режу локально.",
+                )
+                restored = downloader.download_video(
+                    src_url_or_path,
+                    dl_temp,
+                    Path(sysinfo.ffmpeg).parent,
+                    log=lambda m: self._append_log(proj["id"], m),
+                    cancel_event=cancel_event,
+                    max_quality=job_cfg.max_quality,
+                    use_cache=False,
+                )
+                restored = _cut_range(restored, "restored_full_range.mp4")
+            if range_start is not None and range_end is not None and restored.is_file():
+                expected = max(0.1, range_end - range_start)
+                actual = splitter.probe_duration(sysinfo.ffprobe, restored)
+                if actual > expected + 30.0:
+                    self._append_log(
+                        proj["id"],
+                        "yt-dlp вернул полный источник вместо диапазона — обрезаю локально.",
+                    )
+                    restored = _cut_range(restored, "restored_full_range.mp4")
+            if restored.is_relative_to(dl_temp):
+                target = work_dir / "restored_source.mp4"
+                target.unlink(missing_ok=True)
+                shutil.move(str(restored), str(target))
+                restored = target
         finally:
             shutil.rmtree(dl_temp, ignore_errors=True)
+        if restored is None or not restored.is_file():
+            raise RuntimeError("Не удалось восстановить исходник для перерендера")
+        if range_start is not None:
+            cp_state = dict(proj.get("checkpoint") or {})
+            cp_state["range_trimmed"] = True
+            self.db.update_project(proj["id"], checkpoint=cp_state)
         cache_key = source_cache.canonical_source_key(src_url_or_path)
         self.db.update_project(
             proj["id"],
@@ -2039,7 +2160,8 @@ class JobManager:
             dl_dir = work_dir / f"section_restore_{clip_idx:03d}"
             dl_dir.mkdir(parents=True, exist_ok=True)
             job_cfg = build_job_config(src_url, proj.get("config") or {}, sysinfo, _project_out_dir(proj))
-            sec_ranges = [(c_start, max(c_start + 1.0, c_end))]
+            range_offset = float(job_cfg.range_start or 0.0)
+            sec_ranges = [(c_start + range_offset, max(c_start + 1.0, c_end) + range_offset)]
             downloaded = downloader.download_sections(
                 url=src_url,
                 temp_dir=dl_dir,
@@ -2081,7 +2203,8 @@ class JobManager:
             for k in (
                 "crop_mode", "layout", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
-                "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
+                "banner_key_mode", "banner_bg_mode", "banner_key_color",
+                "banner_key_similarity", "banner_key_blend",
                 "banner_pause_video", "banner_pause_at_sec", "banner_duck", "banner_audio_volume",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
                 "sub_color", "sub_accent_color", "sub_outline_color",
@@ -2222,7 +2345,8 @@ class JobManager:
                 time_offset=time_offset,
                 top_badge=top_badge_arg,
                 timed_plan=timed_plans[0] if timed_plans else None,
-                hook_text_override=str(merged_ov.get("hook_text") or clip.get("hook_text") or ""),
+                hook_text_override=None,
+                clip_hook_text=str(clip.get("hook_text") or ""),
             )
             self._append_log(
                 proj["id"],

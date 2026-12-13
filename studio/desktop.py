@@ -46,6 +46,33 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+_APP_MUTEX_HANDLE: int | None = None
+
+
+def _acquire_app_mutex() -> None:
+    """Держит Windows mutex для Inno Setup AppMutex во время работы GUI."""
+    global _APP_MUTEX_HANDLE
+    if sys.platform != "win32" or _APP_MUTEX_HANDLE is not None:
+        return
+    try:
+        handle = ctypes.windll.kernel32.CreateMutexW(None, False, "boCutStudioAppMutex")
+        if handle:
+            _APP_MUTEX_HANDLE = int(handle)
+    except Exception:
+        _APP_MUTEX_HANDLE = None
+
+
+def _release_app_mutex() -> None:
+    global _APP_MUTEX_HANDLE
+    if _APP_MUTEX_HANDLE is None:
+        return
+    try:
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(_APP_MUTEX_HANDLE))
+    except Exception:
+        pass
+    _APP_MUTEX_HANDLE = None
+
+
 def _enable_dpi_awareness() -> None:
     """Сообщает Windows, что окно само учитывает DPI (иначе рабочая область занижена)."""
     if not sys.platform.startswith("win"):
@@ -714,6 +741,7 @@ def main() -> None:
         return
 
     log_path = _setup_logging()
+    _acquire_app_mutex()
     try:
         runtime.ensure_user_data_ready()
         if not _has_webview2_runtime():
@@ -803,12 +831,25 @@ def main() -> None:
         js_api.bind(window)
 
         def _shutdown_for_update() -> None:
-            """Мягкий выход после запуска установщика обновления."""
+            """Снимает окно/иконку, останавливает дочерние процессы и сервер."""
+            jobs_mgr = getattr(fastapi_app.state, "jobs", None)
+            if jobs_mgr is not None and hasattr(jobs_mgr, "stop_all_active_processes"):
+                try:
+                    jobs_mgr.stop_all_active_processes()
+                except Exception:
+                    pass
+            bot_proc = getattr(fastapi_app.state, "bot_proc", None)
+            if bot_proc is not None and bot_proc.poll() is None:
+                try:
+                    bot_proc.terminate()
+                except Exception:
+                    pass
             server.should_exit = True
             try:
                 window.destroy()
             except Exception:
                 pass
+            _release_app_mutex()
 
         fastapi_app.state.shutdown_cb = _shutdown_for_update
         try:
@@ -843,6 +884,7 @@ def main() -> None:
                     bot_proc.terminate()
                 except Exception:
                     pass
+            _release_app_mutex()
     except Exception as exc:
         tb = traceback.format_exc()
         logging.getLogger("studio").error("Критическая ошибка Studio:\n%s", tb)

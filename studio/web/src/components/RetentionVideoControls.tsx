@@ -264,7 +264,7 @@ export function RetentionVideoControls({
         </div>
       )}
 
-      {selectedList.length > 0 && (
+      {cropMode !== "webcam_retention" && selectedList.length > 0 && (
         <div className="space-y-1.5 pt-1">
           <div className="flex items-center justify-between text-[13px] text-[#A1A1AA]">
             <span>Высота залипалки</span>
@@ -286,8 +286,14 @@ export function RetentionVideoControls({
         </div>
       )}
 
+      {cropMode === "webcam_retention" && selectedList.length > 0 && (
+        <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+          Высота залипалки задаётся пропорцией зоны вебки (cam_pct), ползунок высоты для этого режима не используется.
+        </p>
+      )}
+
       {err && <div className="text-[13px] text-[#E57373] leading-relaxed">{err}</div>}
-      {cropMode === "full_retention" && selectedList.length === 0 && (
+      {(cropMode === "full_retention" || cropMode === "webcam_retention") && selectedList.length === 0 && (
         <div className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
           Для раскладки «Фулл + залипалка» выберите хотя бы один ролик, иначе низ кадра останется пустым.
         </div>

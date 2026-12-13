@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.6.1"
+  #define AppVersion "1.7.0"
 #endif
 ; Пути параметризованы, чтобы один и тот же сценарий использовался и в CI
 ; (PyInstaller: dist\boCut Studio), и в локальной Nuitka-сборке
@@ -24,8 +24,13 @@ AppVersion={#AppVersion}
 AppVerName=boCut Studio v{#AppVersion}
 AppPublisher=boCut
 DefaultDirName={code:GetDefaultInstallDir}
+UsePreviousAppDir=yes
 DefaultGroupName=boCut Studio
 DisableProgramGroupPage=yes
+AppMutex=boCutStudioAppMutex
+CloseApplications=force
+CloseApplicationsFilter=*.exe
+RestartApplications=yes
 LicenseFile=..\LICENSE
 ; Установка «для себя» без UAC остаётся по умолчанию (аудит M-6): смена на admin
 ; сломала бы бесправную установку. Цена решения — vc_redist может не установиться,

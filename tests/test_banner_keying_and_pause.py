@@ -30,8 +30,8 @@ class TestBannerKeyingAndPause(unittest.TestCase):
             processor.BannerSettings(path="b.mp4", key_mode="green", key_color="0x14C832"),
             banner_key_color="0x14C832",
         )
-        self.assertIn("chromakey=0x14C832", g_green)
-        self.assertIn("despill=type=green", g_green)
+        self.assertIn("colorkey=0x14C832", g_green)
+        self.assertIn("format=rgba,colorkey=", g_green)
 
         g_black = processor.build_filter_complex(
             "center",
@@ -277,8 +277,8 @@ class TestBannerKeyingAndPause(unittest.TestCase):
             ),
             banner_key_color="0x14C832",
         )
-        self.assertIn("chromakey=0x14C832:0.110:0.040", g_green)
-        self.assertIn("despill=type=green", g_green)
+        self.assertIn("colorkey=0x14C832:0.110:0.040", g_green)
+        self.assertIn("format=rgba,colorkey=", g_green)
 
     def test_filter_graph_custom_lumakey_sliders(self) -> None:
         g_black = processor.build_filter_complex(

@@ -1,12 +1,29 @@
 """Утилиты для качественного удаления фона баннеров и автоопределения оттенка."""
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
 from utils.system_check import run_hidden
 
 DEFAULT_GREEN_HEX = "0x00B140"
+_HEX_COLOR_RE = re.compile(r"^(?:#|0x|0X)?([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$")
+
+
+def normalize_key_color(value: str | None, default: str = DEFAULT_GREEN_HEX) -> str:
+    """Приводит цвет хромакея к виду FFmpeg 0xRRGGBB.
+
+    Понимает ``#00B140``, ``00B140``, ``0x00b140`` и ``0X00B140``.
+    Неизвестное значение заменяется на безопасный зелёный по умолчанию.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return default
+    match = _HEX_COLOR_RE.match(raw)
+    if not match:
+        return default
+    return f"0x{match.group(1).upper()}"
 
 
 def normalize_bg_mode(mode: str | None) -> str:
@@ -115,13 +132,11 @@ def build_banner_key_filter(
     bld = max(0.0, min(0.50, float(blend)))
 
     if mode == "green":
-        # YUV chromakey + despill убирает зелёный рефлекс + отсечение остаточного шума альфы
-        return (
-            f"format=yuva420p,"
-            f"chromakey={key_color}:{sim:.3f}:{bld:.3f},"
-            f"despill=type=green:mix=0.5:expand=0,"
-            f"lut=a='if(lt(val\\,20)\\,0\\,val)'"
-        )
+        # colorkey работает в RGB и сохраняет альфу. Вызывающий код обязан
+        # поставить format=rgba до ключа и после него, чтобы scale/overlay не
+        # пересэмплировали картинку в YUV и не потеряли прозрачность.
+        color = normalize_key_color(key_color)
+        return f"colorkey={color}:{sim:.3f}:{bld:.3f}"
 
     if mode == "black":
         return f"format=yuva420p,lumakey=threshold={sim:.3f}:tolerance={bld:.3f}"

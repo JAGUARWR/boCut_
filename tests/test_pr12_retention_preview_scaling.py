@@ -22,8 +22,9 @@ def test_full_retention_38pct_uses_decrease_and_pad_no_crop() -> None:
 
     assert (
         f"[1:v]scale=1080:{ret_h}:force_original_aspect_ratio=decrease,"
-        f"pad=1080:{ret_h}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[fr_bot]"
+        f"pad=1080:{ret_h}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,"
     ) in graph
+    assert "[fr_bot]" in graph
     assert f"crop=1080:{ret_h}" not in graph
     assert f"scale=1080:{ret_h}:force_original_aspect_ratio=increase" not in graph
 
@@ -38,11 +39,13 @@ def test_non_full_retention_mode_applies_retention_height_pct() -> None:
         retention_height_pct=38,
     )
 
-    assert f"scale=1080:{top_h}:force_original_aspect_ratio=increase:flags=bicubic,crop=1080:{top_h},setsar=1[top_ret]" in graph
+    assert f"scale=1080:{top_h}:force_original_aspect_ratio=increase:flags=bicubic,crop=1080:{top_h}," in graph
+    assert "[top_ret]" in graph
     assert (
         f"[1:v]scale=1080:{ret_h}:force_original_aspect_ratio=decrease:flags=bicubic,"
-        f"pad=1080:{ret_h}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[bot_ret]"
+        f"pad=1080:{ret_h}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,"
     ) in graph
+    assert "[bot_ret]" in graph
     assert f"crop=1080:{ret_h}" not in graph
 
 
