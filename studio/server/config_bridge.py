@@ -5,17 +5,27 @@ import os
 from pathlib import Path
 from typing import Any
 
-from core import hardware, paths, retention_bg
+from core import hardware, paths, retention_bg, time_range
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
 from utils import env_file
 
 _UNIQUIFY_MODES = ("off", "light", "light_no_zoom")
+_UI_SCALES = (0.8, 0.9, 1.0, 1.1, 1.2)
 
 
 def normalize_uniquify_mode(value: Any) -> str:
     raw = str(value or "off").strip().lower()
     return raw if raw in _UNIQUIFY_MODES else "off"
+
+
+def normalize_ui_scale(value: Any) -> str:
+    try:
+        num = float(str(value).strip())
+    except (TypeError, ValueError):
+        num = 1.0
+    best = min(_UI_SCALES, key=lambda option: abs(option - num))
+    return f"{best:g}"
 
 
 def _default_uniquify_mode() -> str:
@@ -30,6 +40,8 @@ def default_studio_config() -> dict:
         "smart_fill_mode": "strict",        # strict | fill
         "clip_len": 45.0,
         "timecodes": "00:01:10-00:01:55\n00:03:00-00:03:45",
+        "range_start": None,
+        "range_end": None,
         "ai_count": 5,
         "hybrid": True,
         "crop_mode": "blur",                # center | blur | auto | split | full_retention
@@ -84,6 +96,7 @@ def default_studio_config() -> dict:
         "banner_scale": 60,
         "banner_key_mode": "off",           # off | green | black (legacy)
         "banner_bg_mode": "",               # "" -> inherits banner_key_mode, or none | green | black | black_screen
+        "banner_key_color": "",             # пусто = автоопределение по углам баннера
         "banner_key_similarity": 0.22,
         "banner_key_blend": 0.08,
         "banner_pause_video": None,         # None = auto (True для timed с озвучкой)
@@ -169,6 +182,10 @@ def _normalize_retention(cfg: dict) -> dict:
     не был пустым.
     """
     enabled = _as_bool(cfg.get("retention_enabled"), False)
+    crop_mode = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
+    if crop_mode == "webcam_retention":
+        # Режим без залипалки не имеет смысла — включаем её принудительно.
+        enabled = True
     cfg["retention_enabled"] = bool(enabled)
     raw = cfg.get("retention_videos")
     videos = [str(v).strip() for v in raw if str(v or "").strip()] if isinstance(raw, (list, tuple)) else []
@@ -183,7 +200,7 @@ def _normalize_retention(cfg: dict) -> dict:
         cfg["retention_videos"] = []
         cfg["retention_video"] = ""
         return cfg
-    if cfg.get("crop_mode") == "full_retention" and not videos:
+    if crop_mode in ("full_retention", "webcam_retention") and not videos:
         preset = preset or DEFAULT_RETENTION_PRESET
         videos = [preset]
     cfg["retention_preset"] = preset
@@ -286,12 +303,14 @@ def build_banner_settings(cfg: dict) -> BannerSettings | None:
                 pause_at_sec = parsed_pa
         except (TypeError, ValueError):
             pause_at_sec = None
+    key_color = str(cfg.get("banner_key_color") or "").strip() or None
     return BannerSettings(
         path=str(bpath),
         position="center",
         offset_y=offset_y,
         scale_pct=max(10, min(100, int(cfg.get("banner_scale", 60)))),
         key_mode=bg_mode,
+        key_color=key_color,
         key_similarity=max(0.01, min(0.80, float(cfg.get("banner_key_similarity", 0.22)))),
         key_blend=max(0.0, min(0.50, float(cfg.get("banner_key_blend", 0.08)))),
         pause_video=pause_video,
@@ -308,6 +327,10 @@ def _normalize_crop_mode(raw: Any, layout_raw: Any = None) -> str:
         return "full_retention"
     if val in ("split", "split_cam", "webcam", "webcam_split", "вебка", "вебка + экран"):
         return "split"
+    if val in ("webcam_retention", "webcam+retention", "вебка + залипалка"):
+        return "webcam_retention"
+    if val in ("webcam_blur", "webcam_center_blur", "вебка по центру + блюр"):
+        return "webcam_blur"
     if val in ("auto", "smart", "face"):
         return "auto"
     if val in ("center", "centre"):
@@ -316,7 +339,11 @@ def _normalize_crop_mode(raw: Any, layout_raw: Any = None) -> str:
 
 
 def build_split_settings(cfg: dict) -> SplitSettings | None:
-    if _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout")) != "split":
+    if _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout")) not in (
+        "split",
+        "webcam_retention",
+        "webcam_blur",
+    ):
         return None
     reg = cfg.get("webcam_region") or [0.69, 0.66, 0.30, 0.33]
     if not isinstance(reg, (list, tuple)) or len(reg) != 4:
@@ -353,10 +380,18 @@ def build_job_config(
 
     is_movies = pipeline_source_mode == "movies"
     crop_mode_raw = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
-    if is_movies and crop_mode_raw == "split":
+    if is_movies and crop_mode_raw in ("split", "webcam_retention", "webcam_blur"):
         crop_mode_raw = "blur"
+    try:
+        range_start, range_end = time_range.normalize_time_range(
+            cfg.get("range_start"), cfg.get("range_end")
+        )
+    except ValueError as exc:
+        raise ValueError(f"Некорректный диапазон нарезки: {exc}") from exc
 
     retention_enabled = bool(_as_bool(cfg.get("retention_enabled"), True))
+    if crop_mode_raw == "webcam_retention":
+        retention_enabled = True
     ret_raw = str(cfg.get("retention_preset") or "").strip()
     retention_preset = (
         ret_raw
@@ -488,6 +523,8 @@ def build_job_config(
         smart_fill_mode=str(cfg.get("smart_fill_mode") or "strict").lower(),
         clip_len=float(cfg.get("clip_len") or 45.0),
         timecodes=str(cfg.get("timecodes") or ""),
+        range_start=range_start,
+        range_end=range_end,
         crop_mode=crop_mode_raw,
         banner=build_banner_settings(cfg),
         out_dir=out_dir,
@@ -540,7 +577,11 @@ def build_job_config(
         hook_uppercase=bool(cfg.get("hook_uppercase", False)),
         source_mode=pipeline_source_mode,
         split=split_settings,
-        auto_detect_webcam=(not is_movies and crop_mode_raw == "split" and not bool(cfg.get("webcam_locked"))),
+        auto_detect_webcam=(
+            not is_movies
+            and crop_mode_raw in ("split", "webcam_retention", "webcam_blur")
+            and not bool(cfg.get("webcam_locked"))
+        ),
         banner_mode=str(cfg.get("banner_mode") or "loop"),
         banner_duck_volume=max(0.0, min(1.0, float(cfg.get("banner_duck", 0.20)))),
         banner_audio_volume=max(0.0, min(2.0, float(cfg.get("banner_audio_volume", 1.0)))),
@@ -641,6 +682,7 @@ _PLAIN_KEYS = (
     "UNIQUIFY_MODE_DEFAULT",
     "AI_ENABLED",
     "AI_PROXY_URL",
+    "UI_SCALE",
     "FORCE_CPU_RENDER",
 )
 
@@ -673,6 +715,8 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     if not out.get("WHISPER_BACKEND"):
         out["WHISPER_BACKEND"] = "auto"
     out["UNIQUIFY_MODE_DEFAULT"] = normalize_uniquify_mode(out.get("UNIQUIFY_MODE_DEFAULT"))
+    raw_ui_scale = str(out.get("UI_SCALE") or "").strip()
+    out["UI_SCALE"] = normalize_ui_scale(raw_ui_scale) if raw_ui_scale else ""
     ai_enabled = str(out.get("AI_ENABLED") or "").strip().lower()
     out["AI_ENABLED"] = "0" if ai_enabled in ("0", "false", "no", "off") else "1"
     from core.ai_assistant import DEFAULT_AI_PROXY_URL, normalize_proxy_url
@@ -706,6 +750,8 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
                 val = hardware.normalize_performance_mode(val)
             elif key == "UNIQUIFY_MODE_DEFAULT":
                 val = normalize_uniquify_mode(val)
+            elif key == "UI_SCALE":
+                val = normalize_ui_scale(val)
             elif key == "AI_ENABLED":
                 val = "0" if val.lower() in ("0", "false", "no", "off") else "1"
             elif key == "FORCE_CPU_RENDER":
@@ -735,7 +781,12 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
             "UNIQUIFY_MODE_DEFAULT",
             "AI_ENABLED",
             "AI_PROXY_URL",
+            "UI_SCALE",
             "FORCE_CPU_RENDER",
+            # Бот запускается дочерним процессом из этого же процесса:
+            # токен и ID должны быть в os.environ сразу после Save.
+            "TG_BOT_TOKEN",
+            "TG_ALLOWED_USER_IDS",
         ):
             if env_k in updates:
                 os.environ[env_k] = updates[env_k]

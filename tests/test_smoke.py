@@ -81,11 +81,11 @@ class TestProcessorCommands(unittest.TestCase):
         banner = BannerSettings(path="b.mp4", position="top", offset_y=60,
                                 scale_pct=50, key_mode="green")
         graph = build_filter_complex("center", banner)
-        self.assertIn("chromakey=0x00B140:0.220:0.080", graph)
-        self.assertIn("despill=type=green", graph)
+        self.assertIn("colorkey=0x00B140:0.220:0.080", graph)
+        self.assertIn("format=rgba,colorkey=", graph)
         self.assertIn("scale=540:-2", graph)
         self.assertIn("y=max(220\\,min(60\\,460-h/2))", graph)
-        self.assertIn("[1:v]format=rgba,scale=", graph)
+        self.assertIn("[1:v]format=rgba,", graph)
         self.assertIn(":format=auto", graph)
 
     def test_banner_defaults_top_320_60(self):
@@ -100,7 +100,7 @@ class TestProcessorCommands(unittest.TestCase):
     def test_banner_black_key(self):
         banner = BannerSettings(path="b.mp4", key_mode="black")
         graph = build_filter_complex("center", banner)
-        self.assertIn("[1:v]format=rgba,scale=", graph)
+        self.assertIn("[1:v]format=rgba,", graph)
         self.assertIn("lumakey=threshold=", graph)
         self.assertIn(":format=auto", graph)
 
@@ -722,18 +722,18 @@ class TestSplitFilter(unittest.TestCase):
 
     def test_split_cam_top_filter(self):
         graph = build_filter_complex("split", None, split=self.CFG)
-        self.assertIn("[0:v]split=2[v_cam][v_scr]", graph)
+        self.assertIn("split=2[v_cam][v_scr]", graph)
         self.assertIn("crop=iw*0.3:ih*0.35:iw*0.7:ih*0.65", graph)
         self.assertIn("scale=1080:672:force_original_aspect_ratio=increase:flags=bicubic", graph)
         self.assertIn("scale=1080:1248:force_original_aspect_ratio=increase:flags=bicubic", graph)
-        self.assertIn("[cam][scr]vstack=inputs=2[base]", graph)
+        self.assertIn("[cam][scr]vstack=inputs=2:shortest=1[base]", graph)
         self.assertNotIn("drawbox", graph)
 
     def test_split_cam_bottom_filter(self):
         cfg = SplitSettings(region=(0.01, 0.66, 0.3, 0.33), cam_top=False, cam_pct=40)
         graph = build_filter_complex("split", None, split=cfg)
         h_cam, h_scr = split_heights(40)
-        self.assertIn(f"[scr][cam]vstack=inputs=2[base]", graph)
+        self.assertIn("[scr][cam]vstack=inputs=2:shortest=1[base]", graph)
         self.assertIn(f"scale=1080:{h_cam}:force_original_aspect_ratio=increase", graph)
         self.assertIn(f"scale=1080:{h_scr}:force_original_aspect_ratio=increase", graph)
 
@@ -760,7 +760,7 @@ class TestSplitFilter(unittest.TestCase):
         cmd = build_command("ffmpeg", "in.mp4", splitter.Segment(0, 3), "out.mp4",
                             "split", "libx264", split=self.CFG)
         graph = cmd[cmd.index("-filter_complex") + 1]
-        self.assertIn("[cam][scr]vstack=inputs=2[base]", graph)
+        self.assertIn("[cam][scr]vstack=inputs=2:shortest=1[base]", graph)
         self.assertIn("-map", cmd)
 
 

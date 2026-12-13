@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ClipboardPaste, Crosshair, ImageUp, Link2, Loader2, SkipForward, Wand2, X } from "lucide-react";
 import { api } from "../api";
+import { getUiScale, UI_SCALE_EVENT } from "../utils/uiScale";
 
 interface Props {
   open: boolean;
@@ -41,11 +42,50 @@ export const WebcamPickerModal: React.FC<Props> = ({
   const [error, setError] = useState("");
   const [aspectWarning, setAspectWarning] = useState("");
   const [dropActive, setDropActive] = useState(false);
+  const [imageBox, setImageBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
 
   const boxRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const objectUrlRef = useRef<string | null>(null);
   const dragModeRef = useRef<DragMode | null>(null);
+
+  const measureImageBox = useCallback(() => {
+    const container = boxRef.current;
+    const image = imgRef.current;
+    if (!container || !image) {
+      setImageBox(null);
+      return;
+    }
+    const cr = container.getBoundingClientRect();
+    const ir = image.getBoundingClientRect();
+    const uiScale = getUiScale() || 1;
+    setImageBox({
+      left: (ir.left - cr.left) / uiScale,
+      top: (ir.top - cr.top) / uiScale,
+      width: ir.width / uiScale,
+      height: ir.height / uiScale,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!open || !frameUrl) {
+      setImageBox(null);
+      return;
+    }
+    measureImageBox();
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => measureImageBox()) : null;
+    if (observer && boxRef.current) observer.observe(boxRef.current);
+    if (observer && imgRef.current) observer.observe(imgRef.current);
+    window.addEventListener("resize", measureImageBox);
+    window.addEventListener(UI_SCALE_EVENT, measureImageBox);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measureImageBox);
+      window.removeEventListener(UI_SCALE_EVENT, measureImageBox);
+    };
+  }, [open, frameUrl, measureImageBox]);
 
   const revokeObjectUrl = () => {
     if (objectUrlRef.current) {
@@ -157,7 +197,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
   const isUrlSource = /^https?:\/\//i.test(source.trim());
 
   const relPoint = (clientX: number, clientY: number) => {
-    const el = boxRef.current;
+    const el = imgRef.current || boxRef.current;
     if (!el) return { x: 0, y: 0 };
     const r = el.getBoundingClientRect();
     const x = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
@@ -424,6 +464,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
               className="relative inline-block max-w-full max-h-[58vh] select-none cursor-crosshair rounded-lg overflow-hidden border border-[#2A3045]"
             >
               <img
+                ref={imgRef}
                 src={frameUrl}
                 alt="Стоп-кадр видео"
                 draggable={false}
@@ -439,6 +480,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
                       setAspectWarning("");
                     }
                   }
+                  requestAnimationFrame(measureImageBox);
                 }}
                 className="block max-w-full max-h-[58vh] w-auto h-auto pointer-events-none"
               />
@@ -446,12 +488,21 @@ export const WebcamPickerModal: React.FC<Props> = ({
               <div
                 onPointerDown={handleBoxPointerDown}
                 className="absolute border-2 border-[#FAFAFA] bg-white/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)] cursor-move"
-                style={{
-                  left: `${region[0] * 100}%`,
-                  top: `${region[1] * 100}%`,
-                  width: `${region[2] * 100}%`,
-                  height: `${region[3] * 100}%`,
-                }}
+                style={
+                  imageBox
+                    ? {
+                        left: imageBox.left + region[0] * imageBox.width,
+                        top: imageBox.top + region[1] * imageBox.height,
+                        width: region[2] * imageBox.width,
+                        height: region[3] * imageBox.height,
+                      }
+                    : {
+                        left: `${region[0] * 100}%`,
+                        top: `${region[1] * 100}%`,
+                        width: `${region[2] * 100}%`,
+                        height: `${region[3] * 100}%`,
+                      }
+                }
               >
                 <span className="pointer-events-none absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[#FAFAFA] text-[#09090B] text-[12.5px] font-bold whitespace-nowrap">
                   Вебка ({Math.round(region[2] * 100)}%×{Math.round(region[3] * 100)}%)

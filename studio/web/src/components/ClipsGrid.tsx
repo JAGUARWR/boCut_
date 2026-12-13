@@ -28,6 +28,7 @@ import {
 import { api } from "../api";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { cropModeLabel, retentionSummary } from "../utils/configNorm";
+import { rangeSummary } from "../utils/timeRange";
 import { HelpTip } from "./HelpTip";
 import { AiDiagnosisCard } from "./AiDiagnosisCard";
 
@@ -407,6 +408,14 @@ export const ClipsGrid: React.FC<Props> = ({
           <span>
             Кадр: <span className="text-[#F4F4F5] font-medium">{cropModeLabel(config.crop_mode)}</span>
           </span>
+          {(config.range_start || config.range_end) && (
+            <span>
+              Диапазон:{" "}
+              <span className="text-[#F4F4F5] font-medium">
+                {rangeSummary(config.range_start, config.range_end)}
+              </span>
+            </span>
+          )}
           <span>
             Залипалка: <span className="text-[#F4F4F5] font-medium">{retentionSummary(config)}</span>
           </span>

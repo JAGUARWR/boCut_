@@ -19,7 +19,7 @@ import { StreamersView } from "./components/StreamersView";
 import { Drawer } from "./components/ui";
 import { WebcamPickerModal } from "./components/WebcamPickerModal";
 import { useUpdateStatus } from "./hooks/useUpdateStatus";
-import { applyUiScale, getUiScale, isEditableTarget, stepUiScale } from "./utils/uiScale";
+import { applyUiScale, isEditableTarget, loadUiScale, persistUiScale, stepUiScale } from "./utils/uiScale";
 import { WysiwygPreview } from "./components/WysiwygPreview";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, RepairResult, StudioConfig } from "./types";
 
@@ -30,6 +30,8 @@ const FALLBACK_CONFIG: StudioConfig = {
   smart_fill_mode: "strict",
   clip_len: 45,
   timecodes: "00:01:10-00:01:55\n00:03:00-00:03:45",
+  range_start: "",
+  range_end: "",
   ai_count: 5,
   hybrid: true,
   crop_mode: "blur",
@@ -130,9 +132,9 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Масштаб интерфейса: сохраняется в localStorage и работает по Ctrl +/-/0.
+  // Масштаб интерфейса: грузим с бэкенда и сохраняем туда же (Ctrl +/-/0).
   useEffect(() => {
-    applyUiScale(getUiScale());
+    void loadUiScale();
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       if (isEditableTarget(event.target)) return;
@@ -144,7 +146,8 @@ export default function App() {
         stepUiScale(-1);
       } else if (event.key === "0") {
         event.preventDefault();
-        applyUiScale(1);
+        const next = applyUiScale(1);
+        persistUiScale(next);
       }
     };
     window.addEventListener("keydown", onKeyDown);

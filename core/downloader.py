@@ -1155,10 +1155,13 @@ def download_video(
     unregister_process: Callable[[subprocess.Popen], None] | None = None,
     max_quality: str | None = None,
     use_cache: bool = True,
+    section_range: tuple[float, float] | None = None,
 ) -> Path:
     temp_dir.mkdir(parents=True, exist_ok=True)
     log = log or (lambda _msg: None)
     _ensure_ffmpeg_path(ffmpeg_location)
+    if section_range is not None:
+        use_cache = False
 
     probe_bin = ffmpeg_location / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
     probe_str = str(probe_bin) if probe_bin.is_file() else runtime.find_ffprobe()
@@ -1285,6 +1288,13 @@ def download_video(
                                 cli_args = _build_cli_args(cur_opts, clients=clients) + [
                                     "--newline", "--progress", "--print", "after_move:filepath", url,
                                 ]
+                                if section_range is not None:
+                                    sec_start, sec_end = section_range
+                                    cli_args = _build_cli_args(cur_opts, clients=clients) + [
+                                        "--download-sections", f"*{sec_start:.3f}-{sec_end:.3f}",
+                                        "--force-keyframes-at-cuts",
+                                        "--newline", "--progress", "--print", "after_move:filepath", url,
+                                    ]
                                 try:
                                     out = _run_ytdlp_cli(
                                         ytdlp_exe, cli_args, cancel_event=cancel_event,
@@ -1419,6 +1429,12 @@ def download_video(
                         clients = _attempt_clients(attempt) if attempt else None
                         cur_opts = _apply_attempt(dict(opts_run), attempt) if attempt else dict(opts_run)
                         cur_opts["progress_hooks"] = [_make_video_hook(timings)]
+                        if section_range is not None:
+                            from yt_dlp.utils import download_range_func
+
+                            sec_start, sec_end = section_range
+                            cur_opts["download_ranges"] = download_range_func(None, [(sec_start, sec_end)])
+                            cur_opts["force_keyframes_at_cuts"] = True
                         while True:
                             try:
                                 with yt_dlp.YoutubeDL(cur_opts) as ydl:
@@ -1638,6 +1654,12 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
                 timings = {"slow_since": None, "last_emit": 0.0}
                 cur_opts = dict(opts_run)
                 cur_opts["progress_hooks"] = [_make_hook(progress, cancel_event, timings, status_cb=status_cb, label=label)]
+                if section_range is not None:
+                    from yt_dlp.utils import download_range_func
+
+                    sec_start, sec_end = section_range
+                    cur_opts["download_ranges"] = download_range_func(None, [(sec_start, sec_end)])
+                    cur_opts["force_keyframes_at_cuts"] = True
                 if clients:
                     cur_opts["extractor_args"] = {"youtube": clients}
                 while True:
@@ -1705,6 +1727,7 @@ def download_audio(
     status_cb: Callable[[str, float | None], None] | None = None,
     register_process: Callable[[subprocess.Popen], None] | None = None,
     unregister_process: Callable[[subprocess.Popen], None] | None = None,
+    section_range: tuple[float, float] | None = None,
 ) -> Path:
     """Шаг 1 экономного режима: только аудиодорожка для Whisper и скоринга."""
     temp_dir.mkdir(parents=True, exist_ok=True)
@@ -1718,6 +1741,7 @@ def download_audio(
         _extract_with_retries(
             url, options, log, cancel_event, progress,
             status_cb=status_cb, label="Аудио:",
+            section_range=section_range,
             register_process=register_process,
             unregister_process=unregister_process,
         )
@@ -1735,6 +1759,7 @@ def download_audio(
         _extract_with_retries(
             url, fb_opts, log, cancel_event, progress,
             status_cb=status_cb, label="Аудио (поток):",
+            section_range=section_range,
             register_process=register_process,
             unregister_process=unregister_process,
         )
@@ -1851,6 +1876,96 @@ def _run_ffmpeg_cancellable(
                 unregister_process(proc)
             except Exception:
                 pass
+
+
+def _probe_duration_seconds(ffprobe: str, path: Path | str) -> float:
+    try:
+        from utils.system_check import run_hidden
+
+        proc = run_hidden(
+            [
+                ffprobe, "-v", "error", "-show_entries", "format=duration",
+                "-of", "csv=p=0", str(path),
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+        )
+        return float((proc.stdout or "0").strip() or 0)
+    except Exception:
+        return 0.0
+
+
+def cut_local_section(
+    input_path: Path | str,
+    out_path: Path,
+    start: float,
+    end: float | None,
+    ffmpeg_location: Path,
+    *,
+    audio_only: bool = False,
+    cancel_event=None,
+    register_process: Callable[[subprocess.Popen], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen], None] | None = None,
+) -> Path:
+    """Вырезает диапазон локального файла; таймкоды результата начинаются с 0."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelled("Скачивание отменено пользователем")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    start = max(0.0, float(start))
+    probe_bin = Path(ffmpeg_location) / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+    ffprobe = str(probe_bin) if probe_bin.is_file() else (runtime.find_ffprobe() or "ffprobe")
+    total = _probe_duration_seconds(ffprobe, input_path)
+    if total > 0 and start >= total:
+        raise ValueError(
+            f"Начало диапазона ({start:.1f} с) не меньше длительности видео ({total:.1f} с)"
+        )
+    end_value = total if end is None else min(float(end), total) if total > 0 else float(end)
+    duration = max(0.5, end_value - start)
+    ffmpeg = _ffmpeg_bin(ffmpeg_location)
+    base = [ffmpeg, "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(input_path)]
+    timeout_sec = max(120.0, duration * 6)
+
+    out_path.unlink(missing_ok=True)
+    copy_cmd = [*base, "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(out_path)]
+    rc, _stderr = _run_ffmpeg_cancellable(
+        copy_cmd,
+        timeout_sec=timeout_sec,
+        cancel_event=cancel_event,
+        register_process=register_process,
+        unregister_process=unregister_process,
+        thread_name="local-cut-copy-stderr",
+    )
+    if rc == 0 and out_path.is_file() and out_path.stat().st_size >= 10000:
+        cut_duration = _probe_duration_seconds(ffprobe, out_path)
+        if cut_duration <= 0 or abs(cut_duration - duration) <= 3.0:
+            return out_path
+
+    out_path.unlink(missing_ok=True)
+    if audio_only:
+        codec_args = [
+            "-vn", "-c:a", "aac", "-b:a", "160k",
+            "-af", "aresample=async=1:first_pts=0",
+        ]
+    else:
+        codec_args = [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            # CFR + выравнивание звука: VFR-исходник иначе даёт замирание
+            # последних секунд, когда аудио ещё продолжается.
+            "-fps_mode", "cfr",
+            "-c:a", "aac", "-b:a", "160k",
+            "-af", "aresample=async=1:first_pts=0",
+        ]
+    encode_cmd = [*base, *codec_args, "-movflags", "+faststart", str(out_path)]
+    rc, stderr_data = _run_ffmpeg_cancellable(
+        encode_cmd,
+        timeout_sec=timeout_sec,
+        cancel_event=cancel_event,
+        register_process=register_process,
+        unregister_process=unregister_process,
+        thread_name="local-cut-enc-stderr",
+    )
+    if rc != 0 or not out_path.is_file() or out_path.stat().st_size < 10000:
+        raise RuntimeError("Не удалось вырезать диапазон: " + stderr_data[-300:])
+    return out_path
 
 
 def _cut_direct_section(

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,6 +38,7 @@ from core import (
     runtime_rules,
     source_cache,
     splitter,
+    time_range,
     transcriber,
     webcam_detect,
     youtube_auth,
@@ -295,16 +297,25 @@ def _build_diagnostics_report() -> str:
 
 
 def _schedule_process_exit(app: FastAPI, delay: float = 0.8) -> None:
-    """Мягко завершает приложение после ответа API установки обновления."""
+    """Гарантированно завершает приложение после ответа API установки обновления."""
 
     def _do_exit() -> None:
         callback = getattr(app.state, "shutdown_cb", None)
         if callable(callback):
-            try:
-                callback()
-                return
-            except Exception:
-                log.exception("Не удалось мягко завершить приложение после обновления")
+            done = threading.Event()
+
+            def _run_callback() -> None:
+                try:
+                    callback()
+                except Exception:
+                    log.exception("Не удалось мягко завершить приложение после обновления")
+                finally:
+                    done.set()
+
+            worker = threading.Thread(target=_run_callback, daemon=True, name="bocut-update-exit")
+            worker.start()
+            done.wait(timeout=2.5)
+        # Штатный webview/uvicorn может зависнуть в трее — выходим принудительно.
         os._exit(0)
 
     timer = threading.Timer(delay, _do_exit)
@@ -588,6 +599,10 @@ def create_app(
         is_url = src.lower().startswith(("http://", "https://"))
         cfg = dict(default_studio_config())
         cfg.update(req.config or {})
+        try:
+            time_range.normalize_time_range(cfg.get("range_start"), cfg.get("range_end"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         source_mode = str(cfg.get("source_mode") or "video")
         if source_mode == "movies" and is_url:
             raise HTTPException(status_code=400, detail="В режиме «Фильмы» выберите локальный видеофайл с ПК")
@@ -988,6 +1003,16 @@ def create_app(
         start_sec = float(self_clip["start_sec"])
         end_sec = float(self_clip["end_sec"])
         frag_offset = start_sec - float(self_clip.get("rel_start_sec", start_sec))
+        if proj and not self_clip.get("source_media_path") and not bool((proj.get("checkpoint") or {}).get("range_trimmed")):
+            try:
+                range_start, _range_end = time_range.normalize_time_range(
+                    (proj.get("config") or {}).get("range_start"),
+                    (proj.get("config") or {}).get("range_end"),
+                )
+            except (TypeError, ValueError):
+                range_start = None
+            if range_start:
+                frag_offset += float(range_start)
         src_dur: float | None = None
         if src_media is not None:
             try:
@@ -2378,10 +2403,33 @@ def create_app(
         proc = app.state.bot_proc
         if proc is not None and proc.poll() is None:
             return {"running": True, "pid": proc.pid}
+        # .env — источник истины: bot.main делает load_dotenv(override=True).
+        # Синхронизируем TG_* до проверки и до Popen, иначе сохранённый в UI
+        # токен не виден в os.environ текущего процесса.
+        try:
+            from utils import env_file
+
+            env_map = env_file.load_env_map()
+            for key in ("TG_BOT_TOKEN", "TG_ALLOWED_USER_IDS"):
+                if key not in env_map:
+                    continue
+                val = (env_map.get(key) or "").strip()
+                if val:
+                    os.environ[key] = val
+                else:
+                    os.environ.pop(key, None)
+        except Exception:
+            log.debug("bot env sync failed", exc_info=True)
         token = (os.environ.get("TG_BOT_TOKEN") or "").strip()
         users = (os.environ.get("TG_ALLOWED_USER_IDS") or "").strip()
         if not token or not users:
-            raise HTTPException(status_code=400, detail="Заполните TG_BOT_TOKEN и TG_ALLOWED_USER_IDS в Настройках")
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Бот не запущен: заполните TG_BOT_TOKEN и TG_ALLOWED_USER_IDS "
+                    "в настройках и нажмите «Сохранить»."
+                ),
+            )
         if runtime.is_frozen():
             cmd = [sys.executable, "--run-bot"]
             cwd = str(runtime.user_data_dir())
@@ -2393,7 +2441,12 @@ def create_app(
         _close_bot_log()
         logs_dir = runtime.logs_dir()
         logs_dir.mkdir(parents=True, exist_ok=True)
-        bot_log = open(logs_dir / "bot.log", "a", encoding="utf-8", errors="replace")
+        log_path = logs_dir / "bot.log"
+        try:
+            log_offset = log_path.stat().st_size if log_path.is_file() else 0
+        except OSError:
+            log_offset = 0
+        bot_log = open(log_path, "a", encoding="utf-8", errors="replace")
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -2407,6 +2460,27 @@ def create_app(
             raise
         app.state.bot_proc = proc
         app.state.bot_log = bot_log
+        # Даём боту время упасть на конфиге/сети и возвращаем понятную
+        # ошибку в UI вместо молчаливого «не запустился».
+        time.sleep(0.45)
+        if proc.poll() is not None:
+            _close_bot_log()
+            tail = ""
+            try:
+                raw = log_path.read_text(encoding="utf-8", errors="replace")
+                tail = raw[log_offset:][-900:].strip()
+            except OSError:
+                pass
+            import re as _re
+
+            tail = _re.sub(r"\b\d{6,}:[A-Za-z0-9_-]{10,}\b", "<TG_TOKEN>", tail)
+            detail = (
+                "Бот не запустился. Проверьте TG_BOT_TOKEN, TG_ALLOWED_USER_IDS "
+                "и доступ к api.telegram.org."
+            )
+            if tail:
+                detail = f"{detail}\n{tail}"
+            raise HTTPException(status_code=500, detail=detail)
         return {"running": True, "pid": proc.pid}
 
     def _close_bot_log() -> None:

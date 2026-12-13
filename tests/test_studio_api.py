@@ -164,8 +164,8 @@ class TestStudioApi(unittest.TestCase):
         graph = processor.build_filter_complex("split", job_cfg.banner, split=job_cfg.split)
         self.assertIn("overlay=x=(W-w)/2:y=(H-h)/2-500:format=auto", graph)
         self.assertIn("scale=810:-2", graph)
-        self.assertIn("chromakey=", graph)
-        self.assertIn("despill=type=green", graph)
+        self.assertIn("colorkey=", graph)
+        self.assertIn("format=rgba,colorkey=", graph)
 
     def test_progress_speed_formatting(self):
         msg, frac = downloader._format_dl_status(

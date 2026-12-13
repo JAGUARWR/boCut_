@@ -285,6 +285,8 @@ export const StreamersView: React.FC<Props> = ({
                 className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
               >
                 <option value="split">Сплит + Вебка</option>
+                <option value="webcam_retention">Вебка + залипалка</option>
+                <option value="webcam_blur">Вебка по центру + блюр</option>
                 <option value="auto">Умный кроп</option>
                 <option value="blur">Размытый фон</option>
                 <option value="center">Центр-кроп</option>

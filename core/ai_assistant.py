@@ -21,6 +21,9 @@ DEFAULT_AI_PROXY_URL = "https://bocut-ai-proxy.vercel.app"
 LEGACY_AI_PROXY_URLS = ("https://cold-firefly-7e8c.jaguarwrlol77.workers.dev",)
 AI_TIMEOUT_SEC = 15.0
 AI_SELECT_TIMEOUT_SEC = 35.0
+AI_SELECT_TIMEOUT_LARGE_SEC = 60.0
+AI_SELECT_CHUNK_THRESHOLD = 30
+AI_SELECT_MAX_CHUNKS = 3
 MAX_SELECT_CHARS = 110_000
 AI_HOURLY_LIMIT = 12
 MAX_LOG_CHARS = 6000
@@ -160,7 +163,7 @@ def _post(
     url = f"{resolve_proxy_url(proxy_url)}{path}"
     try:
         resp = _post_once(url, payload, timeout, trust_env=True)
-    except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout):
+    except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.RemoteProtocolError):
         # Битой/зависший системный SOCKS/HTTP-прокси (v2rayN, Hiddify, Clash)
         # не должен блокировать ИИ: одна повторная попытка напрямую.
         try:
@@ -442,6 +445,57 @@ def _expand_moment_to_min(
     return left_idx, right_idx, start, end
 
 
+def _transcript_text(blocks: list[dict[str, Any]]) -> str:
+    """Форматирует блоки и при переполнении равномерно прореживает строки."""
+    lines = [f"[{block['start']:.1f}-{block['end']:.1f}] {block['text']}" for block in blocks]
+    stride = 1
+    kept = lines
+    while len("\n".join(kept)) > MAX_SELECT_CHARS and stride < len(lines):
+        stride += 1
+        kept = lines[::stride]
+    transcript = "\n".join(kept)
+    if len(transcript) > MAX_SELECT_CHARS:
+        transcript = transcript[:MAX_SELECT_CHARS].rsplit("\n", 1)[0]
+    return transcript
+
+
+def _split_blocks_into_chunks(
+    blocks: list[dict[str, Any]], count: int
+) -> list[list[dict[str, Any]]]:
+    """Делит хронологические блоки на 2-3 непересекающихся чанка по времени."""
+    count = max(1, min(int(count), len(blocks)))
+    if count <= 1:
+        return [blocks]
+    total_span = max(0.0, blocks[-1]["end"] - blocks[0]["start"])
+    target = total_span / count if total_span > 0 else len(blocks) / count
+    chunks: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    chunk_start = blocks[0]["start"]
+    for index, block in enumerate(blocks):
+        current.append(block)
+        current_span = block["end"] - chunk_start
+        remaining_blocks = len(blocks) - index - 1
+        remaining_chunks = count - len(chunks) - 1
+        if (
+            len(chunks) < count - 1
+            and current_span >= target
+            and remaining_blocks > remaining_chunks
+        ):
+            chunks.append(current)
+            current = []
+            chunk_start = blocks[index + 1]["start"] if index + 1 < len(blocks) else block["end"]
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _allocate_chunk_quotas(chunks: list[list[dict[str, Any]]], requested: int) -> list[int]:
+    """Делит num_clips поровну; лишние клипы получают первые чанки."""
+    count = max(1, len(chunks))
+    base, remainder = divmod(max(count, requested), count)
+    return [base + (1 if index < remainder else 0) for index in range(count)]
+
+
 def select_moments_with_ai(
     segments: Any,
     num_clips: int = 5,
@@ -459,36 +513,51 @@ def select_moments_with_ai(
         raise AIAssistantError("Нет транскрипта для AI-отбора моментов", status=400)
     video_end = max(item["end"] for item in items)
 
-    lines = [
-        f"[{block['start']:.1f}-{block['end']:.1f}] {block['text']}"
-        for block in _merge_ai_segments(items)
-    ]
-
-    stride = 1
-    kept = lines
-    while len("\n".join(kept)) > MAX_SELECT_CHARS and stride < len(lines):
-        stride += 1
-        kept = lines[::stride]
-    transcript = "\n".join(kept)
-    if len(transcript) > MAX_SELECT_CHARS:
-        transcript = transcript[:MAX_SELECT_CHARS].rsplit("\n", 1)[0]
-
+    blocks = _merge_ai_segments(items)
+    requested = max(1, min(50, int(num_clips or 5)))
     min_d = max(5, int(min_duration or 25))
     max_d = max(min_d, int(max_duration or 60))
-    data = _post(
-        "/v1/ai/select-moments",
-        {
-            "transcript": transcript,
-            "num_clips": max(1, min(50, int(num_clips or 5))),
-            "min_duration": min_d,
-            "max_duration": max_d,
-            "style": (style or "яркие моменты для Shorts/Reels").strip(),
-        },
-        proxy_url,
-        timeout=AI_SELECT_TIMEOUT_SEC,
+    style_text = (style or "яркие моменты для Shorts/Reels").strip()
+
+    chunk_count = 1
+    if requested > AI_SELECT_CHUNK_THRESHOLD and len(blocks) >= 2:
+        chunk_count = 2 if requested <= 45 else AI_SELECT_MAX_CHUNKS
+        chunk_count = min(chunk_count, len(blocks))
+    chunks = _split_blocks_into_chunks(blocks, chunk_count)
+    quotas = _allocate_chunk_quotas(chunks, requested)
+    timeout = (
+        AI_SELECT_TIMEOUT_LARGE_SEC
+        if requested > 15
+        else AI_SELECT_TIMEOUT_SEC
     )
 
-    raw = data.get("moments") if isinstance(data.get("moments"), list) else []
+    raw: list[Any] = []
+    remaining_values: list[int] = []
+    limit = 0
+    for chunk, quota in zip(chunks, quotas, strict=True):
+        data = _post(
+            "/v1/ai/select-moments",
+            {
+                "transcript": _transcript_text(chunk),
+                "num_clips": quota,
+                "min_duration": min_d,
+                "max_duration": max_d,
+                "style": style_text,
+            },
+            proxy_url,
+            timeout=timeout,
+        )
+        moments_raw = data.get("moments")
+        if isinstance(moments_raw, list):
+            raw.extend(moments_raw)
+        if "remaining" in data:
+            remaining_values.append(_as_int(data.get("remaining")))
+        chunk_limit = _as_int(data.get("limit"))
+        if chunk_limit:
+            limit = chunk_limit
+
+    remaining = min(remaining_values) if remaining_values else 0
+
     candidates: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict):
@@ -568,13 +637,13 @@ def select_moments_with_ai(
         if moments and candidate["start"] < moments[-1]["end"] - 0.2:
             continue
         moments.append(candidate)
-        if len(moments) >= max(1, int(num_clips or 5)):
+        if len(moments) >= requested:
             break
 
     return {
         "moments": moments,
-        "remaining": _as_int(data.get("remaining")),
-        "limit": _as_int(data.get("limit")) or AI_HOURLY_LIMIT,
+        "remaining": remaining,
+        "limit": limit or AI_HOURLY_LIMIT,
     }
 
 
