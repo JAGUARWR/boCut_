@@ -1002,6 +1002,16 @@ def create_app(
         start_sec = float(self_clip["start_sec"])
         end_sec = float(self_clip["end_sec"])
         frag_offset = start_sec - float(self_clip.get("rel_start_sec", start_sec))
+        if proj and not self_clip.get("source_media_path") and not bool((proj.get("checkpoint") or {}).get("range_trimmed")):
+            try:
+                range_start, _range_end = time_range.normalize_time_range(
+                    (proj.get("config") or {}).get("range_start"),
+                    (proj.get("config") or {}).get("range_end"),
+                )
+            except (TypeError, ValueError):
+                range_start = None
+            if range_start:
+                frag_offset += float(range_start)
         src_dur: float | None = None
         if src_media is not None:
             try:

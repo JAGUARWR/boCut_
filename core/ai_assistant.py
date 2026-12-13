@@ -163,7 +163,7 @@ def _post(
     url = f"{resolve_proxy_url(proxy_url)}{path}"
     try:
         resp = _post_once(url, payload, timeout, trust_env=True)
-    except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout):
+    except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.RemoteProtocolError):
         # Битой/зависший системный SOCKS/HTTP-прокси (v2rayN, Hiddify, Clash)
         # не должен блокировать ИИ: одна повторная попытка напрямую.
         try:

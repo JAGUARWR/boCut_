@@ -1914,6 +1914,10 @@ def cut_local_section(
     probe_bin = Path(ffmpeg_location) / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
     ffprobe = str(probe_bin) if probe_bin.is_file() else (runtime.find_ffprobe() or "ffprobe")
     total = _probe_duration_seconds(ffprobe, input_path)
+    if total > 0 and start >= total:
+        raise ValueError(
+            f"Начало диапазона ({start:.1f} с) не меньше длительности видео ({total:.1f} с)"
+        )
     end_value = total if end is None else min(float(end), total) if total > 0 else float(end)
     duration = max(0.5, end_value - start)
     ffmpeg = _ffmpeg_bin(ffmpeg_location)

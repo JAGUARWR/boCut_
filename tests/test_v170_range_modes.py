@@ -7,9 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from core import downloader, processor, time_range
+from core import downloader, pipeline, processor, time_range
 from core.pipeline import JobConfig
+from core.splitter import Segment
 from studio.server import config_bridge
+from studio.server.db import StudioDB
+from studio.server.jobs import JobManager
 
 
 class TestTimeRange(unittest.TestCase):
@@ -66,6 +69,31 @@ class TestTimeRange(unittest.TestCase):
             self.assertIn("15.000", commands[0])
             self.assertIn("make_zero", commands[0])
 
+    def test_cut_local_section_rejects_start_past_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / "input.mp4"
+            source.write_bytes(b"input")
+            with mock.patch.object(downloader, "_probe_duration_seconds", return_value=120.0):
+                with self.assertRaises(ValueError):
+                    downloader.cut_local_section(source, folder / "out.mp4", 120.0, 150.0, folder)
+
+    def test_stream_range_plan_uses_absolute_and_local_times(self) -> None:
+        segments = [Segment(10.0, 20.0), Segment(30.0, 40.0)]
+        local, absolute, localized = pipeline._stream_range_plan(segments, 60.0, 3600.0)
+        self.assertEqual(local, [(8.0, 22.0), (28.0, 42.0)])
+        self.assertEqual(absolute, [(3608.0, 3622.0), (3628.0, 3642.0)])
+        self.assertEqual([(s.start, s.end) for s in localized], [(2.0, 12.0), (2.0, 12.0)])
+        self.assertTrue(all(s.start >= 0 for s in localized))
+
+    def test_range_clamp_and_start_error(self) -> None:
+        logs: list[str] = []
+        start, end = pipeline._clamp_range_to_duration(10.0, 999.0, 120.0, logs.append)
+        self.assertEqual((start, end), (10.0, 120.0))
+        self.assertTrue(logs)
+        with self.assertRaises(ValueError):
+            pipeline._clamp_range_to_duration(120.0, 150.0, 120.0, logs.append)
+
 
 class TestRangeConfig(unittest.TestCase):
     def _sysinfo(self) -> SimpleNamespace:
@@ -108,6 +136,39 @@ class TestRangeConfig(unittest.TestCase):
                 self.assertIsNotNone(job.split)
                 if mode == "webcam_retention":
                     self.assertTrue(job.retention_enabled)
+
+
+class TestJobsRangeRestore(unittest.TestCase):
+    def test_section_restore_adds_range_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = StudioDB(Path(tmp) / "studio.db")
+            manager = JobManager(db)
+            self.addCleanup(manager.stop_all_active_processes)
+            proj = db.create_project(
+                "Range",
+                "https://example.test/video",
+                "stream_vod",
+                {"range_start": "01:00:00", "range_end": "02:00:00"},
+                output_dir=str(Path(tmp) / "project"),
+            )
+            section = Path(tmp) / "section.mp4"
+            section.write_bytes(b"x" * 20000)
+            clip = {
+                "id": "clip1",
+                "index_num": 0,
+                "start_sec": 10.0,
+                "end_sec": 20.0,
+                "rel_start_sec": 2.0,
+            }
+            sysinfo = SimpleNamespace(ffmpeg="ffmpeg", ffprobe="ffprobe", encoder="libx264")
+            with (
+                mock.patch.object(downloader, "download_sections", return_value=[section]) as dl,
+                mock.patch.object(processor, "has_video_stream", return_value=True),
+                mock.patch.object(db, "update_clip"),
+            ):
+                path, offset = manager._resolve_clip_source_video(proj, clip, sysinfo)
+            self.assertEqual((path, offset), (section, 10.0))
+            self.assertEqual(dl.call_args.kwargs["ranges"], [(3610.0, 3620.0)])
 
 
 class TestWebcamModeFilters(unittest.TestCase):

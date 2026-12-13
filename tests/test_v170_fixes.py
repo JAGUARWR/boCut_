@@ -8,11 +8,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import httpx
+
 from core import ai_assistant, processor, updater
 from core.pipeline import JobConfig, build_hook_payload
 from studio.server import config_bridge
+from studio.server.jobs import _build_clip_ass, _prepare_range_checkpoint
 
 ROOT = Path(__file__).resolve().parent.parent
+GOOD_DIAG = {
+    "title": "Не хватает VRAM",
+    "explanation": "Модель не помещается в память видеокарты.",
+    "actions": ["switch_whisper_small", "clear_cache"],
+    "remaining": 7,
+}
 
 
 def _all_moments(start: float, end: float, count: int) -> list[dict]:
@@ -63,6 +72,80 @@ class TestHookToggle(unittest.TestCase):
         payload = build_hook_payload(cfg, "AI-хук")
         assert payload is not None
         self.assertEqual(payload["text"], "AI-хук")
+
+
+class TestRerenderHookPriority(unittest.TestCase):
+    def _cfg(self) -> JobConfig:
+        cfg = JobConfig(src="video.mp4")
+        cfg.hook_enabled = True
+        cfg.hook_text = "Ручной хук"
+        cfg.hook_font_size = 58
+        return cfg
+
+    def test_manual_hook_beats_clip_ai_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ass = Path(tmp) / "clip.ass"
+            result, _fonts = _build_clip_ass([], 0.0, 10.0, ass, self._cfg(), clip_hook_text="AI-хук")
+            assert result is not None
+            text = ass.read_text(encoding="utf-8")
+            self.assertIn("Ручной хук", text)
+            self.assertNotIn("AI-хук", text)
+
+    def test_explicit_editor_override_has_top_priority(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ass = Path(tmp) / "clip.ass"
+            result, _fonts = _build_clip_ass(
+                [], 0.0, 10.0, ass, self._cfg(),
+                hook_text_override="Явный хук", clip_hook_text="AI-хук",
+            )
+            assert result is not None
+            text = ass.read_text(encoding="utf-8")
+            self.assertIn("Явный хук", text)
+            self.assertNotIn("AI-хук", text)
+
+    def test_disabled_hook_returns_no_ass(self) -> None:
+        cfg = self._cfg()
+        cfg.hook_enabled = False
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _fonts = _build_clip_ass([], 0.0, 10.0, Path(tmp) / "clip.ass", cfg, clip_hook_text="AI-хук")
+        self.assertIsNone(result)
+
+
+class TestAiProxyRetry(unittest.TestCase):
+    def test_read_timeout_retries_without_env(self) -> None:
+        calls: list[bool] = []
+
+        class _Resp:
+            status_code = 200
+
+            def json(self) -> dict:
+                return GOOD_DIAG
+
+        def _fake_post(_url: str, _payload: dict, _timeout: float, *, trust_env: bool) -> _Resp:
+            calls.append(trust_env)
+            if trust_env:
+                raise httpx.ReadTimeout("proxy hung")
+            return _Resp()
+
+        with mock.patch.object(ai_assistant, "_post_once", side_effect=_fake_post):
+            result = ai_assistant.diagnose_error("err", [], {})
+        self.assertEqual(result["title"], GOOD_DIAG["title"])
+        self.assertEqual(calls, [True, False])
+
+
+class TestRangeCheckpoint(unittest.TestCase):
+    def test_range_mismatch_discards_old_checkpoint(self) -> None:
+        old = {
+            "downloaded": True,
+            "media_path": "old_hour.mp4",
+            "range_start": 0.0,
+            "range_end": 3600.0,
+        }
+        cp, had_cp, mismatch = _prepare_range_checkpoint(old, (3600.0, 7200.0))
+        self.assertTrue(mismatch)
+        self.assertFalse(had_cp)
+        self.assertEqual(cp, {"range_start": 3600.0, "range_end": 7200.0})
+        self.assertNotIn("media_path", cp)
 
 
 class TestUiScaleSettings(unittest.TestCase):

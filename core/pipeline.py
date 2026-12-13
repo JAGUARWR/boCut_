@@ -196,6 +196,53 @@ def _release_gpu_memory() -> None:
         pass
 
 
+def _clamp_range_to_duration(
+    start: float | None,
+    end: float | None,
+    duration: float,
+    log: Callable[[str], None],
+) -> tuple[float | None, float | None]:
+    """Проверяет диапазон по длительности и клампит конец к концу видео."""
+    if duration <= 0:
+        return start, end
+    if start is not None and start >= duration:
+        raise ValueError(
+            f"Начало диапазона ({time_range.format_time_value(start)}) "
+            f"не меньше длительности видео ({time_range.format_time_value(duration)})"
+        )
+    if end is not None and end > duration:
+        log(
+            f"Конец диапазона ({time_range.format_time_value(end)}) больше видео "
+            f"({time_range.format_time_value(duration)}) - обрезаю по концу видео."
+        )
+        end = duration
+    return start, end
+
+
+def _stream_range_plan(
+    segments: list,
+    duration: float,
+    range_offset: float,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]], list]:
+    """Возвращает (local_ranges, abs_ranges, localized_segments) для stream."""
+    local_ranges = [
+        (max(0.0, s.start - 2.0), min(duration, s.end + 2.0))
+        for s in segments
+    ]
+    abs_ranges = [
+        (range_offset + start, range_offset + end)
+        for start, end in local_ranges
+    ]
+    localized = [
+        splitter.Segment(
+            max(0.0, s.start - local_start),
+            max(0.2, s.end - local_start),
+        )
+        for s, (local_start, _local_end) in zip(segments, local_ranges)
+    ]
+    return local_ranges, abs_ranges, localized
+
+
 def _section_range(config: JobConfig) -> tuple[float, float] | None:
     if config.range_start is None and config.range_end is None:
         return None
@@ -477,7 +524,12 @@ def run_job(
                     unregister_process=unregister_process,
                 )
         temp_files.append(video_path)
-        _emit_cp(downloaded=True, media_path=str(video_path), effective_source_mode=effective_source_mode)
+        _emit_cp(
+            downloaded=True,
+            media_path=str(video_path),
+            effective_source_mode=effective_source_mode,
+            range_trimmed=bool(range_active),
+        )
         log(f"Аудио стрима сохранено: {video_path}")
     elif config.is_url:
         on_progress("Скачивание видео…", 0.02)
@@ -541,11 +593,20 @@ def run_job(
             media_path=str(video_path),
             source_cache_key=cache_key,
             effective_source_mode=effective_source_mode,
+            range_trimmed=bool(range_active),
         )
         log(f"Видео сохранено: {video_path}")
     else:
         video_path = Path(src)
         if range_active:
+            try:
+                src_duration = splitter.probe_duration(config.ffprobe, video_path)
+            except Exception:
+                src_duration = 0.0
+            config.range_start, config.range_end = _clamp_range_to_duration(
+                config.range_start, config.range_end, src_duration, log
+            )
+            cp["range_end"] = config.range_end
             cut_path = job_temp / "range_local.mp4"
             video_path = cut_local_section(
                 video_path, cut_path, config.range_start or 0.0, config.range_end, ffmpeg_dir,
@@ -556,7 +617,7 @@ def run_job(
             temp_files.append(video_path)
             log(f"Вырезан диапазон {time_range.format_time_value(config.range_start)}"
                 f" – {time_range.format_time_value(config.range_end) or 'конец'}")
-        _emit_cp(downloaded=True, media_path=str(video_path))
+        _emit_cp(downloaded=True, media_path=str(video_path), range_trimmed=bool(range_active))
 
     on_progress("Анализ видео…", 0.2)
     duration = splitter.probe_duration(config.ffprobe, video_path)
@@ -953,11 +1014,11 @@ def run_job(
         # становятся относительными начала своего фрагмента.
         on_progress("Скачивание фрагментов видео…", 0.65)
         range_offset = float(config.range_start or 0.0) if range_active else 0.0
-        ranges = [(range_offset + max(0.0, s.start - 2.0),
-                   range_offset + min(duration, s.end + 2.0))
-                  for s in segments]
+        _local_ranges, abs_ranges, localized_segments = _stream_range_plan(
+            segments, duration, range_offset
+        )
         clip_sources = download_sections(
-            src, job_temp, ffmpeg_dir, ranges,
+            src, job_temp, ffmpeg_dir, abs_ranges,
             log=log, cancel_event=cancel_event,
             status_cb=lambda msg, frac: on_progress(msg, 0.65 + (frac or 0.0) * 0.15),
             register_process=register_process,
@@ -965,8 +1026,7 @@ def run_job(
             max_quality=config.max_quality,
         )
         temp_files.extend(clip_sources)
-        segments = [splitter.Segment(s.start - r[0], s.end - r[0])
-                    for s, r in zip(segments, ranges)]
+        segments = localized_segments
         log(f"Фрагменты скачаны: {len(clip_sources)} шт. (экономный режим)")
 
     if (

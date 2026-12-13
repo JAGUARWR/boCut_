@@ -9,6 +9,7 @@ const UI_SCALE_SAVE_DELAY_MS = 500;
 
 let saveTimer: number | null = null;
 let pendingScale: number | null = null;
+let userMutationEpoch = 0;
 
 export function normalizeUiScale(value: unknown): number {
   const num = Number(value);
@@ -41,6 +42,7 @@ export function applyUiScale(scale: number): number {
 
 /** Сохраняет масштаб на бэкенде с дебаунсом (частые Ctrl +/- не спамят API). */
 export function persistUiScale(scale: number): void {
+  userMutationEpoch += 1;
   pendingScale = normalizeUiScale(scale);
   if (saveTimer !== null) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
@@ -56,13 +58,17 @@ export function persistUiScale(scale: number): void {
 
 /** Загружает масштаб с бэкенда; при отсутствии переносит текущий local value. */
 export async function loadUiScale(): Promise<number> {
+  const epochBeforeLoad = userMutationEpoch;
   try {
     const res = await api.getSettings();
+    if (userMutationEpoch !== epochBeforeLoad) return getUiScale();
     const raw = String(res.settings?.UI_SCALE ?? "").trim();
     if (raw) return applyUiScale(normalizeUiScale(raw));
   } catch {
+    if (userMutationEpoch !== epochBeforeLoad) return getUiScale();
     return applyUiScale(getUiScale());
   }
+  if (userMutationEpoch !== epochBeforeLoad) return getUiScale();
   const local = getUiScale();
   persistUiScale(local);
   return applyUiScale(local);

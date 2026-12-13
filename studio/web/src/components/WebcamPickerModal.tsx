@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ClipboardPaste, Crosshair, ImageUp, Link2, Loader2, SkipForward, Wand2, X } from "lucide-react";
 import { api } from "../api";
-import { UI_SCALE_EVENT } from "../utils/uiScale";
+import { getUiScale, UI_SCALE_EVENT } from "../utils/uiScale";
 
 interface Props {
   open: boolean;
@@ -59,11 +59,12 @@ export const WebcamPickerModal: React.FC<Props> = ({
     }
     const cr = container.getBoundingClientRect();
     const ir = image.getBoundingClientRect();
+    const uiScale = getUiScale() || 1;
     setImageBox({
-      left: ir.left - cr.left,
-      top: ir.top - cr.top,
-      width: ir.width,
-      height: ir.height,
+      left: (ir.left - cr.left) / uiScale,
+      top: (ir.top - cr.top) / uiScale,
+      width: ir.width / uiScale,
+      height: ir.height / uiScale,
     });
   }, []);
 

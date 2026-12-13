@@ -9,7 +9,13 @@ from aiogram.types import InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMar
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 MODE_LABELS = {"video": "🎬 Видео", "stream": "🟣 Стрим (VOD эконом)"}
-CROP_LABELS = {"center": "Кроп", "blur": "Размытие", "split": "Сплит (Вебка)"}
+CROP_LABELS = {
+    "center": "Кроп",
+    "blur": "Размытие",
+    "split": "Сплит (Вебка)",
+    "webcam_retention": "Вебка + залипалка",
+    "webcam_blur": "Вебка + блюр",
+}
 CROP_CYCLE = ["center", "blur", "split"]
 SUBS_CHOICES = ["Караоке + ИИ", "Караоке", "Фразы", "Выкл"]
 CLIP_CHOICES = [3, 5, 8, 10, 20, 35, 50, 75, 100]
@@ -26,7 +32,7 @@ def card_keyboard(s: dict) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="⚡ Быстрый старт", callback_data=cb("q"))
     b.button(text=f"Режим: {MODE_LABELS[s['source_mode']]}", callback_data=cb("m"))
-    b.button(text=f"Формат: {CROP_LABELS[s['crop_mode']]}", callback_data=cb("f"))
+    b.button(text=f"Формат: {CROP_LABELS.get(s['crop_mode'], s['crop_mode'])}", callback_data=cb("f"))
     rows = [1, 1, 1]
     if s["crop_mode"] == "split":
         b.button(text="⬆️ Вебка сверху" if s["cam_top"] else "⬇️ Вебка снизу",
