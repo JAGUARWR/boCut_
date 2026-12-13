@@ -254,7 +254,11 @@ def _maybe_autodetect_split(
     ffmpeg: str,
 ) -> tuple[float, float, float, float] | None:
     """Если включён split без зафиксированной вебки — пробует найти её локально до рендера."""
-    if not (job_cfg.crop_mode == "split" and job_cfg.split is not None and job_cfg.auto_detect_webcam):
+    if not (
+        job_cfg.crop_mode in ("split", "webcam_retention", "webcam_blur")
+        and job_cfg.split is not None
+        and job_cfg.auto_detect_webcam
+    ):
         return None
     if not src_media.is_file():
         return None
@@ -1151,9 +1155,28 @@ class JobManager:
             clips_dir.mkdir(parents=True, exist_ok=True)
             work_dir = _project_work_dir(project_id, proj)
             work_dir.mkdir(parents=True, exist_ok=True)
+            job_cfg = build_job_config(
+                proj["source_url_or_path"],
+                proj["config"],
+                sysinfo,
+                out_dir,
+            )
+            job_cfg.clips_dir = clips_dir
+            cfg_range = (job_cfg.range_start, job_cfg.range_end)
             with self._cond:
-                is_resume = bool(self._resume_flags.pop(key, False)) or bool(proj.get("checkpoint"))
+                resume_flag = bool(self._resume_flags.pop(key, False))
             cp = dict(proj.get("checkpoint") or {})
+            had_cp = bool(cp)
+            if cp and (cp.get("range_start"), cp.get("range_end")) != cfg_range:
+                cp = {}
+                had_cp = False
+                resume_flag = False
+            if had_cp or cfg_range != (None, None):
+                cp["range_start"], cp["range_end"] = cfg_range
+            else:
+                cp.pop("range_start", None)
+                cp.pop("range_end", None)
+            is_resume = resume_flag or had_cp
             if not cp.get("downloaded") and proj.get("source_media_path"):
                 sm = Path(str(proj["source_media_path"]))
                 if sm.is_file() and sm.stat().st_size > 0 and not sm.name.endswith((".part", ".ytdl")):
@@ -1162,13 +1185,6 @@ class JobManager:
             if cp.get("transcribed") and not cp.get("words"):
                 cp["words"] = self.db.get_project_transcript(project_id)
 
-            job_cfg = build_job_config(
-                proj["source_url_or_path"],
-                proj["config"],
-                sysinfo,
-                out_dir,
-            )
-            job_cfg.clips_dir = clips_dir
             self._append_log(
                 project_id,
                 "Возобновление нарезки с сохранённого чекпоинта…" if is_resume else "Запуск задачи нарезки…",

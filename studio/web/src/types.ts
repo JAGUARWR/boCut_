@@ -33,7 +33,9 @@ export interface StudioConfig {
   timecodes: string;
   ai_count: number;
   hybrid: boolean;
-  crop_mode: "center" | "blur" | "auto" | "split" | "full_retention";
+  crop_mode: "center" | "blur" | "auto" | "split" | "full_retention" | "webcam_retention" | "webcam_blur";
+  range_start?: string | number | null;
+  range_end?: string | number | null;
   cam_top: boolean;
   cam_pct: number;
   webcam_region: [number, number, number, number];

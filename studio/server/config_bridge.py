@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from core import hardware, paths, retention_bg
+from core import hardware, paths, retention_bg, time_range
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
 from utils import env_file
@@ -40,6 +40,8 @@ def default_studio_config() -> dict:
         "smart_fill_mode": "strict",        # strict | fill
         "clip_len": 45.0,
         "timecodes": "00:01:10-00:01:55\n00:03:00-00:03:45",
+        "range_start": None,
+        "range_end": None,
         "ai_count": 5,
         "hybrid": True,
         "crop_mode": "blur",                # center | blur | auto | split | full_retention
@@ -179,6 +181,10 @@ def _normalize_retention(cfg: dict) -> dict:
     не был пустым.
     """
     enabled = _as_bool(cfg.get("retention_enabled"), False)
+    crop_mode = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
+    if crop_mode == "webcam_retention":
+        # Режим без залипалки не имеет смысла — включаем её принудительно.
+        enabled = True
     cfg["retention_enabled"] = bool(enabled)
     raw = cfg.get("retention_videos")
     videos = [str(v).strip() for v in raw if str(v or "").strip()] if isinstance(raw, (list, tuple)) else []
@@ -193,7 +199,7 @@ def _normalize_retention(cfg: dict) -> dict:
         cfg["retention_videos"] = []
         cfg["retention_video"] = ""
         return cfg
-    if cfg.get("crop_mode") == "full_retention" and not videos:
+    if crop_mode in ("full_retention", "webcam_retention") and not videos:
         preset = preset or DEFAULT_RETENTION_PRESET
         videos = [preset]
     cfg["retention_preset"] = preset
@@ -318,6 +324,10 @@ def _normalize_crop_mode(raw: Any, layout_raw: Any = None) -> str:
         return "full_retention"
     if val in ("split", "split_cam", "webcam", "webcam_split", "вебка", "вебка + экран"):
         return "split"
+    if val in ("webcam_retention", "webcam+retention", "вебка + залипалка"):
+        return "webcam_retention"
+    if val in ("webcam_blur", "webcam_center_blur", "вебка по центру + блюр"):
+        return "webcam_blur"
     if val in ("auto", "smart", "face"):
         return "auto"
     if val in ("center", "centre"):
@@ -326,7 +336,11 @@ def _normalize_crop_mode(raw: Any, layout_raw: Any = None) -> str:
 
 
 def build_split_settings(cfg: dict) -> SplitSettings | None:
-    if _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout")) != "split":
+    if _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout")) not in (
+        "split",
+        "webcam_retention",
+        "webcam_blur",
+    ):
         return None
     reg = cfg.get("webcam_region") or [0.69, 0.66, 0.30, 0.33]
     if not isinstance(reg, (list, tuple)) or len(reg) != 4:
@@ -363,10 +377,18 @@ def build_job_config(
 
     is_movies = pipeline_source_mode == "movies"
     crop_mode_raw = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
-    if is_movies and crop_mode_raw == "split":
+    if is_movies and crop_mode_raw in ("split", "webcam_retention", "webcam_blur"):
         crop_mode_raw = "blur"
+    try:
+        range_start, range_end = time_range.normalize_time_range(
+            cfg.get("range_start"), cfg.get("range_end")
+        )
+    except ValueError as exc:
+        raise ValueError(f"Некорректный диапазон нарезки: {exc}") from exc
 
     retention_enabled = bool(_as_bool(cfg.get("retention_enabled"), True))
+    if crop_mode_raw == "webcam_retention":
+        retention_enabled = True
     ret_raw = str(cfg.get("retention_preset") or "").strip()
     retention_preset = (
         ret_raw
@@ -498,6 +520,8 @@ def build_job_config(
         smart_fill_mode=str(cfg.get("smart_fill_mode") or "strict").lower(),
         clip_len=float(cfg.get("clip_len") or 45.0),
         timecodes=str(cfg.get("timecodes") or ""),
+        range_start=range_start,
+        range_end=range_end,
         crop_mode=crop_mode_raw,
         banner=build_banner_settings(cfg),
         out_dir=out_dir,
@@ -550,7 +574,11 @@ def build_job_config(
         hook_uppercase=bool(cfg.get("hook_uppercase", False)),
         source_mode=pipeline_source_mode,
         split=split_settings,
-        auto_detect_webcam=(not is_movies and crop_mode_raw == "split" and not bool(cfg.get("webcam_locked"))),
+        auto_detect_webcam=(
+            not is_movies
+            and crop_mode_raw in ("split", "webcam_retention", "webcam_blur")
+            and not bool(cfg.get("webcam_locked"))
+        ),
         banner_mode=str(cfg.get("banner_mode") or "loop"),
         banner_duck_volume=max(0.0, min(1.0, float(cfg.get("banner_duck", 0.20)))),
         banner_audio_volume=max(0.0, min(2.0, float(cfg.get("banner_audio_volume", 1.0)))),

@@ -37,6 +37,7 @@ from core import (
     runtime_rules,
     source_cache,
     splitter,
+    time_range,
     transcriber,
     webcam_detect,
     youtube_auth,
@@ -597,6 +598,10 @@ def create_app(
         is_url = src.lower().startswith(("http://", "https://"))
         cfg = dict(default_studio_config())
         cfg.update(req.config or {})
+        try:
+            time_range.normalize_time_range(cfg.get("range_start"), cfg.get("range_end"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         source_mode = str(cfg.get("source_mode") or "video")
         if source_mode == "movies" and is_url:
             raise HTTPException(status_code=400, detail="В режиме «Фильмы» выберите локальный видеофайл с ПК")

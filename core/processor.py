@@ -622,7 +622,7 @@ def resolve_retention_video_for_clip(
 
 # Режимы кадра, в которых залипалка вообще имеет смысл: полный кадр сверху
 # или вебка сверху. В center/blur/auto залипалка — это утечка старого выбора.
-RETENTION_CAPABLE_MODES = frozenset({"full_retention", "split"})
+RETENTION_CAPABLE_MODES = frozenset({"full_retention", "split", "webcam_retention"})
 
 
 def resolve_retention_settings(
@@ -674,7 +674,35 @@ def build_filter_complex(
         parts.append(f"[0:v]{pre_crop}[v_precrop]")
         vsrc = "[v_precrop]"
 
-    if eff_mode == "full_retention" and retention_video is not None:
+    if eff_mode == "webcam_retention" and retention_video is not None and split is not None and split.region_locked:
+        h_cam, h_bot = split_heights(split.cam_pct)
+        cam_region, cam_size = _map_region_through_pre_crop(split.region, source_size, pre_crop)
+        parts.append(
+            _region_crop_chain(vsrc, cam_region, cam_size)
+            + f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,"
+            f"crop=1080:{h_cam},setsar=1[cam_ret]"
+        )
+        parts.append(
+            f"[{int(retention_input_idx)}:v]scale=1080:{h_bot}:force_original_aspect_ratio=decrease:flags=bicubic,"
+            f"pad=1080:{h_bot}:(ow-iw)/2:(oh-ih)/2:color=#0a0c10,setsar=1[bot_ret]"
+        )
+        chain = "[cam_ret][bot_ret]vstack=inputs=2"
+        if split.separator:
+            chain += f",drawbox=x=0:y={h_cam - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
+        parts.append(chain + "[base]")
+    elif eff_mode in ("webcam_retention", "webcam_blur") and split is not None and split.region_locked:
+        cam_region, cam_size = _map_region_through_pre_crop(split.region, source_size, pre_crop)
+        parts.append(_region_crop_chain(vsrc, cam_region, cam_size) + "split=2[wb_bg][wb_fg]")
+        parts.append(
+            "[wb_bg]scale=1080:1920:force_original_aspect_ratio=increase:flags=bicubic,"
+            "crop=1080:1920,gblur=sigma=24,eq=brightness=-0.06,setsar=1[wb_bg_blur]"
+        )
+        parts.append(
+            "[wb_fg]scale=1080:1200:force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2,setsar=1[wb_fg]"
+        )
+        parts.append("[wb_bg_blur][wb_fg]overlay=(W-w)/2:(H-h)/2[base]")
+    elif eff_mode == "full_retention" and retention_video is not None:
         top_h, bot_h = full_retention_heights(retention_height_pct)
         q_top_h = max(2, (top_h // 4) // 2 * 2)
         parts.append(f"{vsrc}split=2[fr_bgsrc][fr_fgsrc]")
@@ -711,7 +739,7 @@ def build_filter_complex(
         # верхнюю зону в HUD, как это было в v1.3.0.
         cam_split = (
             split
-            if (crop_mode == "split" and split is not None and split.region_locked)
+            if (crop_mode in ("split", "webcam_retention") and split is not None and split.region_locked)
             else None
         )
         if cam_split is not None:
@@ -766,7 +794,7 @@ def build_filter_complex(
             f"{vsrc}crop={cw}:{ch}:x='{x_expr}':y='{y_expr}',"
             f"scale=1080:1920:flags=bicubic,setsar=1[base]"
         )
-    elif crop_mode == "blur" or crop_mode == "auto":
+    elif crop_mode == "blur" or crop_mode == "auto" or eff_mode in ("webcam_retention", "webcam_blur"):
         parts.append(f"{vsrc}split=2[bgsrc][fgsrc]")
         parts.append(
             "[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,"
@@ -1076,7 +1104,9 @@ def build_command(
 
     source_size = (
         probe_video_frame_size(ffprobe, input_path)
-        if crop_mode == "split" and split is not None and split.region_locked
+        if crop_mode in ("split", "webcam_retention", "webcam_blur")
+        and split is not None
+        and split.region_locked
         else None
     )
 
@@ -1508,7 +1538,7 @@ def render_clips(
         video=retention_video,
     )
     max_seg_dur = max((s.duration for s in segments), default=30.0)
-    if crop_mode == "split" and split is not None and split.region_locked:
+    if crop_mode in ("split", "webcam_retention") and split is not None and split.region_locked:
         _, zone_h = split_heights(split.cam_pct)
     else:
         _, zone_h = full_retention_heights(int(retention_height_pct))

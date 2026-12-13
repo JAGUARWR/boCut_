@@ -30,6 +30,8 @@ const FALLBACK_CONFIG: StudioConfig = {
   smart_fill_mode: "strict",
   clip_len: 45,
   timecodes: "00:01:10-00:01:55\n00:03:00-00:03:45",
+  range_start: "",
+  range_end: "",
   ai_count: 5,
   hybrid: true,
   crop_mode: "blur",

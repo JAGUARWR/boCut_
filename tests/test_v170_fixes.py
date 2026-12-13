@@ -85,7 +85,7 @@ class TestUiScaleSettings(unittest.TestCase):
 
 
 class TestAiMomentCount(unittest.TestCase):
-    def test_num_clips_30_uses_two_chunks_and_returns_30(self) -> None:
+    def test_num_clips_30_uses_single_request_and_returns_30(self) -> None:
         segments = [
             {"start": float(i * 5), "end": float(i * 5 + 5), "text": f"фраза {i}"}
             for i in range(60)
@@ -114,12 +114,12 @@ class TestAiMomentCount(unittest.TestCase):
                 max_duration=20,
             )
 
-        self.assertEqual(len(calls), 2)
-        self.assertEqual([call[0]["num_clips"] for call in calls], [15, 15])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([call[0]["num_clips"] for call in calls], [30])
         self.assertTrue(all(call[1] == ai_assistant.AI_SELECT_TIMEOUT_LARGE_SEC for call in calls))
         moments = result["moments"]
         self.assertEqual(len(moments), 30)
-        self.assertEqual(result["remaining"], 10)
+        self.assertEqual(result["remaining"], 11)
         for previous, current in zip(moments, moments[1:], strict=False):
             self.assertLessEqual(previous["end"], current["start"] + 0.2)
 

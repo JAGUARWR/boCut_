@@ -22,7 +22,7 @@ LEGACY_AI_PROXY_URLS = ("https://cold-firefly-7e8c.jaguarwrlol77.workers.dev",)
 AI_TIMEOUT_SEC = 15.0
 AI_SELECT_TIMEOUT_SEC = 35.0
 AI_SELECT_TIMEOUT_LARGE_SEC = 60.0
-AI_SELECT_CHUNK_THRESHOLD = 15
+AI_SELECT_CHUNK_THRESHOLD = 30
 AI_SELECT_MAX_CHUNKS = 3
 MAX_SELECT_CHARS = 110_000
 AI_HOURLY_LIMIT = 12
@@ -521,13 +521,13 @@ def select_moments_with_ai(
 
     chunk_count = 1
     if requested > AI_SELECT_CHUNK_THRESHOLD and len(blocks) >= 2:
-        chunk_count = 2 if requested <= 30 else AI_SELECT_MAX_CHUNKS
+        chunk_count = 2 if requested <= 45 else AI_SELECT_MAX_CHUNKS
         chunk_count = min(chunk_count, len(blocks))
     chunks = _split_blocks_into_chunks(blocks, chunk_count)
     quotas = _allocate_chunk_quotas(chunks, requested)
     timeout = (
         AI_SELECT_TIMEOUT_LARGE_SEC
-        if requested > AI_SELECT_CHUNK_THRESHOLD
+        if requested > 15
         else AI_SELECT_TIMEOUT_SEC
     )
 

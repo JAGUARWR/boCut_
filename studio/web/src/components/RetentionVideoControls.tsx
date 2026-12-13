@@ -287,7 +287,7 @@ export function RetentionVideoControls({
       )}
 
       {err && <div className="text-[13px] text-[#E57373] leading-relaxed">{err}</div>}
-      {cropMode === "full_retention" && selectedList.length === 0 && (
+      {(cropMode === "full_retention" || cropMode === "webcam_retention") && selectedList.length === 0 && (
         <div className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
           Для раскладки «Фулл + залипалка» выберите хотя бы один ролик, иначе низ кадра останется пустым.
         </div>
