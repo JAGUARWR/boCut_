@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 
-from core.runtime import APP_VERSION
+from core.runtime import APP_VERSION, app_dir
 
 GITHUB_REPO = "JAGUARWR/boCut_"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -335,13 +335,27 @@ def _is_inside(path: Path, folder: Path) -> bool:
         return False
 
 
+def build_installer_args(install_dir: str | Path | None = None) -> list[str]:
+    """Аргументы Inno Setup: тихая установка строго в текущую папку."""
+    args = list(INSTALLER_ARGS)
+    target = Path(install_dir).expanduser() if install_dir else app_dir()
+    try:
+        target = target.resolve()
+    except OSError:
+        pass
+    if str(target).strip():
+        args.append(f"/DIR={target}")
+    return args
+
+
 def launch_installer(
     installer_path: str | Path,
     *,
     allowed_dir: Path | None = None,
+    install_dir: str | Path | None = None,
     popen: Callable[..., Any] | None = None,
 ) -> Any:
-    """Запускает Inno Setup detached: /SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS."""
+    """Запускает Inno Setup detached с /DIR=<текущая папка установки>."""
     exe = Path(installer_path).resolve()
     folder = (allowed_dir or update_dir()).resolve()
     if exe.suffix.lower() != ".exe":
@@ -358,7 +372,7 @@ def launch_installer(
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         )
     runner = popen or subprocess.Popen
-    return runner([str(exe), *INSTALLER_ARGS], **kwargs)
+    return runner([str(exe), *build_installer_args(install_dir)], **kwargs)
 
 
 class UpdateManager:
@@ -369,11 +383,13 @@ class UpdateManager:
         current_version: str | None = None,
         *,
         download_folder: Path | None = None,
+        install_dir: Path | None = None,
         client_factory: Callable[[], httpx.Client] | None = None,
         popen: Callable[..., Any] | None = None,
     ) -> None:
         self.current_version = normalize_version(current_version or APP_VERSION) or APP_VERSION
         self.download_folder = Path(download_folder) if download_folder else update_dir()
+        self.install_dir = Path(install_dir) if install_dir else app_dir()
         self._client_factory = client_factory or (lambda: _client(API_TIMEOUT))
         self._popen = popen
         self._lock = threading.Lock()
@@ -479,7 +495,12 @@ class UpdateManager:
             self._state.status = "installing"
             self._state.error = ""
         try:
-            launch_installer(path, allowed_dir=self.download_folder, popen=self._popen)
+            launch_installer(
+                path,
+                allowed_dir=self.download_folder,
+                install_dir=self.install_dir,
+                popen=self._popen,
+            )
         except Exception as exc:
             with self._lock:
                 self._state.status = "error"

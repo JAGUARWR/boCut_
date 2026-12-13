@@ -11,11 +11,21 @@ from core.processor import BannerSettings, SplitSettings
 from utils import env_file
 
 _UNIQUIFY_MODES = ("off", "light", "light_no_zoom")
+_UI_SCALES = (0.8, 0.9, 1.0, 1.1, 1.2)
 
 
 def normalize_uniquify_mode(value: Any) -> str:
     raw = str(value or "off").strip().lower()
     return raw if raw in _UNIQUIFY_MODES else "off"
+
+
+def normalize_ui_scale(value: Any) -> str:
+    try:
+        num = float(str(value).strip())
+    except (TypeError, ValueError):
+        num = 1.0
+    best = min(_UI_SCALES, key=lambda option: abs(option - num))
+    return f"{best:g}"
 
 
 def _default_uniquify_mode() -> str:
@@ -641,6 +651,7 @@ _PLAIN_KEYS = (
     "UNIQUIFY_MODE_DEFAULT",
     "AI_ENABLED",
     "AI_PROXY_URL",
+    "UI_SCALE",
     "FORCE_CPU_RENDER",
 )
 
@@ -673,6 +684,8 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     if not out.get("WHISPER_BACKEND"):
         out["WHISPER_BACKEND"] = "auto"
     out["UNIQUIFY_MODE_DEFAULT"] = normalize_uniquify_mode(out.get("UNIQUIFY_MODE_DEFAULT"))
+    raw_ui_scale = str(out.get("UI_SCALE") or "").strip()
+    out["UI_SCALE"] = normalize_ui_scale(raw_ui_scale) if raw_ui_scale else ""
     ai_enabled = str(out.get("AI_ENABLED") or "").strip().lower()
     out["AI_ENABLED"] = "0" if ai_enabled in ("0", "false", "no", "off") else "1"
     from core.ai_assistant import DEFAULT_AI_PROXY_URL, normalize_proxy_url
@@ -706,6 +719,8 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
                 val = hardware.normalize_performance_mode(val)
             elif key == "UNIQUIFY_MODE_DEFAULT":
                 val = normalize_uniquify_mode(val)
+            elif key == "UI_SCALE":
+                val = normalize_ui_scale(val)
             elif key == "AI_ENABLED":
                 val = "0" if val.lower() in ("0", "false", "no", "off") else "1"
             elif key == "FORCE_CPU_RENDER":
@@ -735,6 +750,7 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
             "UNIQUIFY_MODE_DEFAULT",
             "AI_ENABLED",
             "AI_PROXY_URL",
+            "UI_SCALE",
             "FORCE_CPU_RENDER",
         ):
             if env_k in updates:

@@ -14,6 +14,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from core import ai, local_analyze, paths, runtime, source_cache, splitter
 from core.downloader import download_audio, download_sections, download_video, probe_media_metadata
@@ -28,6 +29,43 @@ from core.transcriber import (
     write_ass_hook,
     write_ass_karaoke,
 )
+
+
+def resolve_hook_text(*, hook_enabled: bool, manual_hook: str, candidate_hook: str) -> str:
+    """Текст хука для рендера: выключенный тумблер всегда важнее AI-хука."""
+    if not hook_enabled:
+        return ""
+    return str(manual_hook or candidate_hook or "").strip()
+
+
+def build_hook_payload(config: Any, candidate_hook: str) -> dict | None:
+    """Payload для ASS/рендера; None означает «хук не рисовать вообще»."""
+    txt = resolve_hook_text(
+        hook_enabled=bool(getattr(config, "hook_enabled", False)),
+        manual_hook=str(getattr(config, "hook_text", "") or ""),
+        candidate_hook=str(candidate_hook or ""),
+    )
+    if not txt:
+        return None
+    return {
+        "enabled": True,
+        "text": txt,
+        "size": config.hook_font_size or config.hook_size,
+        "font_size": config.hook_font_size or config.hook_size,
+        "font_name": config.hook_font_name or config.sub_font or "Montserrat ExtraBold",
+        "color": config.hook_text_color or config.hook_color,
+        "text_color": config.hook_text_color or config.hook_color,
+        "y": config.hook_y,
+        "x_pct": config.hook_x_pct,
+        "y_pct": config.hook_y_pct,
+        "bg_style": config.hook_bg_style,
+        "bg_color": config.hook_bg_color,
+        "bg_opacity": config.hook_bg_opacity,
+        "outline_width": config.hook_outline_width,
+        "duration_sec": config.hook_duration_sec,
+        "max_width_pct": config.hook_max_width_pct,
+        "uppercase": config.hook_uppercase,
+    }
 
 
 @dataclass
@@ -687,41 +725,9 @@ def run_job(
         if config.split is not None and not config.split.cam_top:
             _, h_scr = split_heights(config.split.cam_pct)
             margin_v = 1920 - h_scr + 30
-    engine_name = str(getattr(config, "search_engine", "smart") or "smart").lower()
-
     def _hook_for_clip(idx: int) -> dict | None:
         candidate_hook = str(metas[idx].get("hook_text") or "").strip()
-        manual_hook = config.hook_text.strip()
-        if engine_name == "ai":
-            # AI уже подобрал хук под момент; ручной текст пользователя важнее.
-            txt = manual_hook or candidate_hook
-            if not txt:
-                return None
-        else:
-            if not config.hook_enabled:
-                return None
-            txt = candidate_hook or manual_hook
-            if not txt:
-                return None
-        return {
-            "enabled": True,
-            "text": txt,
-            "size": config.hook_font_size or config.hook_size,
-            "font_size": config.hook_font_size or config.hook_size,
-            "font_name": config.hook_font_name or config.sub_font or "Montserrat ExtraBold",
-            "color": config.hook_text_color or config.hook_color,
-            "text_color": config.hook_text_color or config.hook_color,
-            "y": config.hook_y,
-            "x_pct": config.hook_x_pct,
-            "y_pct": config.hook_y_pct,
-            "bg_style": config.hook_bg_style,
-            "bg_color": config.hook_bg_color,
-            "bg_opacity": config.hook_bg_opacity,
-            "outline_width": config.hook_outline_width,
-            "duration_sec": config.hook_duration_sec,
-            "max_width_pct": config.hook_max_width_pct,
-            "uppercase": config.hook_uppercase,
-        }
+        return build_hook_payload(config, candidate_hook)
 
     if config.hook_enabled and str(config.hook_font_name or "").lower().startswith("montserrat"):
         fonts_dir = runtime.fonts_dir()

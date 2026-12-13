@@ -174,6 +174,122 @@ def split_heights(cam_pct: int) -> tuple[int, int]:
     return h_cam, HEIGHT - h_cam
 
 
+def webcam_crop_rect(
+    region: tuple[float, float, float, float] | list[float],
+    width: int,
+    height: int,
+) -> tuple[int, int, int, int]:
+    """Переводит нормализованный region в пиксельный crop=W:H:X:Y.
+
+    W/H всегда чётные, центр выделенной области сохраняется (с точностью
+    до округления пикселя). Нормализованные координаты не зависят от SAR/DAR,
+    поэтому для кадра после поворота достаточно передать его реальные WxH.
+    """
+    if width < 2 or height < 2:
+        raise ValueError("Некорректный размер кадра")
+    try:
+        x, y, w, h = (float(v) for v in region[:4])
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError("Некорректная область вебки") from exc
+    x = max(0.0, min(1.0, x))
+    y = max(0.0, min(1.0, y))
+    w = max(0.0, min(1.0 - x, w))
+    h = max(0.0, min(1.0 - y, h))
+    if w <= 0 or h <= 0:
+        raise ValueError("Пустая область вебки")
+
+    crop_w = max(2, min(width, int(round(width * w))))
+    crop_h = max(2, min(height, int(round(height * h))))
+    crop_w -= crop_w % 2
+    crop_h -= crop_h % 2
+    crop_w = max(2, crop_w)
+    crop_h = max(2, crop_h)
+
+    center_x = width * (x + w / 2)
+    center_y = height * (y + h / 2)
+    crop_x = int(round(center_x - crop_w / 2))
+    crop_y = int(round(center_y - crop_h / 2))
+    crop_x = max(0, min(width - crop_w, crop_x))
+    crop_y = max(0, min(height - crop_h, crop_y))
+    return crop_w, crop_h, crop_x, crop_y
+
+
+def probe_video_frame_size(ffprobe: str, path: str | Path) -> tuple[int, int] | None:
+    """Реальные размеры кадра после автоповорота FFmpeg (WxH)."""
+    try:
+        proc = run_hidden(
+            [
+                ffprobe, "-v", "error", "-select_streams", "v:0",
+                "-show_entries",
+                "stream=width,height:stream_tags=rotate:stream_side_data=rotation",
+                "-of", "json", str(path),
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+        )
+        data = json.loads(proc.stdout or "{}")
+        stream = (data.get("streams") or [{}])[0]
+        width = int(stream.get("width") or 0)
+        height = int(stream.get("height") or 0)
+        if width <= 0 or height <= 0:
+            return None
+        rotation = (stream.get("tags") or {}).get("rotate")
+        if rotation is None:
+            side = (stream.get("side_data_list") or [{}])[0]
+            rotation = side.get("rotation")
+        try:
+            rotation_deg = int(float(rotation or 0))
+        except (TypeError, ValueError):
+            rotation_deg = 0
+        if abs(rotation_deg) % 180 == 90:
+            width, height = height, width
+        return width, height
+    except Exception:
+        return None
+
+
+def _region_crop_chain(
+    vsrc: str,
+    region: tuple[float, float, float, float] | list[float],
+    source_size: tuple[int, int] | None,
+) -> str:
+    """crop выбранной вебки: точные пиксели при известном размере кадра."""
+    if source_size and source_size[0] > 1 and source_size[1] > 1:
+        cw, ch, cx, cy = webcam_crop_rect(region, int(source_size[0]), int(source_size[1]))
+        return f"{vsrc}crop={cw}:{ch}:{cx}:{cy},"
+    cx, cy, cw, ch = region
+    return f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
+
+
+def _map_region_through_pre_crop(
+    region: tuple[float, float, float, float] | list[float],
+    source_size: tuple[int, int] | None,
+    pre_crop: str | None,
+) -> tuple[tuple[float, float, float, float], tuple[int, int] | None]:
+    """Пересчитывает region, если перед split уже вырезан letterbox."""
+    if not source_size or not pre_crop:
+        return tuple(region), source_size  # type: ignore[return-value]
+    match = re.search(r"crop=(\d+):(\d+):(\d+):(\d+)", pre_crop)
+    if not match:
+        return tuple(region), source_size  # type: ignore[return-value]
+    crop_w, crop_h, crop_x, crop_y = (int(v) for v in match.groups())
+    width, height = source_size
+    if crop_w <= 1 or crop_h <= 1 or crop_w > width or crop_h > height:
+        return tuple(region), source_size  # type: ignore[return-value]
+    x, y, w, h = (float(v) for v in region[:4])
+    left = max(0.0, min(float(crop_w), width * x - crop_x))
+    top = max(0.0, min(float(crop_h), height * y - crop_y))
+    right = max(left, min(float(crop_w), width * (x + w) - crop_x))
+    bottom = max(top, min(float(crop_h), height * (y + h) - crop_y))
+    if right <= left or bottom <= top:
+        return tuple(region), source_size  # type: ignore[return-value]
+    return (
+        left / crop_w,
+        top / crop_h,
+        (right - left) / crop_w,
+        (bottom - top) / crop_h,
+    ), (crop_w, crop_h)
+
+
 def preflight_hardware_encoder(
     ffmpeg: str,
     encoder: str,
@@ -548,6 +664,7 @@ def build_filter_complex(
     retention_height_pct: int = 50,
     layout: str | None = None,
     uniquify: uniquifier.UniquifyPlan | None = None,
+    source_size: tuple[int, int] | None = None,
 ) -> str:
     """Собирает graph фильтров для кадра 1080x1920."""
     eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
@@ -602,10 +719,12 @@ def build_filter_complex(
         else:
             h_top, h_bot = full_retention_heights(retention_height_pct)
         if cam_split is not None:
-            cx, cy, cw, ch = cam_split.region
+            cam_region, cam_size = _map_region_through_pre_crop(
+                cam_split.region, source_size, pre_crop
+            )
             parts.append(
-                f"{vsrc}crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-                f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
+                _region_crop_chain(vsrc, cam_region, cam_size)
+                + f"scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop=1080:{h_top},setsar=1[top_ret]"
             )
         else:
@@ -622,12 +741,12 @@ def build_filter_complex(
             chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={cam_split.sep_color}:t=fill"
         parts.append(chain + "[base]")
     elif crop_mode == "split" and split is not None and split.region_locked:
-        cx, cy, cw, ch = split.region
         h_cam, h_scr = split_heights(split.cam_pct)
         parts.append(f"{vsrc}split=2[v_cam][v_scr]")
+        cam_region, cam_size = _map_region_through_pre_crop(split.region, source_size, pre_crop)
         parts.append(
-            f"[v_cam]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-            f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,"
+            _region_crop_chain("[v_cam]", cam_region, cam_size)
+            + f"scale=1080:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop=1080:{h_cam},setsar=1[cam]"
         )
         parts.append(
@@ -955,6 +1074,12 @@ def build_command(
     pause_mode = bool(timed_plan is not None and banner is not None and banner.pause_video)
     banner_dur = max(0.2, float(timed_plan[1]) - float(timed_plan[0])) if pause_mode and timed_plan else 0.0
 
+    source_size = (
+        probe_video_frame_size(ffprobe, input_path)
+        if crop_mode == "split" and split is not None and split.region_locked
+        else None
+    )
+
     graph = build_filter_complex(
         crop_mode, banner, subtitles, fonts_dir,
         crop_path, split, timed_plan,
@@ -966,6 +1091,7 @@ def build_command(
         retention_height_pct=retention_height_pct,
         layout=layout,
         uniquify=plan,
+        source_size=source_size,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
     cens_list = normalize_censor_intervals(censor_intervals, segment.duration)

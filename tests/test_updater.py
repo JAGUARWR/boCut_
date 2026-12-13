@@ -261,7 +261,11 @@ class TestInstallApi(unittest.TestCase):
             launches.append(args)
             return object()
 
-        update_manager = updater.UpdateManager(download_folder=self.tmp, popen=_fake_popen)
+        update_manager = updater.UpdateManager(
+            download_folder=self.tmp,
+            install_dir=self.tmp / "Custom SSD",
+            popen=_fake_popen,
+        )
         update_manager._state.status = "ready"
         update_manager._state.latest_version = "1.5.0"
         update_manager._state.installer_path = str(installer)
@@ -298,7 +302,7 @@ class TestInstallApi(unittest.TestCase):
         self.assertEqual(len(launches), 1)
         self.assertEqual(
             launches[0][1:],
-            ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
+            [*updater.INSTALLER_ARGS, f"/DIR={(self.tmp / 'Custom SSD').resolve()}"],
         )
         self.assertEqual(Path(launches[0][0]).name, "boCut-Studio-1.5.0-Update.exe")
         schedule.assert_called_once()

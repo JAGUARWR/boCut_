@@ -295,16 +295,25 @@ def _build_diagnostics_report() -> str:
 
 
 def _schedule_process_exit(app: FastAPI, delay: float = 0.8) -> None:
-    """Мягко завершает приложение после ответа API установки обновления."""
+    """Гарантированно завершает приложение после ответа API установки обновления."""
 
     def _do_exit() -> None:
         callback = getattr(app.state, "shutdown_cb", None)
         if callable(callback):
-            try:
-                callback()
-                return
-            except Exception:
-                log.exception("Не удалось мягко завершить приложение после обновления")
+            done = threading.Event()
+
+            def _run_callback() -> None:
+                try:
+                    callback()
+                except Exception:
+                    log.exception("Не удалось мягко завершить приложение после обновления")
+                finally:
+                    done.set()
+
+            worker = threading.Thread(target=_run_callback, daemon=True, name="bocut-update-exit")
+            worker.start()
+            done.wait(timeout=2.5)
+        # Штатный webview/uvicorn может зависнуть в трее — выходим принудительно.
         os._exit(0)
 
     timer = threading.Timer(delay, _do_exit)

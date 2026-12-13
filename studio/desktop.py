@@ -803,7 +803,19 @@ def main() -> None:
         js_api.bind(window)
 
         def _shutdown_for_update() -> None:
-            """Мягкий выход после запуска установщика обновления."""
+            """Снимает окно/иконку, останавливает дочерние процессы и сервер."""
+            jobs_mgr = getattr(fastapi_app.state, "jobs", None)
+            if jobs_mgr is not None and hasattr(jobs_mgr, "stop_all_active_processes"):
+                try:
+                    jobs_mgr.stop_all_active_processes()
+                except Exception:
+                    pass
+            bot_proc = getattr(fastapi_app.state, "bot_proc", None)
+            if bot_proc is not None and bot_proc.poll() is None:
+                try:
+                    bot_proc.terminate()
+                except Exception:
+                    pass
             server.should_exit = True
             try:
                 window.destroy()

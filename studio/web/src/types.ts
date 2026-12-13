@@ -566,6 +566,7 @@ export interface StudioSettings {
   UNIQUIFY_MODE_DEFAULT?: "off" | "light" | "light_no_zoom";
   AI_ENABLED?: string;
   AI_PROXY_URL?: string;
+  UI_SCALE?: string;
   FORCE_CPU_RENDER?: string;
 }
 
