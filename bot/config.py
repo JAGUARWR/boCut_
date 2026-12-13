@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,10 +56,15 @@ def load_bot_config() -> BotConfig:
     if not raw:
         raise BotConfigError(
             "TG_ALLOWED_USER_IDS пуст - бот не стартует: укажите свой Telegram user_id в .env.")
+    # Разрешаем запятую, пробел, перевод строки и точку с запятой: пользователь
+    # часто вставляет список из нескольких ID подряд.
+    parts = [part for part in re.split(r"[,;\s]+", raw) if part]
     try:
-        allowed = {int(part.strip()) for part in raw.split(",") if part.strip()}
+        allowed = {int(part) for part in parts}
     except ValueError:
-        raise BotConfigError("TG_ALLOWED_USER_IDS: ожидаются целые user_id через запятую.")
+        raise BotConfigError(
+            "TG_ALLOWED_USER_IDS: ожидаются целые user_id через запятую или пробел."
+        )
     if not allowed:
         raise BotConfigError("TG_ALLOWED_USER_IDS не содержит ни одного user_id.")
     banners_raw = (os.environ.get("TG_BANNERS_DIR") or "").strip()

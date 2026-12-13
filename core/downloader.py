@@ -1941,11 +1941,18 @@ def cut_local_section(
 
     out_path.unlink(missing_ok=True)
     if audio_only:
-        codec_args = ["-vn", "-c:a", "aac", "-b:a", "160k"]
+        codec_args = [
+            "-vn", "-c:a", "aac", "-b:a", "160k",
+            "-af", "aresample=async=1:first_pts=0",
+        ]
     else:
         codec_args = [
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            # CFR + выравнивание звука: VFR-исходник иначе даёт замирание
+            # последних секунд, когда аудио ещё продолжается.
+            "-fps_mode", "cfr",
             "-c:a", "aac", "-b:a", "160k",
+            "-af", "aresample=async=1:first_pts=0",
         ]
     encode_cmd = [*base, *codec_args, "-movflags", "+faststart", str(out_path)]
     rc, stderr_data = _run_ffmpeg_cancellable(

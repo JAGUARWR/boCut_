@@ -61,6 +61,21 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   const savedTimerRef = useRef<number | null>(null);
   const sysCheckTimerRef = useRef<number | null>(null);
   const repairPollRef = useRef<number | null>(null);
+  // Поля, которые пользователь уже правил вручную. Фоновый ответ
+  // /api/settings (в т.ч. от сохранения UI_SCALE) не должен затирать их,
+  // иначе в токене/ID пропадают только что введённые цифры.
+  const dirtyFieldsRef = useRef<Set<keyof StudioSettings>>(new Set());
+
+  const applyServerSettings = useCallback((incoming: StudioSettings) => {
+    setForm((prev) => {
+      if (!prev || dirtyFieldsRef.current.size === 0) return incoming;
+      const merged = { ...incoming } as Record<string, unknown>;
+      dirtyFieldsRef.current.forEach((key) => {
+        merged[key as string] = prev[key];
+      });
+      return merged as unknown as StudioSettings;
+    });
+  }, []);
 
   const stopRepairPolling = useCallback(() => {
     if (repairPollRef.current !== null) {
@@ -99,7 +114,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
         api.getCacheStats().catch(() => null),
         api.getModels().catch(() => null),
       ]);
-      setForm(res.settings);
+      applyServerSettings(res.settings);
       if (st) setCacheStats(st);
       if (mods) setModelsInfo(mods);
     } catch (e) {
@@ -167,6 +182,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   }
 
   const updateField = <K extends keyof StudioSettings>(key: K, val: StudioSettings[K]) => {
+    dirtyFieldsRef.current.add(key);
     setForm((prev) => (prev ? { ...prev, [key]: val } : prev));
   };
 
@@ -177,7 +193,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
     setErrMsg("");
     try {
       const res = await api.saveSettings({ [`clear_${key}`]: true });
-      setForm(res.settings);
+      dirtyFieldsRef.current.delete(key);
+      applyServerSettings(res.settings);
       await onHealthRefresh(false);
       setSavedMsg("Ключ очищен");
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
@@ -215,6 +232,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
         AI_ENABLED: form.AI_ENABLED ?? "1",
         AI_PROXY_URL: form.AI_PROXY_URL ?? "",
       });
+      dirtyFieldsRef.current.clear();
       setForm(res.settings);
       await onHealthRefresh(false);
       setSavedMsg("Настройки сохранены в .env");
@@ -381,7 +399,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
     updateField("PERFORMANCE_MODE", mode);
     try {
       const res = await api.saveSettings({ PERFORMANCE_MODE: mode });
-      setForm(res.settings);
+      applyServerSettings(res.settings);
       await onHealthRefresh(false);
     } catch (e) {
       setErrMsg((e as Error).message);
@@ -395,7 +413,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
       // Save key if the user pasted a fresh value before verifying
       if (form.ZERNIO_API_KEY && !form.ZERNIO_API_KEY.includes("*")) {
         const saved = await api.saveSettings({ ZERNIO_API_KEY: form.ZERNIO_API_KEY });
-        setForm(saved.settings);
+        applyServerSettings(saved.settings);
       }
       const res = await api.getPublishAccounts(true);
       const igList = (res.accounts || []).filter((a) => a.platform === "instagram");

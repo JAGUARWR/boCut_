@@ -96,6 +96,7 @@ def default_studio_config() -> dict:
         "banner_scale": 60,
         "banner_key_mode": "off",           # off | green | black (legacy)
         "banner_bg_mode": "",               # "" -> inherits banner_key_mode, or none | green | black | black_screen
+        "banner_key_color": "",             # пусто = автоопределение по углам баннера
         "banner_key_similarity": 0.22,
         "banner_key_blend": 0.08,
         "banner_pause_video": None,         # None = auto (True для timed с озвучкой)
@@ -302,12 +303,14 @@ def build_banner_settings(cfg: dict) -> BannerSettings | None:
                 pause_at_sec = parsed_pa
         except (TypeError, ValueError):
             pause_at_sec = None
+    key_color = str(cfg.get("banner_key_color") or "").strip() or None
     return BannerSettings(
         path=str(bpath),
         position="center",
         offset_y=offset_y,
         scale_pct=max(10, min(100, int(cfg.get("banner_scale", 60)))),
         key_mode=bg_mode,
+        key_color=key_color,
         key_similarity=max(0.01, min(0.80, float(cfg.get("banner_key_similarity", 0.22)))),
         key_blend=max(0.0, min(0.50, float(cfg.get("banner_key_blend", 0.08)))),
         pause_video=pause_video,
@@ -780,6 +783,10 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
             "AI_PROXY_URL",
             "UI_SCALE",
             "FORCE_CPU_RENDER",
+            # Бот запускается дочерним процессом из этого же процесса:
+            # токен и ID должны быть в os.environ сразу после Save.
+            "TG_BOT_TOKEN",
+            "TG_ALLOWED_USER_IDS",
         ):
             if env_k in updates:
                 os.environ[env_k] = updates[env_k]

@@ -14,8 +14,8 @@ import urllib.request
 
 from dotenv import load_dotenv
 
+from core import runtime
 from core.downloader import _system_proxy
-from utils.system_check import PROJECT_ROOT
 
 
 def _api(token: str, method: str, payload: dict | None = None, timeout: float = 45) -> dict:
@@ -36,7 +36,8 @@ def main() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
     # override=True: файл .env главнее унаследованного окружения (там могут
     # быть пустые TG_*-заглушки, которые иначе перетрут записанные значения).
-    load_dotenv(PROJECT_ROOT / ".env", override=True)
+    env_path = runtime.env_path()
+    load_dotenv(env_path, override=True)
     token = (os.environ.get("TG_BOT_TOKEN") or "").strip()
     if not token:
         print("TG_BOT_TOKEN пуст в .env - вставьте токен от BotFather.")
@@ -69,7 +70,6 @@ def main() -> None:
             if not user.get("id"):
                 continue
             uid = user["id"]
-            env_path = PROJECT_ROOT / ".env"
             lines = []
             found = False
             for line in env_path.read_text(encoding="utf-8").splitlines():

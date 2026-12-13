@@ -2203,7 +2203,8 @@ class JobManager:
             for k in (
                 "crop_mode", "layout", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
-                "banner_key_mode", "banner_bg_mode", "banner_key_similarity", "banner_key_blend",
+                "banner_key_mode", "banner_bg_mode", "banner_key_color",
+                "banner_key_similarity", "banner_key_blend",
                 "banner_pause_video", "banner_pause_at_sec", "banner_duck", "banner_audio_volume",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
                 "sub_color", "sub_accent_color", "sub_outline_color",
