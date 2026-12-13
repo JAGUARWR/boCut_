@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+import uuid
 from typing import Any
 
 import httpx
 
+from core import runtime
 from core.runtime import APP_VERSION
 
 DEFAULT_AI_PROXY_URL = "https://bocut-ai-proxy.vercel.app"
@@ -23,6 +26,17 @@ AI_HOURLY_LIMIT = 12
 MAX_LOG_CHARS = 6000
 MAX_ERROR_CHARS = 4000
 MAX_TRANSCRIPT_CHARS = 12000
+
+# Укрупнение транскрипта перед AI-отбором: мелкие 3-6-секундные реплики
+# склеиваются в смысловые блоки 12-15 секунд (не более ~220 символов).
+BLOCK_TARGET_SEC = 12.0
+BLOCK_MAX_SEC = 15.0
+BLOCK_MAX_CHARS = 220
+BLOCK_MAX_PAUSE_SEC = 2.5
+
+_CLIENT_ID_LOCK = threading.Lock()
+_CLIENT_ID_CACHE = ""
+_CLIENT_ID_FILENAME = "ai_client_id.txt"
 
 ALLOWED_ACTIONS = (
     "switch_whisper_small",
@@ -88,6 +102,54 @@ def sanitize_for_ai(text: Any, *, max_chars: int = MAX_LOG_CHARS) -> str:
     return value
 
 
+def get_client_id() -> str:
+    """Возвращает стабильный анонимный UUID установки (один на пользователя)."""
+    global _CLIENT_ID_CACHE
+    override = str(os.environ.get("AI_CLIENT_ID") or os.environ.get("BOCUT_AI_CLIENT_ID") or "").strip()
+    if override:
+        return override
+    with _CLIENT_ID_LOCK:
+        if _CLIENT_ID_CACHE:
+            return _CLIENT_ID_CACHE
+        path = runtime.user_data_dir() / _CLIENT_ID_FILENAME
+        try:
+            saved = path.read_text(encoding="utf-8").strip()
+            uuid.UUID(saved)
+        except (OSError, ValueError):
+            saved = ""
+        if not saved:
+            saved = str(uuid.uuid4())
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text(saved + "\n", encoding="utf-8")
+                tmp.replace(path)
+            except OSError:
+                pass
+        _CLIENT_ID_CACHE = saved
+        return saved
+
+
+def _client_headers() -> dict[str, str]:
+    return {**_CLIENT_HEADER, "X-BoCut-Client-Id": get_client_id()}
+
+
+def _post_once(
+    url: str,
+    payload: dict[str, Any],
+    timeout: float,
+    *,
+    trust_env: bool,
+) -> httpx.Response:
+    with httpx.Client(
+        timeout=timeout,
+        follow_redirects=True,
+        headers=_client_headers(),
+        trust_env=trust_env,
+    ) as client:
+        return client.post(url, json=payload)
+
+
 def _post(
     path: str,
     payload: dict[str, Any],
@@ -97,8 +159,20 @@ def _post(
 ) -> dict[str, Any]:
     url = f"{resolve_proxy_url(proxy_url)}{path}"
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=True, headers=_CLIENT_HEADER) as client:
-            resp = client.post(url, json=payload)
+        resp = _post_once(url, payload, timeout, trust_env=True)
+    except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout):
+        # Битой/зависший системный SOCKS/HTTP-прокси (v2rayN, Hiddify, Clash)
+        # не должен блокировать ИИ: одна повторная попытка напрямую.
+        try:
+            resp = _post_once(url, payload, timeout, trust_env=False)
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise AIAssistantError(
+                "ИИ-помощник временно недоступен, проверьте подключение", status=503
+            ) from exc
+        except Exception as exc:  # pragma: no cover - защита от неожиданных ошибок клиента
+            raise AIAssistantError(
+                "ИИ-помощник временно недоступен, проверьте подключение", status=503
+            ) from exc
     except (httpx.TimeoutException, httpx.TransportError) as exc:
         raise AIAssistantError(
             "ИИ-помощник временно недоступен, проверьте подключение", status=503
@@ -200,20 +274,9 @@ def generate_clip_copy(
     }
 
 
-def select_moments_with_ai(
-    segments: Any,
-    num_clips: int = 5,
-    min_duration: int = 15,
-    max_duration: int = 60,
-    style: str = "",
-    proxy_url: str | None = None,
-) -> dict[str, Any]:
-    """POST /v1/ai/select-moments: AI выбирает моменты и хуки из транскрипта."""
-    if not is_enabled():
-        raise AIAssistantError("ИИ-помощник выключен в настройках", status=403)
-
-    lines: list[str] = []
-    video_end = 0.0
+def _collect_ai_segments(segments: Any) -> list[dict[str, Any]]:
+    """Нормализует сегменты транскрипта в список dict с валидными границами."""
+    items: list[dict[str, Any]] = []
     for seg in segments or []:
         if isinstance(seg, dict):
             start, end, text = seg.get("start"), seg.get("end"), seg.get("text")
@@ -229,13 +292,177 @@ def select_moments_with_ai(
             continue
         if e_val <= s_val:
             continue
-        video_end = max(video_end, e_val)
         clean_text = sanitize_for_ai(str(text or "").strip(), max_chars=2000)
         if clean_text:
-            lines.append(f"[{s_val:.1f}-{e_val:.1f}] {clean_text}")
+            items.append({"start": s_val, "end": e_val, "text": clean_text})
+    items.sort(key=lambda item: (item["start"], item["end"]))
+    return items
 
-    if not lines:
+
+def _merge_ai_segments(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Склеивает соседние реплики в блоки ~12-15 секунд / до 220 символов."""
+    blocks: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for item in items:
+        if current is None:
+            current = dict(item)
+            continue
+        gap = item["start"] - current["end"]
+        current_dur = current["end"] - current["start"]
+        merged_dur = item["end"] - current["start"]
+        merged_chars = len(current["text"]) + 1 + len(item["text"])
+        if (
+            gap <= BLOCK_MAX_PAUSE_SEC
+            and current_dur < BLOCK_TARGET_SEC
+            and merged_dur <= BLOCK_MAX_SEC
+            and merged_chars <= BLOCK_MAX_CHARS
+        ):
+            current["end"] = item["end"]
+            current["text"] = f"{current['text']} {item['text']}".strip()
+            continue
+        blocks.append(current)
+        current = dict(item)
+    if current is not None:
+        blocks.append(current)
+    return blocks
+
+
+def _snap_moment_to_segments(
+    items: list[dict[str, Any]],
+    start: float,
+    end: float,
+    video_end: float,
+) -> tuple[int, int, float, float] | None:
+    """Привязывает начало/конец момента к границам исходных фраз."""
+    if not items:
+        return None
+    if video_end > 0:
+        start = min(max(0.0, start), video_end)
+        end = min(max(start + 0.05, end), video_end)
+    if end <= start:
+        return None
+
+    start_idx = len(items) - 1
+    for i, item in enumerate(items):
+        if item["end"] > start:
+            start_idx = i
+            break
+
+    end_idx = start_idx
+    for i, item in enumerate(items):
+        if item["start"] < end:
+            end_idx = i
+        else:
+            break
+    end_idx = max(end_idx, start_idx)
+
+    snapped_start = items[start_idx]["start"]
+    snapped_end = items[end_idx]["end"]
+    if video_end > 0:
+        snapped_end = min(snapped_end, video_end)
+    if snapped_end <= snapped_start:
+        return None
+    return start_idx, end_idx, snapped_start, snapped_end
+
+
+def _trim_moment_to_max(
+    items: list[dict[str, Any]],
+    left_idx: int,
+    right_idx: int,
+    start: float,
+    end: float,
+    max_duration: float,
+    right_limit: float,
+) -> tuple[int, float]:
+    """Подрезает конец длинного момента к ближайшей границе фразы <= max."""
+    if end - start <= max_duration:
+        return right_idx, end
+    max_end = start + max_duration
+    idx = right_idx
+    while idx > left_idx and items[idx]["end"] > max_end:
+        idx -= 1
+    if items[idx]["end"] <= max_end:
+        right_idx = idx
+        end = items[idx]["end"]
+        while (
+            right_idx + 1 < len(items)
+            and items[right_idx + 1]["end"] <= max_end + 1e-6
+            and items[right_idx + 1]["end"] <= right_limit + 1e-6
+        ):
+            right_idx += 1
+            end = items[right_idx]["end"]
+        return right_idx, end
+    return right_idx, max_end
+
+
+def _expand_moment_to_min(
+    items: list[dict[str, Any]],
+    left_idx: int,
+    right_idx: int,
+    start: float,
+    end: float,
+    min_duration: float,
+    max_duration: float,
+    left_limit: float,
+    right_limit: float,
+) -> tuple[int, int, float, float]:
+    """Растит короткий момент назад/вперёд по фразам до min_duration."""
+    prefer_back = True
+    while end - start < min_duration:
+        moved = False
+        if prefer_back:
+            if left_idx > 0:
+                new_start = items[left_idx - 1]["start"]
+                if new_start >= left_limit - 1e-6 and end - new_start <= max_duration:
+                    left_idx -= 1
+                    start = new_start
+                    moved = True
+            if not moved and right_idx + 1 < len(items):
+                new_end = items[right_idx + 1]["end"]
+                if new_end <= right_limit + 1e-6 and new_end - start <= max_duration:
+                    right_idx += 1
+                    end = new_end
+                    moved = True
+        else:
+            if right_idx + 1 < len(items):
+                new_end = items[right_idx + 1]["end"]
+                if new_end <= right_limit + 1e-6 and new_end - start <= max_duration:
+                    right_idx += 1
+                    end = new_end
+                    moved = True
+            if not moved and left_idx > 0:
+                new_start = items[left_idx - 1]["start"]
+                if new_start >= left_limit - 1e-6 and end - new_start <= max_duration:
+                    left_idx -= 1
+                    start = new_start
+                    moved = True
+        if not moved:
+            break
+        prefer_back = not prefer_back
+    return left_idx, right_idx, start, end
+
+
+def select_moments_with_ai(
+    segments: Any,
+    num_clips: int = 5,
+    min_duration: int = 25,
+    max_duration: int = 60,
+    style: str = "",
+    proxy_url: str | None = None,
+) -> dict[str, Any]:
+    """POST /v1/ai/select-moments: AI выбирает моменты и хуки из транскрипта."""
+    if not is_enabled():
+        raise AIAssistantError("ИИ-помощник выключен в настройках", status=403)
+
+    items = _collect_ai_segments(segments)
+    if not items:
         raise AIAssistantError("Нет транскрипта для AI-отбора моментов", status=400)
+    video_end = max(item["end"] for item in items)
+
+    lines = [
+        f"[{block['start']:.1f}-{block['end']:.1f}] {block['text']}"
+        for block in _merge_ai_segments(items)
+    ]
 
     stride = 1
     kept = lines
@@ -246,13 +473,15 @@ def select_moments_with_ai(
     if len(transcript) > MAX_SELECT_CHARS:
         transcript = transcript[:MAX_SELECT_CHARS].rsplit("\n", 1)[0]
 
+    min_d = max(5, int(min_duration or 25))
+    max_d = max(min_d, int(max_duration or 60))
     data = _post(
         "/v1/ai/select-moments",
         {
             "transcript": transcript,
             "num_clips": max(1, min(50, int(num_clips or 5))),
-            "min_duration": max(5, int(min_duration or 15)),
-            "max_duration": max(10, int(max_duration or 60)),
+            "min_duration": min_d,
+            "max_duration": max_d,
             "style": (style or "яркие моменты для Shorts/Reels").strip(),
         },
         proxy_url,
@@ -260,7 +489,7 @@ def select_moments_with_ai(
     )
 
     raw = data.get("moments") if isinstance(data.get("moments"), list) else []
-    cleaned: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict):
             continue
@@ -276,10 +505,16 @@ def select_moments_with_ai(
             end = min(end, video_end)
         if end - start < 2.0:
             continue
-        cleaned.append(
+        snapped = _snap_moment_to_segments(items, start, end, video_end)
+        if snapped is None:
+            continue
+        left_idx, right_idx, snapped_start, snapped_end = snapped
+        candidates.append(
             {
-                "start": round(start, 3),
-                "end": round(end, 3),
+                "start": snapped_start,
+                "end": snapped_end,
+                "_left_idx": left_idx,
+                "_right_idx": right_idx,
                 "title": str(item.get("title") or "").strip()[:160],
                 "reason": str(item.get("reason") or "").strip()[:400],
                 "hook": str(item.get("hook") or item.get("hook_text") or "").strip()[:120],
@@ -287,9 +522,49 @@ def select_moments_with_ai(
             }
         )
 
-    cleaned.sort(key=lambda m: m["start"])
+    candidates.sort(key=lambda m: (m["start"], m["end"]))
+    expanded: list[dict[str, Any]] = []
+    previous_end = 0.0
+    for idx, candidate in enumerate(candidates):
+        left_limit = previous_end
+        right_limit = (
+            candidates[idx + 1]["start"]
+            if idx + 1 < len(candidates)
+            else (video_end if video_end > 0 else candidate["end"])
+        )
+        start = candidate["start"]
+        end = candidate["end"]
+        left_idx = int(candidate["_left_idx"])
+        right_idx = int(candidate["_right_idx"])
+
+        right_idx, end = _trim_moment_to_max(
+            items, left_idx, right_idx, start, end, max_d, right_limit
+        )
+        left_idx, right_idx, start, end = _expand_moment_to_min(
+            items,
+            left_idx,
+            right_idx,
+            start,
+            end,
+            min_d,
+            max_d,
+            left_limit,
+            right_limit,
+        )
+        if end - start > max_d:
+            end = start + max_d
+        if end <= start:
+            continue
+        candidate["start"] = round(start, 3)
+        candidate["end"] = round(end, 3)
+        candidate.pop("_left_idx", None)
+        candidate.pop("_right_idx", None)
+        expanded.append(candidate)
+        previous_end = end
+
+    expanded.sort(key=lambda m: (m["start"], m["end"]))
     moments: list[dict[str, Any]] = []
-    for candidate in cleaned:
+    for candidate in expanded:
         if moments and candidate["start"] < moments[-1]["end"] - 0.2:
             continue
         moments.append(candidate)

@@ -149,6 +149,22 @@ def _release_gpu_memory() -> None:
         pass
 
 
+def _ai_clip_duration_bounds(clip_len: float) -> tuple[int, int]:
+    """Диапазон длительности AI-момента вокруг целевой длины клипа.
+
+    Для целевых 45 с это 30-60 с; для коротких клипов минимум не ниже 20 с,
+    максимум не ниже 60 с.
+    """
+    try:
+        target = float(clip_len)
+    except (TypeError, ValueError):
+        target = 45.0
+    target = max(15.0, min(180.0, target))
+    min_duration = max(20, int(round(target * 2 / 3)))
+    max_duration = max(60, int(round(target * 4 / 3)))
+    return min_duration, max(min_duration, max_duration)
+
+
 def _find_moment_candidates(
     words: list,
     duration: float,
@@ -182,11 +198,12 @@ def _find_moment_candidates(
             for item in sentences
         ]
         try:
+            min_duration, max_duration = _ai_clip_duration_bounds(config.clip_len)
             result = ai_assistant.select_moments_with_ai(
                 segments,
                 num_clips=config.ai_count,
-                min_duration=int(max(10, config.clip_len * 0.45)),
-                max_duration=int(max(30, config.clip_len * 1.45)),
+                min_duration=min_duration,
+                max_duration=max_duration,
                 style="яркие вирусные моменты для Shorts/Reels",
             )
         except ai_assistant.AIAssistantError as exc:

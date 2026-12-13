@@ -12,7 +12,6 @@ import httpx
 from fastapi.testclient import TestClient
 
 from core import ai_assistant, pipeline
-from core.runtime import CancelledError
 from core.transcriber import Word
 from studio.server import app as studio_app
 from studio.server import config_bridge
@@ -39,9 +38,12 @@ class _FakeResponse:
 
 
 class _FakeClient:
-    def __init__(self, response: _FakeResponse | Exception) -> None:
+    def __init__(self, response: _FakeResponse | Exception, init_kwargs: dict | None = None) -> None:
         self._response = response
         self.payloads: list[dict] = []
+        self.init_kwargs = dict(init_kwargs or {})
+        self.headers = dict(self.init_kwargs.get("headers") or {})
+        self.trust_env = self.init_kwargs.get("trust_env")
 
     def __enter__(self) -> _FakeClient:
         return self
@@ -59,10 +61,27 @@ class _FakeClient:
 def _patch_client(response: _FakeResponse | Exception):
     holder = _FakeClient(response)
 
-    def _factory(*_args, **_kwargs):
+    def _factory(*_args, **kwargs):
+        holder.init_kwargs = dict(kwargs)
+        holder.headers = dict(kwargs.get("headers") or {})
+        holder.trust_env = kwargs.get("trust_env")
         return holder
 
     return mock.patch.object(ai_assistant.httpx, "Client", _factory), holder
+
+
+class _ClientSequence:
+    """Возвращает заранее заданные ответы/ошибки для последовательных Client()."""
+
+    def __init__(self, outcomes: list[_FakeResponse | Exception]) -> None:
+        self.outcomes = outcomes
+        self.clients: list[_FakeClient] = []
+
+    def __call__(self, *_args, **kwargs):
+        index = min(len(self.clients), len(self.outcomes) - 1)
+        client = _FakeClient(self.outcomes[index], kwargs)
+        self.clients.append(client)
+        return client
 
 
 class TestSanitize(unittest.TestCase):
@@ -171,8 +190,7 @@ class TestSelectMoments(unittest.TestCase):
                 num_clips=3,
             )
         transcript = holder.payloads[0]["transcript"]
-        self.assertIn("[0.0-1.5] Привет", transcript)
-        self.assertIn("[2.0-4.0] Мир", transcript)
+        self.assertIn("[0.0-4.0] Привет Мир", transcript)
         self.assertEqual(result["limit"], 12)
         self.assertEqual(result["remaining"], 9)
         self.assertEqual(len(result["moments"]), 1)
@@ -189,6 +207,100 @@ class TestSelectMoments(unittest.TestCase):
             ai_assistant.select_moments_with_ai([{"start": 0, "end": 5, "text": "текст"}])
         self.assertEqual(ctx.exception.status, 429)
         self.assertIn("12 запросов/час", str(ctx.exception))
+
+    def test_short_moment_expands_to_min_duration(self) -> None:
+        payload = {
+            "moments": [{"start": 20.0, "end": 26.0, "title": "Панчлайн", "score": 90}],
+            "remaining": 11,
+            "limit": 12,
+        }
+        segments = [
+            {"start": float(i * 5), "end": float(i * 5 + 5), "text": f"фраза {i}"}
+            for i in range(10)
+        ]
+        patch, _ = _patch_client(_FakeResponse(200, payload))
+        with patch:
+            result = ai_assistant.select_moments_with_ai(
+                segments,
+                num_clips=3,
+                min_duration=25,
+                max_duration=60,
+            )
+        self.assertEqual(len(result["moments"]), 1)
+        moment = result["moments"][0]
+        duration = moment["end"] - moment["start"]
+        self.assertGreaterEqual(duration, 25)
+        self.assertLessEqual(duration, 60)
+        self.assertEqual(moment["start"] % 5, 0)
+        self.assertEqual(moment["end"] % 5, 0)
+
+    def test_long_moment_is_trimmed_to_max_duration(self) -> None:
+        payload = {
+            "moments": [{"start": 0.0, "end": 95.0, "title": "Слишком длинный", "score": 80}],
+            "remaining": 10,
+            "limit": 12,
+        }
+        segments = [
+            {"start": float(i * 10), "end": float(i * 10 + 10), "text": f"фраза {i}"}
+            for i in range(10)
+        ]
+        patch, _ = _patch_client(_FakeResponse(200, payload))
+        with patch:
+            result = ai_assistant.select_moments_with_ai(
+                segments,
+                num_clips=3,
+                min_duration=25,
+                max_duration=60,
+            )
+        self.assertEqual(len(result["moments"]), 1)
+        moment = result["moments"][0]
+        duration = moment["end"] - moment["start"]
+        self.assertLessEqual(duration, 60)
+        self.assertGreaterEqual(duration, 25)
+        self.assertEqual(moment["end"] % 10, 0)
+
+    def test_two_short_moments_expand_without_overlap(self) -> None:
+        payload = {
+            "moments": [
+                {"start": 10.0, "end": 16.0, "title": "Первый", "score": 90},
+                {"start": 30.0, "end": 36.0, "title": "Второй", "score": 85},
+            ],
+            "remaining": 10,
+            "limit": 12,
+        }
+        segments = [
+            {"start": float(i * 5), "end": float(i * 5 + 5), "text": f"фраза {i}"}
+            for i in range(12)
+        ]
+        patch, _ = _patch_client(_FakeResponse(200, payload))
+        with patch:
+            result = ai_assistant.select_moments_with_ai(
+                segments,
+                num_clips=3,
+                min_duration=25,
+                max_duration=60,
+            )
+        moments = result["moments"]
+        self.assertEqual(len(moments), 2)
+        for moment in moments:
+            self.assertGreaterEqual(moment["end"] - moment["start"], 25)
+            self.assertLessEqual(moment["end"] - moment["start"], 60)
+        self.assertLessEqual(moments[0]["end"], moments[1]["start"] + 0.2)
+
+    def test_long_transcript_is_merged_into_blocks(self) -> None:
+        segments = [
+            {"start": float(i * 3), "end": float(i * 3 + 3), "text": f"фраза {i}"}
+            for i in range(20)
+        ]
+        patch, holder = _patch_client(_FakeResponse(200, {"moments": [], "remaining": 12}))
+        with patch:
+            ai_assistant.select_moments_with_ai(segments, num_clips=3, min_duration=25, max_duration=60)
+        lines = holder.payloads[0]["transcript"].splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(lines[0].startswith("[0.0-12.0]"))
+        for line in lines:
+            start, end = line[1 : line.index("]")].split("-")
+            self.assertLessEqual(float(end) - float(start), 15)
 
 
 class TestPipelineAiMoments(unittest.TestCase):
@@ -231,6 +343,8 @@ class TestPipelineAiMoments(unittest.TestCase):
                 log=logs.append,
             )
         select.assert_called_once()
+        self.assertEqual(select.call_args.kwargs["min_duration"], 30)
+        self.assertEqual(select.call_args.kwargs["max_duration"], 60)
         self.assertTrue(used_smart)
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0].hook_text, "Смотри до конца")
@@ -261,6 +375,37 @@ class TestPipelineAiMoments(unittest.TestCase):
                 )
         self.assertIn("12 запросов/час", str(ctx.exception))
         self.assertFalse(fallback.called)
+
+
+class TestClientTransport(unittest.TestCase):
+    def test_client_id_is_stable_and_persisted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(ai_assistant.runtime, "user_data_dir", return_value=Path(tmp)),
+                mock.patch.object(ai_assistant, "_CLIENT_ID_CACHE", ""),
+            ):
+                first = ai_assistant.get_client_id()
+                with mock.patch.object(ai_assistant, "_CLIENT_ID_CACHE", ""):
+                    second = ai_assistant.get_client_id()
+            self.assertEqual(first, second)
+            self.assertTrue(first)
+            self.assertEqual((Path(tmp) / "ai_client_id.txt").read_text(encoding="utf-8").strip(), first)
+
+    def test_client_id_header_is_sent(self) -> None:
+        patch, holder = _patch_client(_FakeResponse(200, GOOD_DIAG))
+        with mock.patch.dict(os.environ, {"AI_CLIENT_ID": "test-client-id"}), patch:
+            ai_assistant.diagnose_error("err", [], {})
+        self.assertEqual(holder.headers.get("X-BoCut-Client-Id"), "test-client-id")
+        self.assertIn("X-BoCut-Client", holder.headers)
+
+    def test_retries_without_env_on_proxy_error(self) -> None:
+        for error in (httpx.ProxyError("bad proxy"), httpx.ConnectTimeout("timeout")):
+            with self.subTest(error=type(error).__name__):
+                sequence = _ClientSequence([error, _FakeResponse(200, GOOD_DIAG)])
+                with mock.patch.object(ai_assistant.httpx, "Client", sequence):
+                    result = ai_assistant.diagnose_error("err", [], {})
+                self.assertEqual(result["title"], GOOD_DIAG["title"])
+                self.assertEqual([client.trust_env for client in sequence.clients], [True, False])
 
 
 class TestProxyUrlMigration(unittest.TestCase):

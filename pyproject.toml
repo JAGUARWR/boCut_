@@ -1,6 +1,6 @@
 [project]
 name = "bocut-studio"
-version = "1.6.0"
+version = "1.6.1"
 description = "boCut Studio — локальная нарезка длинных видео в вертикальные Shorts/Reels (Whisper + локальный скоринг + FFmpeg/OpenCV)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -27,6 +27,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "openai>=1.0.0",
     "httpx[socks]>=0.27.0",
+    "socksio>=1.0.0",
     "aiogram>=3.13.0",
     "aiohttp-socks>=0.8.0",
     "psutil>=5.9.0",
