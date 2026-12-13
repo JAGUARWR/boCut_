@@ -1,8 +1,8 @@
-"""Клиент AI-помощника boCut Studio через Cloudflare Worker.
+"""Клиент AI-помощника boCut Studio через публичный прокси.
 
-Студия не хранит ключи Gemini: все запросы идут на публичный прокси-воркер,
-который подставляет ключ на своей стороне. Перед отправкой логи и системная
-информация проходят санитизацию (пути пользователя, токены).
+Студия не хранит ключи Gemini: все запросы идут на публичный прокси
+(Vercel), который подставляет ключ на своей стороне. Перед отправкой логи и
+системная информация проходят санитизацию (пути пользователя, токены).
 """
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ import httpx
 
 from core.runtime import APP_VERSION
 
-DEFAULT_AI_PROXY_URL = "https://cold-firefly-7e8c.jaguarwrlol77.workers.dev"
+DEFAULT_AI_PROXY_URL = "https://bocut-ai-proxy.vercel.app"
+LEGACY_AI_PROXY_URLS = ("https://cold-firefly-7e8c.jaguarwrlol77.workers.dev",)
 AI_TIMEOUT_SEC = 15.0
 AI_SELECT_TIMEOUT_SEC = 35.0
 MAX_SELECT_CHARS = 110_000
@@ -61,9 +62,18 @@ def is_enabled() -> bool:
     return raw not in ("0", "false", "no", "off", "")
 
 
+def normalize_proxy_url(url: str | None) -> str:
+    """Подставляет актуальный прокси вместо устаревшего сохранённого адреса."""
+    raw = str(url or "").strip()
+    for legacy in LEGACY_AI_PROXY_URLS:
+        if legacy in raw:
+            raw = raw.replace(legacy, DEFAULT_AI_PROXY_URL)
+    return raw.rstrip("/")
+
+
 def resolve_proxy_url(proxy_url: str | None = None) -> str:
     url = (proxy_url or os.environ.get("AI_PROXY_URL") or os.environ.get("BOCUT_AI_PROXY_URL") or DEFAULT_AI_PROXY_URL)
-    return str(url).strip().rstrip("/")
+    return normalize_proxy_url(url)
 
 
 def sanitize_for_ai(text: Any, *, max_chars: int = MAX_LOG_CHARS) -> str:
