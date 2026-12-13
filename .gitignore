@@ -7,6 +7,7 @@ hardware_probe.json
 youtube_cookies.txt
 yt_auth_profile/
 .bocut_install.json
+ai_client_id.txt
 
 # Данные, кэши и временные файлы
 data/
