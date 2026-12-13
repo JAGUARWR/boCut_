@@ -1,6 +1,7 @@
-"""Офлайн-тесты AI-помощника: санитизация, клиент Worker и API действий."""
+"""Офлайн-тесты AI-помощника: санитизация, клиент прокси и API действий."""
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from core import ai_assistant, pipeline
 from core.runtime import CancelledError
 from core.transcriber import Word
 from studio.server import app as studio_app
+from studio.server import config_bridge
 from studio.server.db import StudioDB
 from studio.server.jobs import JobManager
 
@@ -259,6 +261,32 @@ class TestPipelineAiMoments(unittest.TestCase):
                 )
         self.assertIn("12 запросов/час", str(ctx.exception))
         self.assertFalse(fallback.called)
+
+
+class TestProxyUrlMigration(unittest.TestCase):
+    LEGACY = "https://cold-firefly-7e8c.jaguarwrlol77.workers.dev"
+
+    def test_normalize_replaces_legacy_worker(self) -> None:
+        self.assertEqual(ai_assistant.normalize_proxy_url(self.LEGACY), ai_assistant.DEFAULT_AI_PROXY_URL)
+        self.assertEqual(ai_assistant.normalize_proxy_url(self.LEGACY + "/"), ai_assistant.DEFAULT_AI_PROXY_URL)
+        self.assertEqual(
+            ai_assistant.normalize_proxy_url("https://example.com/proxy/"),
+            "https://example.com/proxy",
+        )
+
+    def test_settings_load_migrates_saved_legacy_proxy(self) -> None:
+        previous = os.environ.get("AI_PROXY_URL")
+        self.addCleanup(
+            lambda: os.environ.__setitem__("AI_PROXY_URL", previous)
+            if previous is not None
+            else os.environ.pop("AI_PROXY_URL", None)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_text(f"AI_PROXY_URL={self.LEGACY}\n", encoding="utf-8")
+            settings = config_bridge.get_masked_settings(env_path)
+            self.assertEqual(settings["AI_PROXY_URL"], ai_assistant.DEFAULT_AI_PROXY_URL)
+            self.assertIn("AI_PROXY_URL=https://bocut-ai-proxy.vercel.app", env_path.read_text(encoding="utf-8"))
 
 
 class TestAiApi(unittest.TestCase):

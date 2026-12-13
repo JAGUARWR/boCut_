@@ -14,7 +14,7 @@ interface Props {
   update?: UpdateController;
 }
 
-const DEFAULT_AI_PROXY_URL = "https://cold-firefly-7e8c.jaguarwrlol77.workers.dev";
+const DEFAULT_AI_PROXY_URL = "https://bocut-ai-proxy.vercel.app";
 
 const PERF_MODES: Array<{
   id: StudioSettings["PERFORMANCE_MODE"];

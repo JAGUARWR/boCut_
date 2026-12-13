@@ -675,10 +675,17 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     out["UNIQUIFY_MODE_DEFAULT"] = normalize_uniquify_mode(out.get("UNIQUIFY_MODE_DEFAULT"))
     ai_enabled = str(out.get("AI_ENABLED") or "").strip().lower()
     out["AI_ENABLED"] = "0" if ai_enabled in ("0", "false", "no", "off") else "1"
-    if not out.get("AI_PROXY_URL"):
-        from core.ai_assistant import DEFAULT_AI_PROXY_URL
+    from core.ai_assistant import DEFAULT_AI_PROXY_URL, normalize_proxy_url
 
-        out["AI_PROXY_URL"] = DEFAULT_AI_PROXY_URL
+    stored_proxy = str(out.get("AI_PROXY_URL") or "").strip()
+    out["AI_PROXY_URL"] = normalize_proxy_url(stored_proxy) or DEFAULT_AI_PROXY_URL
+    if stored_proxy and out["AI_PROXY_URL"] != stored_proxy:
+        # Миграция: старый Cloudflare Worker заменяется на актуальный прокси,
+        # чтобы ИИ заработал без ручной правки настроек.
+        try:
+            env_file.update_env_file({"AI_PROXY_URL": out["AI_PROXY_URL"]}, env_path=env_path)
+        except OSError:
+            os.environ["AI_PROXY_URL"] = out["AI_PROXY_URL"]
 
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):
