@@ -141,6 +141,12 @@ class TestVersionCompare(unittest.TestCase):
         self.assertTrue(updater.is_newer("1.7.1-beta.1", "1.7.0"))
         self.assertFalse(updater.is_newer("1.7.0", "1.7.1-beta.1"))
 
+    def test_stable_beats_same_version_beta(self) -> None:
+        self.assertTrue(updater.is_newer("1.7.1", "1.7.1-beta.1"))
+        self.assertTrue(updater.is_newer("1.7.1-beta.2", "1.7.1-beta.1"))
+        self.assertFalse(updater.is_newer("1.7.1-beta.1", "1.7.1"))
+        self.assertTrue(updater.is_newer("1.7.1b2", "1.7.1b1"))
+
 
 class TestAssetSelection(unittest.TestCase):
     def test_update_exe_has_priority(self) -> None:

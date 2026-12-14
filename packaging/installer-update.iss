@@ -10,7 +10,7 @@
 ; yt-dlp.exe. Полный Setup.exe по-прежнему содержит всё необходимое.
 
 #ifndef AppVersion
-  #define AppVersion "1.7.1-beta.1"
+  #define AppVersion "1.7.1"
 #endif
 #ifndef AppVersionNumeric
   #define AppVersionNumeric "1.7.1.0"
