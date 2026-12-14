@@ -30,7 +30,11 @@ UPDATE_DIR_NAME = "boCut-update"
 INSTALLER_ARGS = ("/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS")
 CHECKSUMS_NAME = "checksums.txt"
 
-_VERSION_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.\-]+)?$")
+_VERSION_RE = re.compile(
+    r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:[-+.]?([0-9A-Za-z][0-9A-Za-z.\-]*))?$"
+)
+_PRERELEASE_RE = re.compile(r"^(alpha|beta|rc|a|b|c)[.\-]?(\d*)$", re.I)
+_PRERELEASE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2}
 
 
 class UpdateError(RuntimeError):
@@ -105,10 +109,28 @@ def version_tuple(value: str | None) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
+def _version_key(value: str | None) -> tuple[int, int, int, int, int] | None:
+    """Ключ сравнения с учётом pre-release: stable > beta.N > beta."""
+    match = _VERSION_RE.match(str(value or "").strip())
+    if not match:
+        return None
+    core = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    suffix = (match.group(4) or "").strip().lower()
+    if not suffix:
+        return (*core, 4, 0)
+    pre = _PRERELEASE_RE.match(suffix)
+    if pre:
+        rank = _PRERELEASE_RANK.get(pre.group(1).lower(), 3)
+        number = int(pre.group(2) or "0")
+        return (*core, rank, number)
+    numbers = [int(part) for part in re.findall(r"\d+", suffix)]
+    return (*core, 3, numbers[0] if numbers else 0)
+
+
 def is_newer(latest: str | None, current: str | None) -> bool:
-    """Сравнение по semver: 1.4.2 < 1.5.0, 1.9.9 < 1.10.0."""
-    latest_t = version_tuple(latest)
-    current_t = version_tuple(current)
+    """Сравнение по semver с учётом pre-release."""
+    latest_t = _version_key(latest)
+    current_t = _version_key(current)
     if latest_t is None or current_t is None:
         return False
     return latest_t > current_t

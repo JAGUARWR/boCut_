@@ -27,31 +27,31 @@ class TestBotSettingsRoundTrip(unittest.TestCase):
                 first = config_bridge.save_settings_payload(
                     {
                         "TG_BOT_TOKEN": token,
-                        "TG_ALLOWED_USER_IDS": "123456789, 987654321",
+                        "TG_ALLOWED_USER_IDS": "987654321, 555",
                         "UI_SCALE": "1.1",
                     },
                     env_path=env_path,
                 )
                 self.assertTrue(first["TG_BOT_TOKEN_SET"])
                 self.assertTrue(first["TG_BOT_TOKEN"].endswith("7890"))
-                self.assertEqual(first["TG_ALLOWED_USER_IDS"], "123456789, 987654321")
+                self.assertEqual(first["TG_ALLOWED_USER_IDS"], "987654321, 555")
 
                 # Сохранение только UI_SCALE не должно затирать токен/ID.
                 second = config_bridge.save_settings_payload(
                     {"UI_SCALE": "1.2"}, env_path=env_path
                 )
                 self.assertTrue(second["TG_BOT_TOKEN_SET"])
-                self.assertEqual(second["TG_ALLOWED_USER_IDS"], "123456789, 987654321")
+                self.assertEqual(second["TG_ALLOWED_USER_IDS"], "987654321, 555")
                 raw = env_path.read_text(encoding="utf-8")
                 self.assertIn(f"TG_BOT_TOKEN={token}", raw)
                 parsed = config_bridge.get_masked_settings(env_path=env_path)
                 self.assertTrue(parsed["TG_BOT_TOKEN_SET"])
                 self.assertTrue(parsed["TG_BOT_TOKEN"].endswith("7890"))
                 self.assertEqual(
-                    parsed["TG_ALLOWED_USER_IDS"], "123456789, 987654321"
+                    parsed["TG_ALLOWED_USER_IDS"], "987654321, 555"
                 )
                 self.assertEqual(os.environ.get("TG_BOT_TOKEN"), token)
-                self.assertEqual(os.environ.get("TG_ALLOWED_USER_IDS"), "123456789, 987654321")
+                self.assertEqual(os.environ.get("TG_ALLOWED_USER_IDS"), "987654321, 555")
 
                 # Маска из формы не должна перезаписывать реальный токен.
                 masked = second["TG_BOT_TOKEN"]

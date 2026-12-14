@@ -100,11 +100,19 @@ class JobConfig:
     sub_color: str = "#FFFFFF"
     sub_accent_color: str = ""
     sub_outline_color: str = "#000000"
+    sub_outline_enabled: bool = True
+    sub_highlight_enabled: bool = True
     sub_caps: bool = True
     sub_font: str | None = None
     sub_size: int | None = None
     sub_margin_v: int | None = None
     subtitle_y_pct: float | None = None   # None = авто по раскладке | 10..92
+    overlay_image_path: str | None = None
+    overlay_x: float = 0.5
+    overlay_y: float = 0.65
+    overlay_scale: float = 0.65
+    overlay_start: float | None = None
+    overlay_end: float | None = None
     hook_enabled: bool = False
     hook_text: str = ""
     hook_size: int = 64
@@ -966,7 +974,9 @@ def run_job(
                     top_badge=badge_i, subtitle_y_pct=config.subtitle_y_pct,
                     text_color=config.sub_color,
                     accent_color=config.sub_accent_color,
-                    outline_color=config.sub_outline_color))
+                    outline_color=config.sub_outline_color,
+                    outline_enabled=config.sub_outline_enabled,
+                    highlight_enabled=config.sub_highlight_enabled))
         else:
             phrases_font = config.sub_font or "Arial"
             if phrases_font == "Montserrat ExtraBold":
@@ -990,6 +1000,8 @@ def run_job(
                         text_color=config.sub_color,
                         accent_color=config.sub_accent_color,
                         outline_color=config.sub_outline_color,
+                        outline_enabled=config.sub_outline_enabled,
+                        highlight_enabled=config.sub_highlight_enabled,
                     )
                 )
         log(f"Субтитры ({config.sub_style}) подготовлены для {len(subtitle_paths)} клип(ов)")
@@ -1133,5 +1145,11 @@ def run_job(
         retention_height_pct=config.retention_height_pct,
         retention_enabled=config.retention_enabled,
         uniquify_mode=config.uniquify_mode,
+        overlay_image_path=config.overlay_image_path,
+        overlay_x=config.overlay_x,
+        overlay_y=config.overlay_y,
+        overlay_scale=config.overlay_scale,
+        overlay_start=config.overlay_start,
+        overlay_end=config.overlay_end,
     )
     return JobResult(paths=results, metas=metas, temp_files=temp_files, duration=duration)

@@ -948,26 +948,62 @@ export const SetupWizardModal: React.FC<Props> = ({
                             value={draft.sub_color || "#FFFFFF"}
                             onChange={(hex) => patch({ sub_color: hex })}
                           />
-                          <ColorPalettePicker
-                            label="Подсветка (караоке)"
-                            value={draft.sub_accent_color || accentFallback}
-                            onChange={(hex) => patch({ sub_accent_color: hex })}
-                          />
-                          <ColorPalettePicker
-                            label="Обводка"
-                            value={draft.sub_outline_color || "#000000"}
-                            onChange={(hex) => patch({ sub_outline_color: hex })}
-                          />
+                          <div
+                            className={
+                              draft.sub_highlight_enabled === false
+                                ? "opacity-40 pointer-events-none"
+                                : ""
+                            }
+                          >
+                            <ColorPalettePicker
+                              label="Подсветка (караоке)"
+                              value={draft.sub_accent_color || accentFallback}
+                              onChange={(hex) => patch({ sub_accent_color: hex })}
+                            />
+                          </div>
+                          <div
+                            className={
+                              draft.sub_outline_enabled === false
+                                ? "opacity-40 pointer-events-none"
+                                : ""
+                            }
+                          >
+                            <ColorPalettePicker
+                              label="Обводка"
+                              value={draft.sub_outline_color || "#000000"}
+                              onChange={(hex) => patch({ sub_outline_color: hex })}
+                            />
+                          </div>
                         </div>
-                        <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={draft.sub_caps}
-                            onChange={(e) => patch({ sub_caps: e.target.checked })}
-                            className="rounded accent-[#E4E4E7]"
-                          />
-                          Заглавные (CAPS)
-                        </label>
+                        <div className="flex flex-wrap items-center gap-4">
+                          <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draft.sub_outline_enabled !== false}
+                              onChange={(e) => patch({ sub_outline_enabled: e.target.checked })}
+                              className="rounded accent-[#E4E4E7]"
+                            />
+                            Обводка
+                          </label>
+                          <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draft.sub_highlight_enabled !== false}
+                              onChange={(e) => patch({ sub_highlight_enabled: e.target.checked })}
+                              className="rounded accent-[#E4E4E7]"
+                            />
+                            Подсветка слова
+                          </label>
+                          <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draft.sub_caps}
+                              onChange={(e) => patch({ sub_caps: e.target.checked })}
+                              className="rounded accent-[#E4E4E7]"
+                            />
+                            Заглавные (CAPS)
+                          </label>
+                        </div>
                       </div>
                     </div>
                   )}

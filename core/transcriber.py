@@ -177,7 +177,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Shorts,{font},{size},{primary},{secondary},{outline},&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,60,60,{margin_v},1
+Style: Shorts,{font},{size},{primary},{secondary},{outline},&H80000000,-1,0,0,0,100,100,0,0,1,{outline_width},{shadow_width},2,60,60,{margin_v},1
 {extra_styles}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -2113,6 +2113,8 @@ def write_ass_events(
     text_color: str = "#FFFFFF",
     accent_color: str = "",
     outline_color: str = "#000000",
+    outline_enabled: bool = True,
+    highlight_enabled: bool = True,
 ) -> Path:
     """ASS-файл для одного клипа из готовых событий; тайминги сдвигаются к началу клипа.
 
@@ -2142,6 +2144,8 @@ def write_ass_events(
             primary=primary,
             secondary=secondary,
             outline=outline,
+            outline_width=4 if outline_enabled else 0,
+            shadow_width=0,
             extra_styles=extra_styles,
         )
     ]
@@ -2182,13 +2186,16 @@ def write_ass(words: list[Word], clip_start: float, clip_end: float, out_path,
               margin_v: int = 400, font_name: str = "Arial", font_size: int = 72,
               hook: dict | None = None, subtitle_y_pct: float | None = None,
               text_color: str = "#FFFFFF", accent_color: str = "",
-              outline_color: str = "#000000") -> Path:
+              outline_color: str = "#000000", outline_enabled: bool = True,
+              highlight_enabled: bool = True) -> Path:
     """ASS-файл для одного клипа: тайминги слов сдвигаются относительно начала клипа."""
     return write_ass_events(phrases_to_events(group_words(words)), clip_start, clip_end,
                             out_path, margin_v=margin_v, font_name=font_name,
                             font_size=font_size, hook=hook, subtitle_y_pct=subtitle_y_pct,
                             text_color=text_color, accent_color=accent_color,
-                            outline_color=outline_color)
+                            outline_color=outline_color,
+                            outline_enabled=outline_enabled,
+                            highlight_enabled=highlight_enabled)
 
 
 def write_ass_hook(
@@ -2232,7 +2239,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Karaoke,{font},{size},{primary},{secondary},{outline},&H80000000,0,0,0,0,100,100,1,0,1,7,3,2,70,70,{margin_v},1
+Style: Karaoke,{font},{size},{primary},{secondary},{outline},&H80000000,0,0,0,0,100,100,1,0,1,{outline_width},{shadow_width},2,70,70,{margin_v},1
 {extra_styles}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -2322,6 +2329,8 @@ def write_ass_karaoke(
     text_color: str = "#FFFFFF",
     accent_color: str = "",
     outline_color: str = "#000000",
+    outline_enabled: bool = True,
+    highlight_enabled: bool = True,
 ) -> Path:
     """ASS с караоке-подсветкой \\k по словам; по умолчанию Montserrat ExtraBold (assets/fonts).
 
@@ -2334,6 +2343,8 @@ def write_ass_karaoke(
         accent_hex = KARAOKE_ACCENTS.get(accent, KARAOKE_ACCENTS["Жёлтый"])
     primary = _hex_to_ass_bgr(accent_hex, fallback="FFE600")
     secondary = _hex_to_ass_bgr(text_color, fallback="FFFFFF")
+    if not highlight_enabled:
+        primary = secondary
     outline = _hex_to_ass_bgr(outline_color, fallback="000000")
     font = (font_name or "Montserrat ExtraBold").replace(",", " ").strip() or "Montserrat ExtraBold"
     inferred_dur = max([clip_duration] + [float(c.get("end", 0.0)) for c in cues])
@@ -2347,6 +2358,8 @@ def write_ass_karaoke(
             primary=primary,
             secondary=secondary,
             outline=outline,
+            outline_width=7 if outline_enabled else 0,
+            shadow_width=0,
             margin_v=margin_v,
             font=font,
             extra_styles=extra_styles,
@@ -2378,7 +2391,10 @@ def write_ass_karaoke(
                 if best_score is None or score < best_score:
                     best, best_score = split, score
             groups = [list(range(best)), list(range(best, len(tokens)))]
-        rendered = [" ".join(f"{{\\k{karaoke[ti]}}}{tokens[ti]}" for ti in g) for g in groups]
+        if highlight_enabled:
+            rendered = [" ".join(f"{{\\k{karaoke[ti]}}}{tokens[ti]}" for ti in g) for g in groups]
+        else:
+            rendered = [" ".join(tokens[ti] for ti in g) for g in groups]
         body = "\\N".join(rendered)
         widest = max(len(" ".join(tokens[i] for i in g)) for g in groups)
         size_tag = f"\\fs{max(40, round(size * 24 / widest))}" if widest > 24 else ""
