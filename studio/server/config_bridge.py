@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +86,8 @@ def default_studio_config() -> dict:
         "sub_color": "#FFFFFF",
         "sub_accent_color": "",
         "sub_outline_color": "#000000",
+        "sub_outline_enabled": True,
+        "sub_highlight_enabled": True,
         "sub_caps": True,
         "sub_margin_v": 400,                # отступ снизу в 1080x1920 (posY = 1920 - margin_v)
         "subtitle_y_pct": None,             # None = авто по раскладке | 10..92 (центр субтитров, % от 1920)
@@ -103,6 +106,12 @@ def default_studio_config() -> dict:
         "banner_pause_at_sec": None,        # None = авто (середина), либо конкретная секунда паузы
         "banner_duck": 0.20,
         "banner_audio_volume": 1.0,
+        "overlay_image_path": None,
+        "overlay_x": 0.5,
+        "overlay_y": 0.65,
+        "overlay_scale": 0.65,
+        "overlay_start": None,
+        "overlay_end": None,
         "hook_enabled": False,
         "hook_text": "",
         "hook_size": 64,
@@ -257,7 +266,11 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
         for k, v in overrides.items():
             # None для полей залипалки = явная очистка (снятие галочки в UI),
             # а не «оставить значение из базы».
-            if v is not None or k == "subtitle_y_pct" or k in RETENTION_KEYS:
+            if (
+                v is not None
+                or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end")
+                or k in RETENTION_KEYS
+            ):
                 cfg[k] = v
     return _normalize_config_types(cfg)
 
@@ -553,11 +566,27 @@ def build_job_config(
         sub_color=str(cfg.get("sub_color") or "#FFFFFF"),
         sub_accent_color=str(cfg.get("sub_accent_color") or ""),
         sub_outline_color=str(cfg.get("sub_outline_color") or "#000000"),
+        sub_outline_enabled=_as_bool(cfg.get("sub_outline_enabled"), True),
+        sub_highlight_enabled=_as_bool(cfg.get("sub_highlight_enabled"), True),
         sub_caps=bool(cfg.get("sub_caps", True)),
         sub_font=str(cfg.get("sub_font") or "Montserrat ExtraBold"),
         sub_size=sub_size,
         sub_margin_v=margin_v_int,
         subtitle_y_pct=cfg.get("subtitle_y_pct"),
+        overlay_image_path=str(cfg.get("overlay_image_path") or "").strip() or None,
+        overlay_x=max(0.0, min(1.0, _as_float(cfg.get("overlay_x"), 0.5))),
+        overlay_y=max(0.0, min(1.0, _as_float(cfg.get("overlay_y"), 0.65))),
+        overlay_scale=max(0.1, min(1.0, _as_float(cfg.get("overlay_scale"), 0.65))),
+        overlay_start=(
+            None
+            if cfg.get("overlay_start") in (None, "")
+            else max(0.0, _as_float(cfg.get("overlay_start"), 0.0))
+        ),
+        overlay_end=(
+            None
+            if cfg.get("overlay_end") in (None, "")
+            else max(0.0, _as_float(cfg.get("overlay_end"), 0.0))
+        ),
         hook_enabled=bool(cfg.get("hook_enabled", False)),
         hook_text=str(cfg.get("hook_text") or ""),
         hook_size=max(24, min(140, int(cfg.get("hook_size") or 64))),
@@ -696,6 +725,45 @@ def mask_secret(value: str) -> str:
     return "••••"
 
 
+BOT_ID_ERROR = (
+    "Указан ID самого бота, а не ваш личный Telegram ID. "
+    "Узнайте свой ID через @userinfobot и вставьте его в поле Telegram ID."
+)
+TG_INIT_ERROR = "Сначала откройте чат со своим ботом в Telegram и нажмите /start."
+
+
+def extract_bot_id(token: str | None) -> str | None:
+    """Возвращает числовой ID бота из токена (часть до ':')."""
+    raw = str(token or "").strip()
+    if ":" not in raw:
+        return None
+    head = raw.split(":", 1)[0].strip()
+    return head if head.isdigit() else None
+
+
+def parse_telegram_ids(raw: str | None) -> set[str]:
+    parts = re.split(r"[,;\s]+", str(raw or "").strip())
+    return {part for part in parts if part.isdigit()}
+
+
+def validate_telegram_target_ids(
+    token: str | None,
+    *,
+    allowed_ids: str | None = None,
+    chat_id: str | None = None,
+) -> None:
+    """Не даёт сохранить/отправить ID самого бота вместо личного ID."""
+    bot_id = extract_bot_id(token)
+    if not bot_id:
+        return
+    targets = parse_telegram_ids(allowed_ids)
+    explicit = str(chat_id or "").strip()
+    if explicit.isdigit():
+        targets.add(explicit)
+    if bot_id in targets:
+        raise ValueError(BOT_ID_ERROR)
+
+
 def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     env_map = env_file.load_env_map(env_path)
     out: dict[str, Any] = {}
@@ -742,6 +810,27 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
 
 
 def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None) -> dict[str, Any]:
+    env_map = env_file.load_env_map(env_path)
+    token_candidate = str(payload.get("TG_BOT_TOKEN") or "").strip()
+    if payload.get("clear_TG_BOT_TOKEN") or payload.get("TG_BOT_TOKEN_clear"):
+        token_candidate = ""
+    elif not token_candidate or "•" in token_candidate or "*" in token_candidate:
+        token_candidate = (
+            env_map.get("TG_BOT_TOKEN")
+            or os.environ.get("TG_BOT_TOKEN")
+            or os.environ.get("BOT_TOKEN")
+            or ""
+        ).strip()
+    if "TG_ALLOWED_USER_IDS" in payload and payload["TG_ALLOWED_USER_IDS"] is not None:
+        ids_candidate = str(payload.get("TG_ALLOWED_USER_IDS") or "")
+    else:
+        ids_candidate = (
+            env_map.get("TG_ALLOWED_USER_IDS")
+            or os.environ.get("TG_ALLOWED_USER_IDS")
+            or ""
+        )
+    validate_telegram_target_ids(token_candidate, allowed_ids=ids_candidate)
+
     updates: dict[str, str] = {}
     for key in _PLAIN_KEYS:
         if key in payload and payload[key] is not None:

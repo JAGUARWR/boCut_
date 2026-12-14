@@ -9,7 +9,7 @@ on:
       version:
         description: 'App version (e.g. 1.1.7)'
         required: false
-        default: '1.7.0'
+        default: '1.7.1-beta.1'
 
 permissions:
   contents: write
@@ -341,3 +341,7 @@ jobs:
             dist/installer/boCut-Studio-${{ steps.ver.outputs.version }}-Update.exe
             dist/installer/checksums.txt
           generate_release_notes: true
+          # Теги с дефисом (v1.7.1-beta.1) публикуются как Pre-release,
+          # чтобы /releases/latest остался на стабильном v1.7.0.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}

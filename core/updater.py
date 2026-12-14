@@ -30,7 +30,9 @@ UPDATE_DIR_NAME = "boCut-update"
 INSTALLER_ARGS = ("/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS")
 CHECKSUMS_NAME = "checksums.txt"
 
-_VERSION_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.\-]+)?$")
+_VERSION_RE = re.compile(
+    r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:[-+.]?[0-9A-Za-z][0-9A-Za-z.\-]*)?$"
+)
 
 
 class UpdateError(RuntimeError):

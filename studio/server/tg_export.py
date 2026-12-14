@@ -19,6 +19,11 @@ from core.video_utils import (
 from core.video_utils import (
     target_video_kbps as target_video_kbps,  # noqa: PLC0414 - публичный реэкспорт для тестов/бота
 )
+from studio.server.config_bridge import (
+    BOT_ID_ERROR,
+    TG_INIT_ERROR,
+    validate_telegram_target_ids,
+)
 from studio.server.db import StudioDB
 from utils.system_check import check_system, run_hidden
 
@@ -101,6 +106,20 @@ def _prepare_upload_file(
     return compressed, True
 
 
+def _telegram_error_message(status: int, text: str, description: str = "") -> str:
+    haystack = f"{description} {text}".lower()
+    if "bot can't send messages to the bot" in haystack:
+        return BOT_ID_ERROR
+    if "bot can't initiate conversation with a user" in haystack:
+        return TG_INIT_ERROR
+    if "bot was blocked by the user" in haystack:
+        return "Пользователь заблокировал бота. Разблокируйте его в Telegram и попробуйте снова."
+    if "chat not found" in haystack:
+        return "Чат не найден. Проверьте Telegram ID и сначала нажмите /start у бота."
+    detail = (description or text or "").strip()[:300]
+    return f"Telegram API {status}: {detail}" if detail else f"Telegram API {status}"
+
+
 def _tg_request_json(
     client: httpx.Client,
     token: str,
@@ -112,10 +131,25 @@ def _tg_request_json(
     url = f"{TG_API_BASE}/bot{token}/{method}"
     resp = client.post(url, data=data, files=files)
     if resp.status_code >= 400:
-        raise RuntimeError(f"Telegram API {resp.status_code}: {resp.text[:300]}")
+        description = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict):
+                description = str(body.get("description") or "")
+        except Exception:
+            pass
+        raise RuntimeError(
+            _telegram_error_message(resp.status_code, resp.text, description)
+        )
     payload = resp.json()
     if not payload.get("ok"):
-        raise RuntimeError(f"Telegram API error: {payload.get('description') or payload}")
+        raise RuntimeError(
+            _telegram_error_message(
+                403,
+                str(payload),
+                str(payload.get("description") or ""),
+            )
+        )
     return payload.get("result") or {}
 
 
@@ -166,6 +200,7 @@ class TgExporter:
             raise ValueError(
                 "Не задан TG_TARGET_CHAT_ID или TG_ALLOWED_USER_IDS для отправки в Telegram"
             )
+        validate_telegram_target_ids(token, chat_id=target_chat)
 
         all_clips = self.db.list_clips(project_id)
         wanted = set(clip_ids) if clip_ids else None

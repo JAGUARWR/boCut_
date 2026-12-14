@@ -871,6 +871,9 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
                 placeholder="user_id через запятую"
                 className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               />
+              <p className="mt-1 text-[12.5px] text-[#A1A1AA]">
+                Ваш личный ID из @userinfobot, не ID бота
+              </p>
               <div className="mt-1.5 flex items-center gap-1.5 text-[13px] text-[#A1A1AA]">
                 <span>Узнать свой user_id:</span>
                 <button

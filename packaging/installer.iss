@@ -1,5 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "1.7.0"
+  #define AppVersion "1.7.1-beta.1"
+#endif
+#ifndef AppVersionNumeric
+  #define AppVersionNumeric "1.7.1.0"
 #endif
 ; Пути параметризованы, чтобы один и тот же сценарий использовался и в CI
 ; (PyInstaller: dist\boCut Studio), и в локальной Nuitka-сборке
@@ -22,6 +25,7 @@ AppId={{8D6E7F34-5D4C-4F6B-9E8A-12B3C4D5E6F7}
 AppName=boCut Studio
 AppVersion={#AppVersion}
 AppVerName=boCut Studio v{#AppVersion}
+VersionInfoVersion={#AppVersionNumeric}
 AppPublisher=boCut
 DefaultDirName={code:GetDefaultInstallDir}
 UsePreviousAppDir=yes
