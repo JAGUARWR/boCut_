@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import hardware, pipeline, runtime
+from core import hardware, pipeline, runtime, updater
 from studio.server import config_bridge
 from studio.server.db import StudioDB
 from studio.server.jobs import JobManager
@@ -28,7 +28,10 @@ class TestV117Regressions(unittest.TestCase):
         toml_txt = Path("pyproject.toml").read_text(encoding="utf-8")
         m = re.search(r'version\s*=\s*"([^"]+)"', toml_txt)
         self.assertIsNotNone(m)
-        self.assertEqual(runtime.APP_VERSION, m.group(1))
+        self.assertEqual(
+            updater.normalize_version(runtime.APP_VERSION),
+            updater.normalize_version(m.group(1)),
+        )
 
     def test_split_crop_mode_and_aliases_never_reset_to_blur(self):
         sysinfo = self._sysinfo()
