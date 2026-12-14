@@ -4,12 +4,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import downloader, processor, runtime
+from core import downloader, processor, runtime, updater
 
 
 class TestV119Regressions(unittest.TestCase):
     def test_app_version_119_and_ytdlp_in_packaging_and_workflow(self):
-        self.assertGreaterEqual(tuple(int(x) for x in runtime.APP_VERSION.split(".")), (1, 1, 9))
+        normalized = updater.normalize_version(runtime.APP_VERSION)
+        self.assertIsNotNone(normalized)
+        self.assertGreaterEqual(tuple(int(x) for x in normalized.split(".")), (1, 1, 9))
         spec_txt = Path("packaging/bocut.spec").read_text(encoding="utf-8")
         wf_txt = Path(".github/workflows/release-win.yml").read_text(encoding="utf-8")
         self.assertIn("yt-dlp.exe", spec_txt)

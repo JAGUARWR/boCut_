@@ -1,15 +1,18 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  ClipboardPaste,
   Eye,
   EyeOff,
+  ImagePlus,
   Loader2,
   Pause,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  Trash2,
   VolumeX,
   X,
 } from "lucide-react";
@@ -112,6 +115,10 @@ export const ClipEditorModal: React.FC<Props> = ({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [sourceVideoUrl, setSourceVideoUrl] = useState<string | null>(null);
   const [useSourceVideo, setUseSourceVideo] = useState(true);
+  const [projectId, setProjectId] = useState("");
+  const [overlayPreviewUrl, setOverlayPreviewUrl] = useState<string | null>(null);
+  const [overlayBusy, setOverlayBusy] = useState(false);
+  const overlayFileRef = useRef<HTMLInputElement | null>(null);
   const clipTranscript = useMemo(
     () =>
       words
@@ -145,6 +152,8 @@ export const ClipEditorModal: React.FC<Props> = ({
     setEditingWordIdx(null);
     setPlaying(false);
     setPreviewRetention("");
+    setOverlayPreviewUrl(null);
+    setProjectId("");
 
     api
       .getClipEditor(clipId)
@@ -163,6 +172,8 @@ export const ClipEditorModal: React.FC<Props> = ({
         setOverrides(loadedOv);
         setVideoUrl(data.video_url);
         setSourceVideoUrl(data.source_video_url);
+        setProjectId(String(data.clip.project_id || ""));
+        setOverlayPreviewUrl(data.overlay_image_url || null);
         // Если клип уже отрендерен — сразу показываем готовое видео,
         // а не схему исходника.
         setUseSourceVideo(Boolean(data.source_video_url) && !data.video_url);
@@ -342,6 +353,49 @@ export const ClipEditorModal: React.FC<Props> = ({
     return merged;
   }, [safeGlobal, overrides]);
 
+  const uploadOverlayFile = useCallback(
+    async (file: File) => {
+      if (!clipId || !projectId) return;
+      if (!file.type.startsWith("image/")) {
+        setError("Поддерживаются только PNG, JPG и WEBP.");
+        return;
+      }
+      setOverlayBusy(true);
+      setError("");
+      try {
+        const res = await api.uploadClipOverlay(projectId, clipId, file);
+        setOverrides((prev) => ({
+          ...prev,
+          overlay_image_path: res.path,
+          overlay_x: prev.overlay_x ?? 0.5,
+          overlay_y: prev.overlay_y ?? 0.65,
+          overlay_scale: prev.overlay_scale ?? 0.65,
+        }));
+        setOverlayPreviewUrl(res.url);
+        setNotice("Картинка добавлена поверх клипа.");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setOverlayBusy(false);
+      }
+    },
+    [clipId, projectId]
+  );
+
+  useEffect(() => {
+    if (!clipId) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const items = Array.from(event.clipboardData?.items || []);
+      const imageItem = items.find((item) => item.type.startsWith("image/"));
+      const file = imageItem?.getAsFile();
+      if (!file) return;
+      event.preventDefault();
+      void uploadOverlayFile(file);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [clipId, uploadOverlayFile]);
+
   const commitInlineEdit = () => {
     if (editingWordIdx === null) return;
     const trimmed = editingWordText.trim();
@@ -509,6 +563,11 @@ export const ClipEditorModal: React.FC<Props> = ({
                   onVideoEnded={() => setPlaying(false)}
                   isReadyClipVideo={Boolean(!useSourceVideo && videoUrl)}
                   liveSubtitleWords={liveSubtitleWords}
+                  overlayImageUrl={overlayPreviewUrl}
+                  previewTimeSec={Math.max(0, playTimeProj - startSec)}
+                  onOverlayPositionChange={(x, y) =>
+                    setOverrides((prev) => ({ ...prev, overlay_x: x, overlay_y: y }))
+                  }
                   onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
                 />
 
@@ -698,6 +757,8 @@ export const ClipEditorModal: React.FC<Props> = ({
                     const accentName = String(overrides.sub_accent ?? globalConfig.sub_accent ?? "Жёлтый");
                     const accentFallback =
                       assets?.accents?.find((a) => a.name === accentName)?.hex || "#FFE600";
+                    const outlineEnabled = previewConfig.sub_outline_enabled !== false;
+                    const highlightEnabled = previewConfig.sub_highlight_enabled !== false;
                     return (
                       <div className="col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3 p-2.5 rounded-xl bg-[#111113] border border-white/[0.07]">
                         <ColorPalettePicker
@@ -705,19 +766,164 @@ export const ClipEditorModal: React.FC<Props> = ({
                           value={textColor}
                           onChange={(hex) => setOverrides((prev) => ({ ...prev, sub_color: hex }))}
                         />
-                        <ColorPalettePicker
-                          label="Подсветка"
-                          value={accentColor || accentFallback}
-                          onChange={(hex) => setOverrides((prev) => ({ ...prev, sub_accent_color: hex }))}
-                        />
-                        <ColorPalettePicker
-                          label="Обводка"
-                          value={String(overrides.sub_outline_color ?? globalConfig.sub_outline_color ?? "#000000")}
-                          onChange={(hex) => setOverrides((prev) => ({ ...prev, sub_outline_color: hex }))}
-                        />
+                        <div className={highlightEnabled ? "" : "opacity-40 pointer-events-none"}>
+                          <ColorPalettePicker
+                            label="Подсветка"
+                            value={accentColor || accentFallback}
+                            onChange={(hex) => setOverrides((prev) => ({ ...prev, sub_accent_color: hex }))}
+                          />
+                        </div>
+                        <div className={outlineEnabled ? "" : "opacity-40 pointer-events-none"}>
+                          <ColorPalettePicker
+                            label="Обводка"
+                            value={String(overrides.sub_outline_color ?? globalConfig.sub_outline_color ?? "#000000")}
+                            onChange={(hex) => setOverrides((prev) => ({ ...prev, sub_outline_color: hex }))}
+                          />
+                        </div>
+                        <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={outlineEnabled}
+                            onChange={(e) =>
+                              setOverrides((prev) => ({
+                                ...prev,
+                                sub_outline_enabled: e.target.checked,
+                              }))
+                            }
+                            className="rounded accent-[#E4E4E7]"
+                          />
+                          Обводка
+                        </label>
+                        <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={highlightEnabled}
+                            onChange={(e) =>
+                              setOverrides((prev) => ({
+                                ...prev,
+                                sub_highlight_enabled: e.target.checked,
+                              }))
+                            }
+                            className="rounded accent-[#E4E4E7]"
+                          />
+                          Подсветка слова
+                        </label>
                       </div>
                     );
                   })()}
+                  <div className="col-span-2 rounded-xl bg-[#111113] border border-white/[0.07] p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[13px] font-medium text-slate-200">Картинка поверх клипа</div>
+                        <div className="text-[12.5px] text-slate-500">
+                          PNG / JPG / WEBP, или нажмите Ctrl + V, чтобы вставить скриншот
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          ref={overlayFileRef}
+                          type="file"
+                          accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.currentTarget.files?.[0];
+                            e.currentTarget.value = "";
+                            if (file) void uploadOverlayFile(file);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={overlayBusy || !projectId}
+                          onClick={() => overlayFileRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-200 disabled:opacity-40"
+                        >
+                          {overlayBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ImagePlus className="w-3.5 h-3.5" />
+                          )}
+                          Загрузить
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOverrides((prev) => ({ ...prev, overlay_image_path: null }));
+                            setOverlayPreviewUrl(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-400 hover:text-[#E57373]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Убрать картинку
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-slate-500">
+                      <ClipboardPaste className="w-3.5 h-3.5" />
+                      Подсказка: скриншот из буфера можно перетащить мышкой по превью.
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <div className="flex justify-between text-[12.5px] text-slate-400 mb-1">
+                          <span>Размер</span>
+                          <span className="tabular-nums text-slate-200">
+                            {Math.round(Number(previewConfig.overlay_scale ?? 0.65) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={15}
+                          max={100}
+                          step={1}
+                          value={Math.round(Number(previewConfig.overlay_scale ?? 0.65) * 100)}
+                          onChange={(e) =>
+                            setOverrides((prev) => ({
+                              ...prev,
+                              overlay_scale: Number(e.target.value) / 100,
+                            }))
+                          }
+                          className="w-full accent-[#F4F4F5]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[12.5px] text-slate-400 mb-1">Показ с (сек)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={durationSec}
+                          step={0.1}
+                          value={previewConfig.overlay_start ?? ""}
+                          onChange={(e) =>
+                            setOverrides((prev) => ({
+                              ...prev,
+                              overlay_start:
+                                e.target.value.trim() === "" ? null : Number(e.target.value),
+                            }))
+                          }
+                          placeholder="весь клип"
+                          className="w-full px-2 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.07] text-[13px] text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[12.5px] text-slate-400 mb-1">Показ по (сек)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={durationSec}
+                          step={0.1}
+                          value={previewConfig.overlay_end ?? ""}
+                          onChange={(e) =>
+                            setOverrides((prev) => ({
+                              ...prev,
+                              overlay_end:
+                                e.target.value.trim() === "" ? null : Number(e.target.value),
+                            }))
+                          }
+                          placeholder="до конца"
+                          className="w-full px-2 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.07] text-[13px] text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  </div>
                   {isRetentionMode(String(overrides.crop_mode ?? globalConfig.crop_mode)) && (
                   <div>
                     <label className="block text-[13px] text-slate-400 mb-1">Залипалка</label>
