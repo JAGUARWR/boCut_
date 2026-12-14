@@ -16,6 +16,9 @@ interface Props {
   onVideoEnded?: () => void;
   isReadyClipVideo?: boolean;
   liveSubtitleWords?: { word: string; active?: boolean; censored?: boolean }[] | null;
+  overlayImageUrl?: string | null;
+  previewTimeSec?: number;
+  onOverlayPositionChange?: (x: number, y: number) => void;
 }
 
 const ACCENT_HEX: Record<string, string> = {
@@ -40,12 +43,16 @@ export const ClipLivePreview: React.FC<Props> = ({
   onVideoEnded,
   isReadyClipVideo = false,
   liveSubtitleWords,
+  overlayImageUrl,
+  previewTimeSec,
+  onOverlayPositionChange,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [draggingBadge, setDraggingBadge] = useState(false);
   const [draggingBanner, setDraggingBanner] = useState(false);
   const [draggingHook, setDraggingHook] = useState(false);
   const [draggingSubs, setDraggingSubs] = useState(false);
+  const [draggingOverlay, setDraggingOverlay] = useState(false);
   const [bannerMediaUrl, setBannerMediaUrl] = useState<string | null>(null);
   const [bannerPreviewUrl, setBannerPreviewUrl] = useState<string | null>(null);
   const [bannerUpdating, setBannerUpdating] = useState(false);
@@ -432,6 +439,28 @@ export const ClipLivePreview: React.FC<Props> = ({
     onChange({ subtitle_y_pct: Math.max(10, Math.min(92, Math.round(ry))) });
   };
 
+  const outlineEnabled = config.sub_outline_enabled !== false;
+  const highlightEnabled = config.sub_highlight_enabled !== false;
+  const overlayX = Math.max(0, Math.min(1, safeNum(config.overlay_x, 0.5)));
+  const overlayY = Math.max(0, Math.min(1, safeNum(config.overlay_y, 0.65)));
+  const overlayScale = Math.max(0.1, Math.min(1, safeNum(config.overlay_scale, 0.65)));
+  const overlayStart = config.overlay_start ?? null;
+  const overlayEnd = config.overlay_end ?? null;
+  const overlayTimeVisible =
+    previewTimeSec == null ||
+    ((overlayStart == null || previewTimeSec >= overlayStart) &&
+      (overlayEnd == null || previewTimeSec <= overlayEnd));
+
+  const updateOverlayFromPointer = (clientX: number, clientY: number) => {
+    if (!onOverlayPositionChange || !stageRef.current) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    onOverlayPositionChange(
+      Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+      Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
+    );
+  };
+
   const retentionVer = assets?.retention_preview_version || "1";
 
   const badgeEnabled =
@@ -479,18 +508,21 @@ export const ClipLivePreview: React.FC<Props> = ({
           if (draggingBanner) updateBannerFromPointer(e.clientY);
           if (draggingHook) updateHookFromPointer(e.clientX, e.clientY);
           if (draggingSubs) updateSubsFromPointer(e.clientY);
+          if (draggingOverlay) updateOverlayFromPointer(e.clientX, e.clientY);
         }}
         onPointerUp={() => {
           setDraggingBadge(false);
           setDraggingBanner(false);
           setDraggingHook(false);
           setDraggingSubs(false);
+          setDraggingOverlay(false);
         }}
         onPointerCancel={() => {
           setDraggingBadge(false);
           setDraggingBanner(false);
           setDraggingHook(false);
           setDraggingSubs(false);
+          setDraggingOverlay(false);
         }}
         className={`relative aspect-[9/16] ${
           compact ? "w-[210px]" : "w-[260px]"
@@ -897,6 +929,40 @@ export const ClipLivePreview: React.FC<Props> = ({
           </div>
         )}
 
+        {overlayImageUrl && overlayTimeVisible && (
+          <img
+            src={overlayImageUrl}
+            alt="Картинка поверх клипа"
+            draggable={false}
+            onPointerDown={(e) => {
+              if (!onOverlayPositionChange) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setDraggingOverlay(true);
+            }}
+            onPointerMove={(e) => {
+              if (draggingOverlay) updateOverlayFromPointer(e.clientX, e.clientY);
+            }}
+            onPointerUp={() => setDraggingOverlay(false)}
+            onPointerCancel={() => setDraggingOverlay(false)}
+            style={{
+              left: `${overlayX * 100}%`,
+              top: `${overlayY * 100}%`,
+              width: `${overlayScale * 100}%`,
+              transform: "translate(-50%, -50%)",
+              zIndex: 20,
+            }}
+            className={`absolute max-h-[92%] object-contain select-none ${
+              onOverlayPositionChange
+                ? draggingOverlay
+                  ? "cursor-grabbing"
+                  : "cursor-grab"
+                : "pointer-events-none"
+            }`}
+          />
+        )}
+
         {/* Реальный баннер (перетаскиваемый по вертикали) */}
         {bannerFileKey && (
           <div
@@ -1025,18 +1091,26 @@ export const ClipLivePreview: React.FC<Props> = ({
             }}
             title={onChange ? "Перетащите, чтобы изменить позицию субтитров" : undefined}
             className={`absolute inset-x-3 z-30 text-center font-extrabold leading-tight ${
-              onChange ? (draggingSubs ? "cursor-grabbing" : "cursor-grab") : "pointer-events-none"
-            }`}
+              outlineEnabled ? "drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]" : ""
+            } ${onChange ? (draggingSubs ? "cursor-grabbing" : "cursor-grab") : "pointer-events-none"}`}
           >
             {liveSubtitleWords && liveSubtitleWords.length > 0 ? (
               config.sub_style === "Караоке" ? (
-                <span className="inline-flex flex-wrap justify-center gap-1 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">
+                <span
+                  className={`inline-flex flex-wrap justify-center gap-1 ${
+                    outlineEnabled ? "drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]" : ""
+                  }`}
+                >
                   {liveSubtitleWords.map((lw, wi) => {
                     const txt = lw.censored ? "***" : (config.sub_caps ? lw.word.toUpperCase() : lw.word);
                     return (
                       <span
                         key={`${lw.word}_${wi}`}
-                        style={!lw.censored ? { color: lw.active ? accentHex : subTextHex } : undefined}
+                        style={
+                          !lw.censored
+                            ? { color: lw.active && highlightEnabled ? accentHex : subTextHex }
+                            : undefined
+                        }
                         className={lw.censored ? "text-[#E57373]" : ""}
                       >
                         {txt}
@@ -1046,8 +1120,13 @@ export const ClipLivePreview: React.FC<Props> = ({
                 </span>
               ) : (
                 <span
-                  className="inline-block px-2 py-0.5 rounded bg-black/70 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
-                  style={{ borderBottom: `2px solid ${accentHex}`, color: subTextHex }}
+                  className={`inline-block px-2 py-0.5 rounded bg-black/70 ${
+                    outlineEnabled ? "drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]" : ""
+                  }`}
+                  style={{
+                    borderBottom: `2px solid ${highlightEnabled ? accentHex : subTextHex}`,
+                    color: subTextHex,
+                  }}
                 >
                   {liveSubtitleWords
                     .map((lw) => (lw.censored ? "***" : lw.word))
@@ -1055,15 +1134,26 @@ export const ClipLivePreview: React.FC<Props> = ({
                 </span>
               )
             ) : config.sub_style === "Караоке" ? (
-              <span className="inline-flex flex-wrap justify-center gap-1 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">
+              <span
+                className={`inline-flex flex-wrap justify-center gap-1 ${
+                  outlineEnabled ? "drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]" : ""
+                }`}
+              >
                 <span style={{ color: subTextHex }}>{sampleWords[0]}</span>
-                <span style={{ color: accentHex }}>{sampleWords[1]}</span>
+                <span style={{ color: highlightEnabled ? accentHex : subTextHex }}>
+                  {sampleWords[1]}
+                </span>
                 <span style={{ color: subTextHex }}>{sampleWords[2]}</span>
               </span>
             ) : (
               <span
-                className="inline-block px-2 py-0.5 rounded bg-black/70 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
-                style={{ borderBottom: `2px solid ${accentHex}`, color: subTextHex }}
+                className={`inline-block px-2 py-0.5 rounded bg-black/70 ${
+                  outlineEnabled ? "drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]" : ""
+                }`}
+                style={{
+                  borderBottom: `2px solid ${highlightEnabled ? accentHex : subTextHex}`,
+                  color: subTextHex,
+                }}
               >
                 {sampleWords.join(" ")}
               </span>

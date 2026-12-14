@@ -253,6 +253,8 @@ def _build_clip_ass(
                 text_color=getattr(job_cfg, "sub_color", "#FFFFFF"),
                 accent_color=getattr(job_cfg, "sub_accent_color", ""),
                 outline_color=getattr(job_cfg, "sub_outline_color", "#000000"),
+                outline_enabled=getattr(job_cfg, "sub_outline_enabled", True),
+                highlight_enabled=getattr(job_cfg, "sub_highlight_enabled", True),
             )
         else:
             events = transcriber.phrases_to_events(transcriber.group_words(words))
@@ -270,6 +272,8 @@ def _build_clip_ass(
                 text_color=getattr(job_cfg, "sub_color", "#FFFFFF"),
                 accent_color=getattr(job_cfg, "sub_accent_color", ""),
                 outline_color=getattr(job_cfg, "sub_outline_color", "#000000"),
+                outline_enabled=getattr(job_cfg, "sub_outline_enabled", True),
+                highlight_enabled=getattr(job_cfg, "sub_highlight_enabled", True),
             )
         return ass_path, fonts_dir
 
@@ -1704,6 +1708,12 @@ class JobManager:
                     retention_height_pct=job_cfg.retention_height_pct,
                     retention_enabled=job_cfg.retention_enabled,
                     uniquify_mode=job_cfg.uniquify_mode,
+                    overlay_image_path=job_cfg.overlay_image_path,
+                    overlay_x=job_cfg.overlay_x,
+                    overlay_y=job_cfg.overlay_y,
+                    overlay_scale=job_cfg.overlay_scale,
+                    overlay_start=job_cfg.overlay_start,
+                    overlay_end=job_cfg.overlay_end,
                 )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
             final = preview_dir / filename
@@ -2208,7 +2218,9 @@ class JobManager:
                 "banner_pause_video", "banner_pause_at_sec", "banner_duck", "banner_audio_volume",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
                 "sub_color", "sub_accent_color", "sub_outline_color",
-                "subtitle_y_pct",
+                "sub_outline_enabled", "sub_highlight_enabled",
+                "subtitle_y_pct", "overlay_image_path", "overlay_x", "overlay_y",
+                "overlay_scale", "overlay_start", "overlay_end",
                 "retention_enabled", "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
                 "uniquify_mode",
                 "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
@@ -2404,6 +2416,12 @@ class JobManager:
                 retention_height_pct=job_cfg.retention_height_pct,
                 retention_enabled=job_cfg.retention_enabled,
                 uniquify_mode=job_cfg.uniquify_mode,
+                overlay_image_path=job_cfg.overlay_image_path,
+                overlay_x=job_cfg.overlay_x,
+                overlay_y=job_cfg.overlay_y,
+                overlay_scale=job_cfg.overlay_scale,
+                overlay_start=job_cfg.overlay_start,
+                overlay_end=job_cfg.overlay_end,
                 on_crop_path=_on_crop,
                 measured_loudness_list=[cached_loudness] if cached_loudness is not None else None,
                 on_measured_loudness=_on_loud,

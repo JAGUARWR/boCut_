@@ -62,11 +62,19 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   sub_color: "#FFFFFF",
   sub_accent_color: "",
   sub_outline_color: "#000000",
+  sub_outline_enabled: true,
+  sub_highlight_enabled: true,
   sub_caps: true,
   sub_font: "Montserrat ExtraBold",
   sub_size: 96,
   sub_margin_v: 400,
   subtitle_y_pct: null,
+  overlay_image_path: null,
+  overlay_x: 0.5,
+  overlay_y: 0.65,
+  overlay_scale: 0.65,
+  overlay_start: null,
+  overlay_end: null,
   banner_file: "",
   banner_mode: "loop",
   banner_y: 320,
@@ -258,6 +266,23 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
       ? normalizeHexColor(merged.sub_accent_color, "")
       : "",
     sub_outline_color: normalizeHexColor(merged.sub_outline_color, "#000000"),
+    sub_outline_enabled: merged.sub_outline_enabled !== false,
+    sub_highlight_enabled: merged.sub_highlight_enabled !== false,
+    overlay_image_path:
+      typeof merged.overlay_image_path === "string" && merged.overlay_image_path.trim()
+        ? merged.overlay_image_path
+        : null,
+    overlay_x: Math.max(0, Math.min(1, safeNum(merged.overlay_x, 0.5))),
+    overlay_y: Math.max(0, Math.min(1, safeNum(merged.overlay_y, 0.65))),
+    overlay_scale: Math.max(0.1, Math.min(1, safeNum(merged.overlay_scale, 0.65))),
+    overlay_start:
+      merged.overlay_start == null || String(merged.overlay_start).trim() === ""
+        ? null
+        : Math.max(0, safeNum(merged.overlay_start, 0)),
+    overlay_end:
+      merged.overlay_end == null || String(merged.overlay_end).trim() === ""
+        ? null
+        : Math.max(0, safeNum(merged.overlay_end, 0)),
     banner_y: safeNum(merged.banner_y, 320),
     banner_scale: safeNum(merged.banner_scale, 60),
     banner_key_similarity: safeNum(merged.banner_key_similarity, merged.banner_bg_mode === "black" ? 0.12 : 0.2),

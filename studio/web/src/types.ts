@@ -72,6 +72,8 @@ export interface StudioConfig {
   sub_color?: string;
   sub_accent_color?: string;
   sub_outline_color?: string;
+  sub_outline_enabled?: boolean;
+  sub_highlight_enabled?: boolean;
   sub_caps: boolean;
   sub_margin_v: number;
   ai_subs_mode: string;
@@ -105,6 +107,12 @@ export interface StudioConfig {
   hook_max_width_pct?: number;
   hook_uppercase?: boolean;
   subtitle_y_pct?: number | null;
+  overlay_image_path?: string | null;
+  overlay_x?: number;
+  overlay_y?: number;
+  overlay_scale?: number;
+  overlay_start?: number | null;
+  overlay_end?: number | null;
   max_quality?: "720p" | "1080p" | "max";
   auto_vod_minutes?: number;
   render_workers?: number;
@@ -179,6 +187,7 @@ export interface ClipEditorData {
   overrides: Partial<StudioConfig>;
   video_url: string | null;
   source_video_url: string | null;
+  overlay_image_url?: string | null;
 }
 
 export interface PublishRecord {

@@ -669,6 +669,13 @@ def build_filter_complex(
     layout: str | None = None,
     uniquify: uniquifier.UniquifyPlan | None = None,
     source_size: tuple[int, int] | None = None,
+    overlay_image_path: str | None = None,
+    overlay_input_idx: int | None = None,
+    overlay_x: float = 0.5,
+    overlay_y: float = 0.65,
+    overlay_scale: float = 0.65,
+    overlay_start: float | None = None,
+    overlay_end: float | None = None,
 ) -> str:
     """Собирает graph фильтров для кадра 1080x1920."""
     eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
@@ -884,6 +891,36 @@ def build_filter_complex(
     else:
         last = "[base]"
 
+    if (
+        overlay_image_path
+        and overlay_input_idx is not None
+        and Path(overlay_image_path).is_file()
+    ):
+        scale = max(0.1, min(1.0, float(overlay_scale or 0.65)))
+        target_w = max(2, int(round(WIDTH * scale)) // 2 * 2)
+        parts.append(
+            f"[{int(overlay_input_idx)}:v]format=rgba,"
+            f"scale={target_w}:-2:force_divisible_by=2,format=rgba[ov_img]"
+        )
+        cx = int(round(WIDTH * max(0.0, min(1.0, float(overlay_x)))))
+        cy = int(round(HEIGHT * max(0.0, min(1.0, float(overlay_y)))))
+        x_expr = f"max(0\\,min(W-w\\,{cx}-w/2))"
+        y_expr = f"max(0\\,min(H-h\\,{cy}-h/2))"
+        overlay = f"{last}[ov_img]overlay=x='{x_expr}':y='{y_expr}':format=auto"
+        cond = ""
+        if overlay_start is not None and overlay_end is not None:
+            cond = f"between(t,{max(0.0, float(overlay_start)):.3f},{max(0.0, float(overlay_end)):.3f})"
+        elif overlay_start is not None:
+            cond = f"gte(t,{max(0.0, float(overlay_start)):.3f})"
+        elif overlay_end is not None:
+            cond = f"lte(t,{max(0.0, float(overlay_end)):.3f})"
+        if cond:
+            overlay += f":enable='{cond}'"
+        # Статичная картинка держится на последнем кадре (eof_action=repeat),
+        # shortest=1 здесь запрещён: один кадр обрезал бы весь клип.
+        parts.append(overlay + "[ov_img_out]")
+        last = "[ov_img_out]"
+
     # Уникализация: микрозум/цвет/сетка ДО субтитров, скорость/FPS — после.
     # При uniquify=None строки не добавляются, граф остаётся прежним.
     pre = uniquifier.video_prefix_filters(uniquify)
@@ -1069,6 +1106,12 @@ def build_command(
     layout: str | None = None,
     uniquify_mode: str = "off",
     uniquify_plan: uniquifier.UniquifyPlan | None = None,
+    overlay_image_path: str | None = None,
+    overlay_x: float = 0.5,
+    overlay_y: float = 0.65,
+    overlay_scale: float = 0.65,
+    overlay_start: float | None = None,
+    overlay_end: float | None = None,
 ) -> list[str]:
     args = [
         ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
@@ -1111,6 +1154,16 @@ def build_command(
         args += _banner_input_args(banner.path, ffprobe, loop=timed_plan is None)
         next_idx += 1
 
+    overlay_idx: int | None = None
+    overlay_path: Path | None = None
+    if overlay_image_path:
+        candidate = Path(overlay_image_path)
+        if candidate.is_file() and candidate.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+            overlay_idx = next_idx
+            overlay_path = candidate
+            args += ["-i", str(candidate)]
+            next_idx += 1
+
     resolved_key_color = None
     if banner is not None and banner_utils.normalize_bg_mode(banner.key_mode) == "green":
         resolved_key_color = banner.key_color or banner_utils.detect_green_key_color(banner.path, ffmpeg=ffmpeg)
@@ -1138,6 +1191,13 @@ def build_command(
         layout=layout,
         uniquify=plan,
         source_size=source_size,
+        overlay_image_path=str(overlay_path) if overlay_path is not None else None,
+        overlay_input_idx=overlay_idx,
+        overlay_x=overlay_x,
+        overlay_y=overlay_y,
+        overlay_scale=overlay_scale,
+        overlay_start=overlay_start,
+        overlay_end=overlay_end,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
     cens_list = normalize_censor_intervals(censor_intervals, segment.duration)
@@ -1509,6 +1569,12 @@ def render_clips(
     retention_enabled: bool = True,
     uniquify_mode: str = "off",
     uniquify_seed: int | None = None,
+    overlay_image_path: str | None = None,
+    overlay_x: float = 0.5,
+    overlay_y: float = 0.65,
+    overlay_scale: float = 0.65,
+    overlay_start: float | None = None,
+    overlay_end: float | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -1722,6 +1788,12 @@ def render_clips(
                 audio_stream_index=audio_stream_index,
                 retention_height_pct=retention_height_pct,
                 uniquify_plan=uniq_plan,
+                overlay_image_path=overlay_image_path,
+                overlay_x=overlay_x,
+                overlay_y=overlay_y,
+                overlay_scale=overlay_scale,
+                overlay_start=overlay_start,
+                overlay_end=overlay_end,
             )
             try:
                 renderer.render_clip(

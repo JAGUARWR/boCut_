@@ -35,8 +35,22 @@ DEFAULT_SETTINGS = {
 }
 
 
+BOT_ID_ERROR = (
+    "Указан ID самого бота, а не ваш личный Telegram ID. "
+    "Узнайте свой ID через @userinfobot и вставьте его в поле Telegram ID."
+)
+
+
 class BotConfigError(RuntimeError):
     pass
+
+
+def extract_bot_id(token: str | None) -> str | None:
+    raw = str(token or "").strip()
+    if ":" not in raw:
+        return None
+    head = raw.split(":", 1)[0].strip()
+    return head if head.isdigit() else None
 
 
 @dataclass
@@ -67,6 +81,9 @@ def load_bot_config() -> BotConfig:
         )
     if not allowed:
         raise BotConfigError("TG_ALLOWED_USER_IDS не содержит ни одного user_id.")
+    bot_id = extract_bot_id(token)
+    if bot_id and int(bot_id) in allowed:
+        raise BotConfigError(BOT_ID_ERROR)
     banners_raw = (os.environ.get("TG_BANNERS_DIR") or "").strip()
     if banners_raw:
         banners = Path(banners_raw)

@@ -179,6 +179,25 @@ export const api = {
     }
     return data as { ok: boolean; uploaded: BannerAsset; banners: BannerAsset[] };
   },
+  uploadClipOverlay: async (projectId: string, clipId: string, file: File) => {
+    await initSession();
+    const fd = new FormData();
+    fd.append("file", file);
+    const resp = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/clips/${encodeURIComponent(clipId)}/overlay-image`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: authHeaders(),
+        body: fd,
+      }
+    );
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new ApiError(data.detail || `Ошибка загрузки картинки (${resp.status})`, data.code);
+    }
+    return data as { path: string; url: string };
+  },
   openBannersFolder: () => req<{ ok: boolean; folder: string }>("/api/banners/open-folder", { method: "POST" }),
   openUrl: (url: string) =>
     req<{ ok: boolean }>("/api/open-url", {

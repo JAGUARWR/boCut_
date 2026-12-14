@@ -1138,6 +1138,14 @@ def create_app(
             else None
         )
         source_video_url = f"/api/media/clip-source/{clip_id}" if src_media is not None else None
+        overlay_path = str((clip.get("overrides") or {}).get("overlay_image_path") or "").strip()
+        overlay_image_url = None
+        if overlay_path:
+            overlay_file = Path(overlay_path)
+            if overlay_file.is_file():
+                overlay_image_url = (
+                    f"/api/media/clip-overlay/{clip_id}?v={int(overlay_file.stat().st_mtime)}"
+                )
         start_s = float(clip["start_sec"])
         end_s = float(clip["end_sec"])
         return {
@@ -1152,6 +1160,7 @@ def create_app(
             "overrides": clip.get("overrides") or {},
             "video_url": video_url,
             "source_video_url": source_video_url,
+            "overlay_image_url": overlay_image_url,
         }
 
     @app.get("/api/clips/{clip_id}/filmstrip")
@@ -1223,6 +1232,46 @@ def create_app(
             overrides=req.overrides,
         )
         return {"clip": updated}
+
+    @app.post("/api/projects/{project_id}/clips/{clip_id}/overlay-image")
+    async def upload_clip_overlay_image(
+        project_id: str,
+        clip_id: str,
+        file: UploadFile = File(...),
+    ) -> dict:
+        clip = studio_db.get_clip(clip_id)
+        if not clip or clip.get("project_id") != project_id:
+            raise HTTPException(status_code=404, detail="Клип не найден")
+        proj = studio_db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in (".png", ".jpg", ".jpeg", ".webp"):
+            raise HTTPException(
+                status_code=400,
+                detail="Поддерживаются только PNG, JPG и WEBP",
+            )
+        data = await file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="Пустой файл")
+        if len(data) > 15 * 1024 * 1024:
+            raise HTTPException(
+                status_code=400,
+                detail="Картинка больше 15 МБ. Уменьшите файл и попробуйте снова.",
+            )
+        proj_dir = paths.resolve_project_dir(str(proj.get("output_dir") or ""), project_id)
+        overlay_dir = proj_dir / "overlays"
+        overlay_dir.mkdir(parents=True, exist_ok=True)
+        dest = overlay_dir / f"clip_{Path(clip_id).name}{suffix}"
+        dest.write_bytes(data)
+        merged_ov = dict(clip.get("overrides") or {})
+        merged_ov["overlay_image_path"] = str(dest)
+        studio_db.update_clip(clip_id, overrides=merged_ov)
+        version = int(dest.stat().st_mtime)
+        return {
+            "path": str(dest),
+            "url": f"/api/media/clip-overlay/{clip_id}?v={version}",
+        }
 
     @app.post("/api/clips/{clip_id}/cancel")
     def cancel_clip_rerender(clip_id: str) -> dict:
@@ -1527,6 +1576,34 @@ def create_app(
         if p is None or not p.is_file():
             raise HTTPException(status_code=404, detail="Исходный видеофайл не найден")
         return FileResponse(p, media_type="video/mp4")
+
+    @app.get("/api/media/clip-overlay/{clip_id}")
+    def media_clip_overlay(clip_id: str):
+        import mimetypes
+
+        clip = studio_db.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Клип не найден")
+        raw = str((clip.get("overrides") or {}).get("overlay_image_path") or "").strip()
+        p = Path(raw) if raw else None
+        if (
+            p is None
+            or not p.is_file()
+            or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp")
+        ):
+            raise HTTPException(status_code=404, detail="Картинка не найдена")
+        proj = studio_db.get_project(clip["project_id"])
+        if proj:
+            proj_dir = paths.resolve_project_dir(
+                str(proj.get("output_dir") or ""), clip["project_id"]
+            )
+            try:
+                if not p.resolve().is_relative_to(proj_dir.resolve()):
+                    raise HTTPException(status_code=403, detail="Недопустимый путь картинки")
+            except OSError:
+                raise HTTPException(status_code=404, detail="Картинка не найдена")
+        media_type, _ = mimetypes.guess_type(str(p))
+        return FileResponse(p, media_type=media_type or "application/octet-stream")
 
     @app.get("/api/media/filmstrip/{folder}/{filename}")
     def media_filmstrip(folder: str, filename: str):
@@ -1902,7 +1979,10 @@ def create_app(
     @app.put("/api/settings")
     @app.post("/api/settings")
     def put_settings(payload: dict[str, Any]) -> dict:
-        return {"settings": save_settings_payload(payload)}
+        try:
+            return {"settings": save_settings_payload(payload)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     # --------------------------------------------------------------- updates
     def _jobs_busy() -> bool:
