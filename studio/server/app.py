@@ -35,6 +35,7 @@ from core import (
     paths,
     publisher,
     retention_bg,
+    retention_generator,
     runtime,
     runtime_rules,
     source_cache,
@@ -333,6 +334,19 @@ class DownloaderOpenFolderReq(BaseModel):
     path: str | None = None
 
 
+class RetentionGeneratorReq(BaseModel):
+    scene: Any = "ring_escape"
+    palette: Any = "cyberpunk"
+    duration_sec: Any = 30.0
+    fps: Any = 30
+    speed: Any = "normal"
+    aspect: Any = "half"
+    sound_enabled: Any = True
+    sound_volume: Any = 0.35
+    seed: Any = None
+    name: Any = None
+
+
 def _tail_text_file(path: Path, max_lines: int = 120) -> str:
     if not path.is_file():
         return ""
@@ -493,6 +507,122 @@ def create_app(
         if raw_port.isdigit() and int(raw_port) > 0:
             eff_port = int(raw_port)
 
+    # Фоновые генераторы залипалок (Retention Generator 2.0)
+    ret_gen_lock = threading.Lock()
+    ret_gen_jobs: dict[str, dict[str, Any]] = {}
+    ret_gen_preview_cache: dict[str, bytes] = {}
+
+    def _retgen_has_active() -> bool:
+        with ret_gen_lock:
+            return any(j.get("status") == "running" for j in ret_gen_jobs.values())
+
+    def _retgen_cancel_all(timeout: float = 3.0) -> None:
+        with ret_gen_lock:
+            active = [j for j in ret_gen_jobs.values() if j.get("status") == "running"]
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        for job in active:
+            ev = job.get("cancel_event")
+            if ev is not None:
+                try:
+                    ev.set()
+                except Exception:
+                    pass
+        for job in active:
+            thread = job.get("thread")
+            if thread is not None and thread.is_alive():
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining > 0.0:
+                    thread.join(timeout=remaining)
+
+    def _retgen_public_job(job: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "job_id": str(job.get("job_id") or ""),
+            "status": str(job.get("status") or "running"),
+            "progress": int(max(0.0, min(100.0, float(job.get("progress") or 0.0)))),
+            "scene": str(job.get("scene") or ""),
+            "palette": str(job.get("palette") or ""),
+            "duration_sec": float(job.get("duration_sec") or 0.0),
+            "fps": int(job.get("fps") or 30),
+            "speed": str(job.get("speed") or "normal"),
+            "aspect": str(job.get("aspect") or "half"),
+            "sound_enabled": bool(job.get("sound_enabled", True)),
+            "sound_volume": float(job.get("sound_volume") or 0.0),
+            "seed": job.get("seed"),
+            "name": str(job.get("name") or ""),
+            "path": str(job.get("path") or ""),
+            "url": str(job.get("url") or ""),
+            "error": str(job.get("error") or ""),
+            "created_at": job.get("created_at"),
+            "finished_at": job.get("finished_at"),
+            "retentions": job.get("retentions") or [],
+        }
+
+    def _retgen_worker(job_id: str) -> None:
+        with ret_gen_lock:
+            job = ret_gen_jobs.get(job_id)
+            if job is None:
+                return
+            job_copy = dict(job)
+        target = Path(str(job_copy["target_path"]))
+        try:
+            try:
+                sysinfo = check_system()
+                ffmpeg_bin = str(sysinfo.ffmpeg)
+            except Exception as exc:
+                raise RuntimeError(f"FFmpeg не найден: {exc}") from exc
+
+            def _on_progress(value: float) -> None:
+                with ret_gen_lock:
+                    cur = ret_gen_jobs.get(job_id)
+                    if cur is not None and cur.get("status") == "running":
+                        cur["progress"] = max(float(cur.get("progress") or 0.0), float(value))
+
+            retention_generator.render_scene_video(
+                str(job_copy["scene"]),
+                str(job_copy["palette"]),
+                target,
+                duration_sec=float(job_copy["duration_sec"]),
+                fps=int(job_copy["fps"]),
+                speed=str(job_copy["speed"]),
+                aspect=str(job_copy["aspect"]),
+                sound_enabled=bool(job_copy["sound_enabled"]),
+                sound_volume=float(job_copy["sound_volume"]),
+                seed=job_copy.get("seed"),
+                ffmpeg=ffmpeg_bin,
+                cancel_event=job_copy.get("cancel_event"),
+                progress_cb=_on_progress,
+            )
+            items = paths.scan_retentions()
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "done"
+                    cur["progress"] = 100.0
+                    cur["name"] = target.name
+                    cur["path"] = str(target)
+                    cur["url"] = f"/api/retentions/{target.name}"
+                    cur["error"] = ""
+                    cur["retentions"] = items
+                    cur["finished_at"] = time.time()
+        except retention_generator.RetentionGenerationCancelled:
+            retention_generator.cleanup_partial_outputs(target)
+            paths.cleanup_retention_parts(target)
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "cancelled"
+                    cur["error"] = "Генерация отменена"
+                    cur["finished_at"] = time.time()
+        except Exception as exc:
+            retention_generator.cleanup_partial_outputs(target)
+            paths.cleanup_retention_parts(target)
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "error"
+                    cur["error"] = str(exc)
+                    cur["finished_at"] = time.time()
+
     def _shutdown_services() -> None:
         """Штатно гасит фоновые сервисы, worker, экспортёр и чекпоинтит SQLite WAL."""
         try:
@@ -510,6 +640,10 @@ def create_app(
             media_loader.stop_all_downloads(wait_timeout=3.0)
         except Exception:
             log.exception("shutdown: ошибка остановки media_loader")
+        try:
+            _retgen_cancel_all(timeout=3.0)
+        except Exception:
+            log.exception("shutdown: ошибка остановки генераторов залипалок")
         try:
             if hasattr(manager, "stop_all_active_processes"):
                 manager.stop_all_active_processes()
@@ -2091,6 +2225,162 @@ def create_app(
         webbrowser.open(target)
         return {"ok": True}
 
+    @app.get("/api/retentions/generator/meta")
+    def retention_generator_meta() -> dict:
+        return retention_generator.generator_meta()
+
+    @app.get("/api/retentions/generator/preview")
+    def retention_generator_preview(
+        scene: str = "ring_escape",
+        palette: str = "cyberpunk",
+        seed: str = "42",
+        aspect: str = "half",
+    ):
+        from fastapi.responses import Response
+
+        raw_seed = str(seed if seed is not None else "").strip()
+        seed_value: int = 42
+        if raw_seed:
+            try:
+                seed_value = int(raw_seed)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="Seed должен быть целым числом") from exc
+        try:
+            params = retention_generator.validate_generation_params(
+                scene=scene,
+                palette=palette,
+                duration_sec=retention_generator.DEFAULT_DURATION_SEC,
+                fps=retention_generator.DEFAULT_FPS,
+                speed=retention_generator.DEFAULT_SPEED,
+                aspect=aspect,
+                seed=seed_value,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cache_key = (
+            f"{params['scene']}:{params['palette']}:{seed_value}:{params['aspect']}:"
+            f"v{retention_generator.GENERATOR_VERSION}"
+        )
+        with ret_gen_lock:
+            cached = ret_gen_preview_cache.get(cache_key)
+        if cached is None:
+            try:
+                cached = retention_generator.render_preview_png_bytes(
+                    params["scene"], params["palette"], seed=seed_value, aspect=params["aspect"],
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Ошибка генерации превью: {exc}") from exc
+            with ret_gen_lock:
+                ret_gen_preview_cache[cache_key] = cached
+        return Response(
+            content=cached,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.post("/api/retentions/generator/start")
+    def retention_generator_start(req: RetentionGeneratorReq) -> dict:
+        try:
+            params = retention_generator.validate_generation_params(**req.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        effective_seed = (
+            int(params["seed"])
+            if params["seed"] is not None
+            else int(time.time_ns() & 0x7FFFFFFF)
+        )
+        base_name = str(params["name"] or "").strip() or f"{params['scene']}_{params['palette']}"
+        try:
+            target = paths.unique_retention_output_path(base_name, fallback="retention")
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Не удалось подготовить папку залипалок: {exc}") from exc
+        job_id = secrets.token_hex(8)
+        cancel_event = threading.Event()
+        job: dict[str, Any] = {
+            "job_id": job_id,
+            "status": "running",
+            "progress": 0.0,
+            "scene": params["scene"],
+            "palette": params["palette"],
+            "duration_sec": params["duration_sec"],
+            "fps": params["fps"],
+            "speed": params["speed"],
+            "aspect": params["aspect"],
+            "sound_enabled": params["sound_enabled"],
+            "sound_volume": params["sound_volume"],
+            "seed": effective_seed,
+            "name": target.name,
+            "target_path": str(target),
+            "path": "",
+            "url": "",
+            "error": "",
+            "created_at": time.time(),
+            "finished_at": None,
+            "cancel_event": cancel_event,
+            "thread": None,
+            "retentions": [],
+        }
+        worker = threading.Thread(target=_retgen_worker, args=(job_id,), daemon=True, name=f"retgen-{job_id}")
+        job["thread"] = worker
+        with ret_gen_lock:
+            ret_gen_jobs[job_id] = job
+            if len(ret_gen_jobs) > 80:
+                done_ids = [
+                    jid for jid, j in ret_gen_jobs.items()
+                    if j.get("status") != "running" and jid != job_id
+                ]
+                for jid in done_ids[: max(0, len(ret_gen_jobs) - 80)]:
+                    ret_gen_jobs.pop(jid, None)
+        worker.start()
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "status": "running",
+            "seed": effective_seed,
+            "name": target.name,
+        }
+
+    @app.get("/api/retentions/generator/status/{job_id}")
+    def retention_generator_status(job_id: str) -> dict:
+        with ret_gen_lock:
+            job = ret_gen_jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="Задача генерации не найдена")
+            return _retgen_public_job(job)
+
+    @app.post("/api/retentions/generator/cancel/{job_id}")
+    def retention_generator_cancel(job_id: str) -> dict:
+        with ret_gen_lock:
+            job = ret_gen_jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="Задача генерации не найдена")
+            cancel_event = job.get("cancel_event")
+            thread = job.get("thread")
+            target = Path(str(job.get("target_path") or ""))
+            status_now = str(job.get("status") or "running")
+        if cancel_event is not None:
+            try:
+                cancel_event.set()
+            except Exception:
+                pass
+        if status_now == "running" and thread is not None and thread.is_alive():
+            thread.join(timeout=15.0)
+        if target != Path("."):
+            retention_generator.cleanup_partial_outputs(target)
+            paths.cleanup_retention_parts(target)
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is not None and cur.get("status") == "running":
+                    cur["status"] = "cancelled"
+                    cur["error"] = "Генерация отменена"
+                    cur["finished_at"] = time.time()
+        with ret_gen_lock:
+            cur = ret_gen_jobs.get(job_id)
+            if cur is None:
+                raise HTTPException(status_code=404, detail="Задача генерации не найдена")
+            payload = _retgen_public_job(cur)
+        return {"ok": True, **payload}
+
     @app.get("/api/retentions")
     def list_retentions() -> dict:
         return {
@@ -2287,6 +2577,8 @@ def create_app(
                     busy = bool(media_loader.has_active_downloads())
                 except Exception:
                     busy = False
+            if not busy:
+                busy = _retgen_has_active()
             return busy
         except Exception:
             return False

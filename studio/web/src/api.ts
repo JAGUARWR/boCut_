@@ -19,6 +19,9 @@ import type {
   ModelsListResponse,
   Preset,
   Project,
+  RetentionGeneratorMeta,
+  RetentionGeneratorStartPayload,
+  RetentionGeneratorStatus,
   RetentionVideoItem,
   QueuedJobSummary,
   RepairResult,
@@ -247,6 +250,30 @@ export const api = {
   deleteRetention: (filename: string) =>
     req<{ ok: boolean; retentions: RetentionVideoItem[] }>(`/api/retentions/${encodeURIComponent(filename)}`, {
       method: "DELETE",
+    }),
+  getRetentionGeneratorMeta: () => req<RetentionGeneratorMeta>("/api/retentions/generator/meta"),
+  retentionGeneratorPreviewUrl: (params: { scene: string; palette: string; seed: number; aspect: string }) => {
+    const qs = new URLSearchParams({
+      scene: params.scene,
+      palette: params.palette,
+      seed: String(params.seed),
+      aspect: params.aspect,
+    });
+    return `/api/retentions/generator/preview?${qs.toString()}`;
+  },
+  startRetentionGenerator: (payload: RetentionGeneratorStartPayload) =>
+    req<{ ok: boolean; job_id: string; status: string; seed: number; name: string }>(
+      "/api/retentions/generator/start",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  getRetentionGeneratorStatus: (jobId: string) =>
+    req<RetentionGeneratorStatus>(`/api/retentions/generator/status/${encodeURIComponent(jobId)}`),
+  cancelRetentionGenerator: (jobId: string) =>
+    req<RetentionGeneratorStatus>(`/api/retentions/generator/cancel/${encodeURIComponent(jobId)}`, {
+      method: "POST",
     }),
   openProjectFolder: (projectId: string) =>
     req<{ ok: boolean; folder: string; opened_path?: string }>(`/api/projects/${encodeURIComponent(projectId)}/open-folder`, {

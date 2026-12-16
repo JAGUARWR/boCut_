@@ -345,6 +345,43 @@ def delete_retention(filename: str) -> bool:
     return False
 
 
+def unique_retention_output_path(name: str | None, *, fallback: str = "retention") -> Path:
+    """Готовит уникальный путь MP4 в retentions_dir для сгенерированной залипалки.
+
+    Имя санитизируется как Windows-имя файла; расширение всегда .mp4.
+    """
+    raw = Path(str(name or "").replace("\\", "/")).name
+    stem = sanitize_windows_name(Path(raw).stem if raw else "", max_len=55, fallback=fallback)
+    dest_dir = retentions_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    candidate = dest_dir / f"{stem}.mp4"
+    n = 2
+    while candidate.exists():
+        candidate = dest_dir / f"{stem} ({n}).mp4"
+        n += 1
+    return candidate
+
+
+def cleanup_retention_parts(out_path: Path | str) -> None:
+    """Удаляет недописанные `.part`-файлы генератора рядом с итоговым роликом."""
+    p = Path(out_path)
+    candidates = [
+        p.with_name(f"{p.name}.part"),
+        p.with_name(f".{p.stem}.video.part"),
+        p.with_name(f".{p.stem}.audio.part.wav"),
+    ]
+    for cand in candidates:
+        try:
+            cand.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        for extra in p.parent.glob(f"{p.name}.*.part*"):
+            extra.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 # ----------------------------------------------------------- имена проектов
 def sanitize_windows_name(name: str, *, max_len: int = 65, fallback: str = "Проект") -> str:
     """Санитизирует строку для имени проекта и папки в Windows."""
