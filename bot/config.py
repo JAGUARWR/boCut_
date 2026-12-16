@@ -43,6 +43,7 @@ DEFAULT_SETTINGS = {
     "randomize_style_per_clip": False,
     "retention_random_start": False,
     "auto_send_clips": False,
+    "remote_crop_mode": "blur",
 }
 
 REMOTE_SETTING_KEYS = (
@@ -56,6 +57,7 @@ REMOTE_SETTING_KEYS = (
     "randomize_style_per_clip",
     "retention_random_start",
     "auto_send_clips",
+    "remote_crop_mode",
 )
 
 REMOTE_BOOL_KEYS = frozenset({
@@ -170,7 +172,9 @@ def save_remote_settings(settings: dict) -> dict:
         value = settings[key]
         if key in REMOTE_BOOL_KEYS:
             value = bool(value)
-        merged[key] = str(value or "") if key in ("preset_id", "preset_name") else value
+        elif key in ("preset_id", "preset_name", "remote_crop_mode"):
+            value = str(value or "")
+        merged[key] = value
     save_last_settings(merged)
     return {key: merged.get(key, DEFAULT_SETTINGS[key]) for key in REMOTE_SETTING_KEYS}
 

@@ -1,5 +1,5 @@
 import type { AssetsInfo, StudioConfig } from "../types";
-import { EMPTY_RETENTION, isRetentionMode } from "./configNorm";
+import { EMPTY_RETENTION } from "./configNorm";
 
 /**
  * Гармоничный генератор случайных стилей текста (зеркало core/style_randomizer.py).
@@ -164,7 +164,8 @@ export function randomFullPresetPatch(opts: RandomPresetOptions = {}): Partial<S
     retention_random_start: Math.random() < 0.35,
   };
 
-  if (isRetentionMode(cropMode)) {
+  // split — это «Вебка + экран», а не режим залипалки: снизу там должен быть экран/игра.
+  if (cropMode === "full_retention" || cropMode === "webcam_retention") {
     const presetIds = (opts.assets?.retention_presets || [])
       .map((p) => p.id)
       .filter(Boolean);

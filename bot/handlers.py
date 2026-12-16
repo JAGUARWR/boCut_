@@ -368,7 +368,7 @@ def remote_card_text(d: RemoteDraft) -> str:
         "🎛 Черновик нарезки",
         f"Источник: {d.src}",
         f"Пресет: {preset}",
-        f"Режим кадра: {kb.CROP_LABELS.get(d.crop_mode, d.crop_mode)}",
+        f"Режим кадра: {kb.REMOTE_CROP_TITLES.get(d.crop_mode, d.crop_mode)}",
         f"Клипов: {d.ai_count}",
         f"Диапазон: {rng}",
         f"Субтитры: {'вкл' if d.subs_enabled else 'выкл'}",
@@ -471,6 +471,8 @@ async def _open_remote_draft(message: Message, studio) -> None:
     except Exception as exc:
         await message.answer(_friendly_studio_error(exc))
         return
+    if not presets:
+        presets = _effective_remote_presets([])
     remote_defaults = load_remote_settings()
     default_config = assets.get("default_config") if isinstance(assets, dict) else {}
     if not isinstance(default_config, dict):
@@ -483,7 +485,7 @@ async def _open_remote_draft(message: Message, studio) -> None:
             preset_name = str(p.get("name") or preset_id)
             active_preset = p
             break
-    crop_mode = str(default_config.get("crop_mode") or "blur")
+    crop_mode = str(remote_defaults.get("remote_crop_mode") or default_config.get("crop_mode") or "blur")
     sub_style = str(default_config.get("sub_style") or "Караоке")
     if isinstance(active_preset, dict) and isinstance(active_preset.get("config"), dict):
         pcfg = active_preset["config"]
@@ -530,6 +532,152 @@ async def _open_remote_draft(message: Message, studio) -> None:
 
 async def _refresh_remote_draft(source, d: RemoteDraft) -> None:
     await _edit_or_reply(source, remote_card_text(d), kb.remote_draft_keyboard(d))
+
+
+DEFAULT_REMOTE_PRESETS: tuple[dict, ...] = (
+    {
+        "id": "builtin_game",
+        "name": "Игровой: вебка + экран",
+        "description": "Сверху вебка, снизу игра; субтитры остаются в нижней зоне",
+        "config": {"crop_mode": "split", "cam_top": True, "sub_style": "Караоке"},
+    },
+    {
+        "id": "builtin_retention",
+        "name": "Фулл + залипалка",
+        "description": "Полный кадр сверху и ролик-залипалка снизу",
+        "config": {"crop_mode": "full_retention", "sub_style": "Караоке"},
+    },
+    {
+        "id": "builtin_webcam_blur",
+        "name": "Вебка на размытом фоне",
+        "description": "Вебка по центру, фон мягко размыт",
+        "config": {"crop_mode": "webcam_blur", "cam_top": True, "sub_style": "Караоке"},
+    },
+    {
+        "id": "builtin_center",
+        "name": "Подкаст: центр 9:16",
+        "description": "Быстрый кроп по центру кадра и фразовые субтитры",
+        "config": {"crop_mode": "center", "sub_style": "Фразы"},
+    },
+    {
+        "id": "builtin_blur",
+        "name": "Широкий кадр 16:9 на фоне",
+        "description": "Вся картинка на размытом фоне, удобно для обзоров",
+        "config": {"crop_mode": "blur", "sub_style": "Караоке"},
+    },
+)
+
+
+def _effective_remote_presets(presets: list[dict] | None) -> list[dict]:
+    if presets:
+        return [dict(p) for p in presets if isinstance(p, dict)]
+    return [dict(p) for p in DEFAULT_REMOTE_PRESETS]
+
+
+def _preset_description(preset: dict) -> str:
+    desc = str(preset.get("description") or "").strip()
+    cfg = preset.get("config") if isinstance(preset.get("config"), dict) else {}
+    parts: list[str] = []
+    crop = str(cfg.get("crop_mode") or "")
+    if crop in kb.REMOTE_CROP_TITLES:
+        parts.append(f"кадр: {kb.REMOTE_CROP_TITLES[crop]}")
+    sub_style = str(cfg.get("sub_style") or "")
+    if sub_style:
+        parts.append(f"субтитры: {sub_style}")
+    if "ai_count" in cfg:
+        try:
+            parts.append(f"клипов: {int(cfg['ai_count'])}")
+        except (TypeError, ValueError):
+            pass
+    if "hook_enabled" in cfg:
+        parts.append(f"хук: {'вкл' if cfg.get('hook_enabled') else 'выкл'}")
+    if "search_engine" in cfg:
+        parts.append("ИИ-отбор: вкл" if str(cfg.get("search_engine")).lower() == "ai" else "ИИ-отбор: выкл")
+    params = "; ".join(parts)
+    if desc and params:
+        return f"{desc} ({params})"
+    return desc or params or "стандартные настройки нарезки"
+
+
+def _render_preset_picker(
+    presets: list[dict],
+    current_id: str,
+    page: int,
+    *,
+    title: str,
+    back_hint: str,
+    settings_mode: bool = False,
+) -> tuple[str, object, int]:
+    pool = _effective_remote_presets(presets)
+    page_size = kb.REMOTE_PRESET_PAGE_SIZE
+    total_pages = max(1, (len(pool) + page_size - 1) // page_size)
+    page = max(0, min(int(page), total_pages - 1))
+    start = page * page_size
+    page_items = pool[start:start + page_size]
+    lines = [title]
+    if total_pages > 1:
+        lines.append(f"Страница {page + 1}/{total_pages} · всего пресетов: {len(pool)}")
+    lines.append("")
+    if not page_items:
+        lines.append("Пресеты не найдены.")
+    for preset in page_items:
+        pid = str(preset.get("id") or "")
+        mark = "✅ " if current_id and pid == current_id else "• "
+        name = str(preset.get("name") or pid or "Пресет").strip()
+        lines.append(f"{mark}{name} — {_preset_description(preset)}")
+    lines.append("")
+    lines.append(back_hint)
+    markup = kb.remote_preset_picker_keyboard(
+        pool,
+        current_id,
+        page,
+        total_pages,
+        settings_mode=settings_mode,
+    )
+    return "\n".join(lines), markup, page
+
+
+def _render_draft_crops(d: RemoteDraft) -> tuple[str, object]:
+    lines = [
+        "🖼 Режим кадра",
+        f"Текущий: {kb.REMOTE_CROP_TITLES.get(d.crop_mode, d.crop_mode)}",
+        "",
+    ]
+    for mode in kb.REMOTE_CROP_CYCLE:
+        mark = "✅ " if mode == d.crop_mode else "• "
+        title = kb.REMOTE_CROP_TITLES.get(mode, mode)
+        desc = kb.REMOTE_CROP_DESCRIPTIONS.get(mode, "")
+        lines.append(f"{mark}{title} ({mode}) — {desc}")
+    lines.append("")
+    lines.append("Выберите режим кнопкой ниже — он сразу применится к черновику.")
+    return "\n".join(lines), kb.remote_crop_picker_keyboard(d.crop_mode)
+
+
+def _render_draft_counts(d: RemoteDraft) -> tuple[str, object]:
+    lines = [
+        "🎞 Сколько клипов нарезать?",
+        f"Текущее значение: {d.ai_count}",
+        "",
+        "Выберите количество кнопкой ниже — настройка сразу применится к черновику.",
+    ]
+    return "\n".join(lines), kb.remote_count_picker_keyboard(d.ai_count)
+
+
+def _render_settings_crops(settings: dict) -> tuple[str, object]:
+    current = str(settings.get("remote_crop_mode") or "blur")
+    lines = [
+        "🖼 Режим кадра по умолчанию",
+        f"Текущий: {kb.REMOTE_CROP_TITLES.get(current, current)}",
+        "",
+    ]
+    for mode in kb.REMOTE_CROP_CYCLE:
+        mark = "✅ " if mode == current else "• "
+        title = kb.REMOTE_CROP_TITLES.get(mode, mode)
+        desc = kb.REMOTE_CROP_DESCRIPTIONS.get(mode, "")
+        lines.append(f"{mark}{title} ({mode}) — {desc}")
+    lines.append("")
+    lines.append("Выберите режим для новых запусков из бота.")
+    return "\n".join(lines), kb.remote_crop_picker_keyboard(current, settings_mode=True)
 
 
 def _project_status_label(status: str) -> str:
@@ -880,6 +1028,7 @@ async def _show_remote_settings(source, studio, *, edit: bool = False) -> None:
         presets = await _fetch_studio_presets(studio)
     except Exception as exc:
         offline_note = f"\n\n⚠️ {_friendly_studio_error(exc)}"
+    presets = _effective_remote_presets(presets)
     preset_name = "не выбран"
     pid = str(settings.get("preset_id") or "")
     if pid:
@@ -889,6 +1038,8 @@ async def _show_remote_settings(source, studio, *, edit: bool = False) -> None:
                 break
         else:
             preset_name = str(settings.get("preset_name") or pid)
+    crop_mode = str(settings.get("remote_crop_mode") or "blur")
+    crop_title = kb.REMOTE_CROP_TITLES.get(crop_mode, crop_mode)
     toggle_names = [
         ("subs_enabled", "Субтитры"),
         ("sub_outline_enabled", "Обводка субтитров"),
@@ -901,7 +1052,8 @@ async def _show_remote_settings(source, studio, *, edit: bool = False) -> None:
     ]
     lines = [
         "⚙️ Настройки пульта Studio",
-        f"Активный пресет: {preset_name}",
+        f"📂 Пресет по умолчанию: {preset_name}",
+        f"🖼 Режим кадра по умолчанию: {crop_title}",
         "",
         "Тумблеры для новых запусков из бота:",
     ]
@@ -1280,40 +1432,73 @@ async def _remote_callback(
         if d is None:
             await _answer_cb(callback, "Карточка устарела — пришлите ссылку заново.", show_alert=True)
             return True
+        if action != "range":
+            d.awaiting_range = False
         if action == "cancel":
             REMOTE_DRAFTS.pop(user_id, None)
             await _answer_cb(callback, "Отменено")
             await _edit_or_reply(callback, "❌ Черновик отменён.")
             return True
-        if action == "preset":
-            if d.presets:
-                current = next(
-                    (i for i, p in enumerate(d.presets) if str(p.get("id") or "") == str(d.preset_id or "")),
-                    -1,
-                )
-                nxt = d.presets[(current + 1) % len(d.presets)]
-                _apply_remote_preset(d, nxt)
+        if action in ("presets", "preset"):
+            page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            text, markup, _ = _render_preset_picker(
+                _effective_remote_presets(d.presets),
+                d.preset_id,
+                page,
+                title="📂 Выбор пресета",
+                back_hint="Выберите пресет кнопкой ниже — его настройки применятся к черновику.",
+                settings_mode=False,
+            )
+            await _edit_or_reply(callback, text, markup)
+            await _answer_cb(callback, "")
+            return True
+        if action == "psel" and len(parts) > 2 and parts[2].isdigit():
+            pool = _effective_remote_presets(d.presets)
+            idx = int(parts[2])
+            if 0 <= idx < len(pool):
+                _apply_remote_preset(d, pool[idx])
                 await _answer_cb(callback, f"Пресет: {d.preset_name}")
+                await _refresh_remote_draft(callback, d)
             else:
-                await _answer_cb(callback, "Пресеты не найдены в Studio", show_alert=True)
-            await _refresh_remote_draft(callback, d)
+                await _answer_cb(callback, "Пресет не найден", show_alert=True)
             return True
-        if action == "crop":
-            idx = kb.REMOTE_CROP_CYCLE.index(d.crop_mode) if d.crop_mode in kb.REMOTE_CROP_CYCLE else -1
-            d.crop_mode = kb.REMOTE_CROP_CYCLE[(idx + 1) % len(kb.REMOTE_CROP_CYCLE)]
-            await _answer_cb(callback, f"Кадр: {kb.CROP_LABELS.get(d.crop_mode, d.crop_mode)}")
-            await _refresh_remote_draft(callback, d)
+        if action in ("crops", "crop"):
+            text, markup = _render_draft_crops(d)
+            await _edit_or_reply(callback, text, markup)
+            await _answer_cb(callback, "")
             return True
-        if action == "count":
-            raw = parts[2] if len(parts) > 2 else ""
-            if raw.isdigit() and int(raw) in kb.REMOTE_CLIP_CHOICES:
-                d.ai_count = int(raw)
-                await _answer_cb(callback, f"Клипов: {d.ai_count}")
+        if action == "csel" and len(parts) > 2:
+            mode = parts[2]
+            if mode in kb.REMOTE_CROP_CYCLE:
+                d.crop_mode = mode
+                await _answer_cb(callback, f"Режим кадра: {kb.REMOTE_CROP_TITLES.get(mode, mode)}")
+                await _refresh_remote_draft(callback, d)
             else:
-                idx = (kb.REMOTE_CLIP_CHOICES.index(d.ai_count)
-                       if d.ai_count in kb.REMOTE_CLIP_CHOICES else -1)
-                d.ai_count = kb.REMOTE_CLIP_CHOICES[(idx + 1) % len(kb.REMOTE_CLIP_CHOICES)]
+                await _answer_cb(callback, "Неизвестный режим кадра", show_alert=True)
+            return True
+        if action in ("counts", "count"):
+            if len(parts) > 2 and parts[2].isdigit():
+                n = int(parts[2])
+                if n in kb.REMOTE_CLIP_CHOICES:
+                    d.ai_count = n
+                    await _answer_cb(callback, f"Клипов: {d.ai_count}")
+                    await _refresh_remote_draft(callback, d)
+                    return True
+            text, markup = _render_draft_counts(d)
+            await _edit_or_reply(callback, text, markup)
+            await _answer_cb(callback, "")
+            return True
+        if action == "cset" and len(parts) > 2 and parts[2].isdigit():
+            n = int(parts[2])
+            if n in kb.REMOTE_CLIP_CHOICES:
+                d.ai_count = n
                 await _answer_cb(callback, f"Клипов: {d.ai_count}")
+                await _refresh_remote_draft(callback, d)
+            else:
+                await _answer_cb(callback, "Недоступное количество клипов", show_alert=True)
+            return True
+        if action == "back":
+            await _answer_cb(callback, "")
             await _refresh_remote_draft(callback, d)
             return True
         if action == "range":
@@ -1466,29 +1651,76 @@ async def _remote_callback(
             await _answer_cb(callback, f"{'Вкл' if settings[key] else 'Выкл'}")
             await _show_remote_settings(callback, client, edit=True)
             return True
-        if action == "preset":
-            idx_raw = parts[2] if len(parts) > 2 else "cycle"
+        if action in ("presets", "preset"):
+            if action == "preset" and len(parts) > 2 and parts[2].isdigit():
+                idx = int(parts[2])
+                try:
+                    presets = await _fetch_studio_presets(client)
+                except Exception as exc:
+                    await _notify_remote_error(callback, exc, is_callback=True)
+                    return True
+                pool = _effective_remote_presets(presets)
+                if 0 <= idx < len(pool):
+                    selected = pool[idx]
+                    settings["preset_id"] = str(selected.get("id") or "")
+                    settings["preset_name"] = str(selected.get("name") or settings["preset_id"])
+                    save_remote_settings(settings)
+                    await _answer_cb(callback, f"Пресет: {settings['preset_name']}")
+                    await _show_remote_settings(callback, client, edit=True)
+                else:
+                    await _answer_cb(callback, "Пресет не найден", show_alert=True)
+                return True
+            page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
             try:
                 presets = await _fetch_studio_presets(client)
-            except Exception as exc:
-                await _notify_remote_error(callback, exc, is_callback=True)
-                return True
-            if presets:
-                if idx_raw.isdigit() and 0 <= int(idx_raw) < len(presets):
-                    selected = presets[int(idx_raw)]
-                else:
-                    cur = next(
-                        (i for i, p in enumerate(presets)
-                         if str(p.get("id") or "") == str(settings.get("preset_id") or "")),
-                        -1,
-                    )
-                    selected = presets[(cur + 1) % len(presets)]
+            except Exception:
+                presets = []
+            pool = _effective_remote_presets(presets)
+            text, markup, _ = _render_preset_picker(
+                pool,
+                str(settings.get("preset_id") or ""),
+                page,
+                title="📂 Пресет по умолчанию",
+                back_hint="Выберите пресет для новых запусков из бота.",
+                settings_mode=True,
+            )
+            await _edit_or_reply(callback, text, markup)
+            await _answer_cb(callback, "")
+            return True
+        if action == "psel" and len(parts) > 2 and parts[2].isdigit():
+            idx = int(parts[2])
+            try:
+                presets = await _fetch_studio_presets(client)
+            except Exception:
+                presets = []
+            pool = _effective_remote_presets(presets)
+            if 0 <= idx < len(pool):
+                selected = pool[idx]
                 settings["preset_id"] = str(selected.get("id") or "")
                 settings["preset_name"] = str(selected.get("name") or settings["preset_id"])
                 save_remote_settings(settings)
                 await _answer_cb(callback, f"Пресет: {settings['preset_name']}")
+                await _show_remote_settings(callback, client, edit=True)
             else:
-                await _answer_cb(callback, "Пресеты не найдены", show_alert=True)
+                await _answer_cb(callback, "Пресет не найден", show_alert=True)
+            return True
+        if action == "crops":
+            text, markup = _render_settings_crops(settings)
+            await _edit_or_reply(callback, text, markup)
+            await _answer_cb(callback, "")
+            return True
+        if action == "csel" and len(parts) > 2:
+            mode = parts[2]
+            if mode in kb.REMOTE_CROP_CYCLE:
+                settings["remote_crop_mode"] = mode
+                save_remote_settings(settings)
+                await _answer_cb(callback, f"Режим кадра: {kb.REMOTE_CROP_TITLES.get(mode, mode)}")
+                await _show_remote_settings(callback, client, edit=True)
+            else:
+                await _answer_cb(callback, "Неизвестный режим кадра", show_alert=True)
+            return True
+        if action == "back":
+            await _answer_cb(callback, "")
             await _show_remote_settings(callback, client, edit=True)
             return True
         await _answer_cb(callback, "Неизвестное действие настроек")
@@ -1792,7 +2024,19 @@ async def _project_callback(callback: CallbackQuery, parts: list[str]) -> bool:
     return False
 
 
-@router.message(Command("start", "help", "menu"))
+WELCOME_TIPS_TEXT = (
+    "❓ Памятка перед работой\n\n"
+    "1. 💻 ПК и boCut Studio должны быть включены, пока вы управляете нарезкой через бота.\n"
+    "2. 🌐 Проверьте VPN на компьютере, если YouTube не открывается или выдаёт ошибку загрузки.\n"
+    "3. 🚀 Как начать: просто отправьте ссылку на видео (YouTube, Twitch или прямой файл) "
+    "прямо в этот чат, выберите пресет и режим кадра из списка и нажмите "
+    "«🚀 Запустить нарезку».\n"
+    "4. 🎞 Качество без сжатия: готовые клипы отправляются файлом (документом), "
+    "чтобы Telegram не портил битрейт."
+)
+
+
+@router.message(Command("start", "menu"))
 async def cmd_start(
     message: Message,
     worker: Worker | None = None,
@@ -1802,18 +2046,20 @@ async def cmd_start(
     mode = "Studio API подключён" if _studio_remote_enabled(studio) else "автономный режим"
     encoder = "NVENC" if bool(getattr(sysinfo, "nvenc", False)) else "CPU x264"
     await message.answer(
-        "🎬 Пульт управления boCut Studio.\n"
-        f"Режим: {mode}.\n\n"
-        "➕ Новая нарезка — просто отправьте ссылку на YouTube, Twitch или прямое видео "
-        "прямо в этот чат, появится карточка настроек.\n"
-        "📋 Проекты и очередь — активная задача, очередь и последние проекты.\n"
-        "⚙️ Настройки — пресет и быстрые тумблеры для новых запусков.\n"
-        "📊 Статус — состояние Studio API и ПК.\n\n"
-        "/projects — проекты и очередь, /settings — настройки, /status — статус, "
-        "/cancel — отмена активной задачи, /accounts — Zernio, /clean — очистка temp.\n"
-        f"Кодировщик: {encoder}.",
+        "🎬 boCut Studio — пульт управления нарезкой с телефона.\n"
+        f"Режим: {mode}. Кодировщик: {encoder}.\n\n"
+        f"{WELCOME_TIPS_TEXT}\n\n"
+        "Главное меню: ➕ Новая нарезка · 📋 Проекты и очередь · ⚙️ Настройки · "
+        "📊 Статус · ❓ Памятка.\n"
+        "Команды: /projects, /settings, /status, /tips, /cancel, /accounts, /clean.",
         reply_markup=kb.main_menu_keyboard(),
     )
+
+
+@router.message(Command("tips", "help"))
+@router.message(F.text == "❓ Памятка")
+async def cmd_tips(message: Message) -> None:
+    await message.answer(WELCOME_TIPS_TEXT, reply_markup=kb.main_menu_keyboard())
 
 
 @router.message(Command("projects"))

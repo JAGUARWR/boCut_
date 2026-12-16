@@ -1,7 +1,13 @@
 ﻿import React, { useEffect, useRef, useState } from "react";
 import { Eye, Pause, Play, Shield, Zap } from "lucide-react";
 import type { AssetsInfo, Clip, StudioConfig } from "../types";
-import { hasRetentionSelection, isRetentionMode, safeNum } from "../utils/configNorm";
+import {
+  hasRetentionSelection,
+  isRetentionMode,
+  normalizeHexColor,
+  safeNum,
+  subtitleOutlineShadow,
+} from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 
 interface Props {
@@ -98,13 +104,16 @@ export const WysiwygPreview: React.FC<Props> = ({
   };
 
   const bannerAsset = assets?.banners.find((b) => b.name === config.banner_file);
-  const accentHex =
+  const accentHex = normalizeHexColor(
     config.sub_accent_color ||
-    assets?.accents.find((a) => a.name === config.sub_accent)?.hex ||
-    "#FFE24A";
-  const subTextHex = config.sub_color || "#FFFFFF";
+      assets?.accents.find((a) => a.name === config.sub_accent)?.hex,
+    "#FFE24A"
+  );
+  const subTextHex = normalizeHexColor(config.sub_color, "#FFFFFF");
   const outlineEnabled = config.sub_outline_enabled !== false;
   const highlightEnabled = config.sub_highlight_enabled !== false;
+  const outlineColor = normalizeHexColor(config.sub_outline_color, "#000000");
+  const subOutlineShadow = subtitleOutlineShadow(outlineEnabled, outlineColor, 1.1);
 
   const subPosY =
     config.subtitle_y_pct == null
@@ -315,7 +324,7 @@ export const WysiwygPreview: React.FC<Props> = ({
                 <div className="m-auto text-center space-y-1 px-4">
                   <div className="text-[13px] font-medium text-slate-400">Макет 1080×1920</div>
                   <div className="text-[13px] text-slate-600">
-                    Перетаскивайте слои мышью или выберите готовый клип слева
+                    Перетаскивайте слои мышью или выберите готовый клип в списке
                   </div>
                 </div>
               )}
@@ -419,12 +428,11 @@ export const WysiwygPreview: React.FC<Props> = ({
                     top: `${(subPosY / 1920) * 100}%`,
                     fontSize: `${subFontPx}px`,
                     fontFamily: config.sub_font,
+                    textShadow: subOutlineShadow,
                   }}
                   className={`absolute left-1/2 -translate-x-1/2 ${
                     config.subtitle_y_pct != null ? "-translate-y-1/2" : "-translate-y-full"
-                  } w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-white/[0.12] ${
-                    outlineEnabled ? "drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]" : ""
-                  }`}
+                  } w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-white/[0.12]`}
                 >
                   {config.sub_style === "Караоке" ? (
                     <span>

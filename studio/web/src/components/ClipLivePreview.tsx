@@ -5,9 +5,11 @@ import {
   estimateTextBlockHeight,
   hasRetentionSelection,
   isRetentionMode,
+  normalizeHexColor,
   safeHookYPct,
   safeNum,
   safeSubtitleMarginV,
+  subtitleOutlineShadow,
 } from "../utils/configNorm";
 
 interface Props {
@@ -23,17 +25,19 @@ interface Props {
   onVideoEnded?: () => void;
   isReadyClipVideo?: boolean;
   liveSubtitleWords?: { word: string; active?: boolean; censored?: boolean }[] | null;
+  hideSampleSubtitles?: boolean;
   overlayImageUrl?: string | null;
   previewTimeSec?: number;
   onOverlayPositionChange?: (x: number, y: number) => void;
 }
 
 const ACCENT_HEX: Record<string, string> = {
-  "Жёлтый": "#FACC15",
+  "Жёлтый": "#FFE24A",
   "Белый": "#FFFFFF",
-  "Голубой": "#38BDF8",
-  "Зелёный": "#4ADE80",
-  "Оранжевый": "#FB923C",
+  "Голубой": "#3DC8FF",
+  "Зелёный": "#6BFF8C",
+  "Оранжевый": "#FF8A3D",
+  "Розовый": "#FF5C8A",
   "Красный": "#F87171",
 };
 
@@ -50,6 +54,7 @@ export const ClipLivePreview: React.FC<Props> = ({
   onVideoEnded,
   isReadyClipVideo = false,
   liveSubtitleWords,
+  hideSampleSubtitles = false,
   overlayImageUrl,
   previewTimeSec,
   onOverlayPositionChange,
@@ -71,12 +76,12 @@ export const ClipLivePreview: React.FC<Props> = ({
   const bannerMediaUrlRef = useRef<string | null>(null);
   const bannerPreviewUrlRef = useRef<string | null>(null);
 
-  const accentHex =
-    config.sub_accent_color ||
-    assets?.accents?.find((a) => a.name === config.sub_accent)?.hex ||
-    ACCENT_HEX[config.sub_accent] ||
-    "#FACC15";
-  const subTextHex = config.sub_color || "#FFFFFF";
+  const accentHex = normalizeHexColor(
+    config.sub_accent_color || assets?.accents?.find((a) => a.name === config.sub_accent)?.hex ||
+      ACCENT_HEX[config.sub_accent],
+    "#FFE24A"
+  );
+  const subTextHex = normalizeHexColor(config.sub_color, "#FFFFFF");
 
   const retentionMode = isRetentionMode(config.crop_mode);
   const retentionEnabled = config.retention_enabled !== false;
@@ -145,11 +150,15 @@ export const ClipLivePreview: React.FC<Props> = ({
     hasRetention,
     fontSize: subFontSize,
   });
-  const previewFontPx = Math.max(11, Math.min(22, Math.round((Number(config.sub_size || 96) / 96) * 15)));
+  const previewFontPx = Math.max(
+    9,
+    Math.min(48, Math.round((Number(config.sub_size || 96) / 1080) * (compact ? 210 : 260)))
+  );
 
   const sampleWords = config.sub_caps
     ? ["ЭТО", "ЛУЧШИЙ", "МОМЕНТ"]
     : ["Это", "лучший", "момент"];
+  const samplePhrase = "Это лучший момент";
 
   const bannerY = Math.max(40, Math.min(1880, Number(config.banner_y ?? 320)));
   const bannerTopPct = (bannerY / 1920) * 100;
@@ -465,6 +474,8 @@ export const ClipLivePreview: React.FC<Props> = ({
 
   const outlineEnabled = config.sub_outline_enabled !== false;
   const highlightEnabled = config.sub_highlight_enabled !== false;
+  const outlineColor = normalizeHexColor(config.sub_outline_color, "#000000");
+  const subOutlineShadow = subtitleOutlineShadow(outlineEnabled, outlineColor, 1);
   const overlayX = Math.max(0, Math.min(1, safeNum(config.overlay_x, 0.5)));
   const overlayY = Math.max(0, Math.min(1, safeNum(config.overlay_y, 0.65)));
   const overlayScale = Math.max(0.1, Math.min(1, safeNum(config.overlay_scale, 0.65)));
@@ -548,9 +559,12 @@ export const ClipLivePreview: React.FC<Props> = ({
           setDraggingSubs(false);
           setDraggingOverlay(false);
         }}
-        className={`relative aspect-[9/16] ${
-          compact ? "w-[210px]" : "w-[260px]"
-        } rounded-2xl overflow-hidden bg-[#09090B] border border-white/[0.1] select-none shrink-0`}
+        style={{
+          width: compact
+            ? "clamp(150px, calc((var(--ui-vh) - 220px) * 0.5625), 210px)"
+            : "clamp(170px, calc((var(--ui-vh) - 250px) * 0.5625), 260px)",
+        }}
+        className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-[#09090B] border border-white/[0.1] select-none shrink-0"
       >
         {/* Основной кадр */}
         <div className="absolute inset-0 z-0 flex flex-col">
@@ -890,6 +904,9 @@ export const ClipLivePreview: React.FC<Props> = ({
           )}
         </div>
 
+        {/* Готовый MP4 уже содержит субтитры, хук и оверлеи: не дублируем их CSS-слоями */}
+        {!isReadyClipVideo && (
+          <>
         {/* Разделитель */}
         {config.separator && ((isSplitCam && config.webcam_locked) || hasRetention) && (
           <div
@@ -909,7 +926,7 @@ export const ClipLivePreview: React.FC<Props> = ({
               setDraggingBadge(true);
             }}
             title={onChange ? "Перетащите плашку мышкой по кадру" : undefined}
-            className={`absolute z-30 px-2.5 py-0.5 rounded bg-black/80 border border-white/20 text-[13px] font-semibold text-white whitespace-nowrap ${
+            className={`absolute z-40 px-2.5 py-0.5 rounded bg-black/80 border border-white/20 text-[13px] font-semibold text-white whitespace-nowrap ${
               onChange ? (draggingBadge ? "cursor-grabbing ring-1 ring-white/50" : "cursor-grab hover:border-white/50") : ""
             }`}
           >
@@ -948,7 +965,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                   ? `0 1px ${Math.max(1, Number(config.hook_outline_width ?? 3))}px rgba(0,0,0,0.95)`
                   : undefined,
             }}
-            className={`absolute z-30 px-2 py-1 rounded-md text-center font-extrabold leading-tight break-words ${
+            className={`absolute z-40 px-2 py-1 rounded-md text-center font-extrabold leading-tight break-words ${
               onChange ? (draggingHook ? "cursor-grabbing ring-1 ring-white/60" : "cursor-grab hover:ring-1 hover:ring-white/40") : ""
             }`}
           >
@@ -979,7 +996,7 @@ export const ClipLivePreview: React.FC<Props> = ({
               width: `${overlayScale * 100}%`,
               maxHeight: "100%",
               transform: "translate(-50%, -50%)",
-              zIndex: 20,
+              zIndex: 25,
             }}
             className={`absolute max-h-full object-contain select-none ${
               onOverlayPositionChange
@@ -1116,30 +1133,26 @@ export const ClipLivePreview: React.FC<Props> = ({
               transform: "translateY(-50%)",
               fontFamily: config.sub_font || "sans-serif",
               fontSize: `${previewFontPx}px`,
+              textShadow: subOutlineShadow,
             }}
             title={onChange ? "Перетащите, чтобы изменить позицию субтитров" : undefined}
-            className={`absolute inset-x-3 z-30 text-center font-extrabold leading-tight ${
-              outlineEnabled ? "drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]" : ""
-            } ${onChange ? (draggingSubs ? "cursor-grabbing" : "cursor-grab") : "pointer-events-none"}`}
+            className={`absolute inset-x-3 z-20 text-center font-extrabold leading-tight ${
+              onChange ? (draggingSubs ? "cursor-grabbing" : "cursor-grab") : "pointer-events-none"
+            }`}
           >
-            {liveSubtitleWords && liveSubtitleWords.length > 0 ? (
-              config.sub_style === "Караоке" ? (
-                <span
-                  className={`inline-flex flex-wrap justify-center gap-1 ${
-                    outlineEnabled ? "drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]" : ""
-                  }`}
-                >
+            {liveSubtitleWords != null ? (
+              liveSubtitleWords.length === 0 ? (
+                <span className="sr-only">Субтитров сейчас нет</span>
+              ) : config.sub_style === "Караоке" ? (
+                <span className="inline-flex flex-wrap justify-center gap-1">
                   {liveSubtitleWords.map((lw, wi) => {
                     const txt = lw.censored ? "***" : (config.sub_caps ? lw.word.toUpperCase() : lw.word);
                     return (
                       <span
                         key={`${lw.word}_${wi}`}
-                        style={
-                          !lw.censored
-                            ? { color: lw.active && highlightEnabled ? accentHex : subTextHex }
-                            : undefined
-                        }
-                        className={lw.censored ? "text-[#E57373]" : ""}
+                        style={{
+                          color: lw.active && highlightEnabled ? accentHex : subTextHex,
+                        }}
                       >
                         {txt}
                       </span>
@@ -1147,26 +1160,14 @@ export const ClipLivePreview: React.FC<Props> = ({
                   })}
                 </span>
               ) : (
-                <span
-                  className={`inline-block px-2 py-0.5 rounded bg-black/70 ${
-                    outlineEnabled ? "drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]" : ""
-                  }`}
-                  style={{
-                    borderBottom: `2px solid ${highlightEnabled ? accentHex : subTextHex}`,
-                    color: subTextHex,
-                  }}
-                >
+                <span style={{ color: subTextHex }}>
                   {liveSubtitleWords
                     .map((lw) => (lw.censored ? "***" : lw.word))
                     .join(" ")}
                 </span>
               )
-            ) : config.sub_style === "Караоке" ? (
-              <span
-                className={`inline-flex flex-wrap justify-center gap-1 ${
-                  outlineEnabled ? "drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]" : ""
-                }`}
-              >
+            ) : hideSampleSubtitles ? null : config.sub_style === "Караоке" ? (
+              <span className="inline-flex flex-wrap justify-center gap-1">
                 <span style={{ color: subTextHex }}>{sampleWords[0]}</span>
                 <span style={{ color: highlightEnabled ? accentHex : subTextHex }}>
                   {sampleWords[1]}
@@ -1174,19 +1175,11 @@ export const ClipLivePreview: React.FC<Props> = ({
                 <span style={{ color: subTextHex }}>{sampleWords[2]}</span>
               </span>
             ) : (
-              <span
-                className={`inline-block px-2 py-0.5 rounded bg-black/70 ${
-                  outlineEnabled ? "drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]" : ""
-                }`}
-                style={{
-                  borderBottom: `2px solid ${highlightEnabled ? accentHex : subTextHex}`,
-                  color: subTextHex,
-                }}
-              >
-                {sampleWords.join(" ")}
-              </span>
+              <span style={{ color: subTextHex }}>{samplePhrase}</span>
             )}
           </div>
+        )}
+          </>
         )}
       </div>
 

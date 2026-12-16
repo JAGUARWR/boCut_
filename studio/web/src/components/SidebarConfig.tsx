@@ -22,7 +22,9 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
 ];
 
 export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health, update }) => {
-  const encoderLabel = health?.encoder_badge || (health?.nvenc ? "NVENC" : "CPU");
+  const encoderLabel = health
+    ? health.encoder_badge || (health.nvenc ? "NVENC" : "CPU")
+    : "…";
   const freeGb = health?.free_storage_gb != null ? `${Math.round(health.free_storage_gb)} ГБ` : "";
   const upd = update?.status;
   const showUpdate = Boolean(
@@ -151,7 +153,10 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health, updat
 
       {/* Bottom compact status line */}
       <div className="px-4 py-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-[13px] text-[#A1A1AA] tabular-nums">
-        <span className="inline-flex items-center gap-1.5 truncate">
+        <span
+          className="inline-flex items-center gap-1.5 truncate"
+          title={health ? (health.ffmpeg_ok ? "FFmpeg работает" : "FFmpeg не найден") : "Проверка системы…"}
+        >
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               health?.ffmpeg_ok ? "bg-[#6EE7B7]/70" : "bg-[#71717A]"
@@ -159,7 +164,11 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health, updat
           />
           <span className="truncate">{encoderLabel}</span>
         </span>
-        {freeGb && <span className="shrink-0">{freeGb}</span>}
+        {freeGb && (
+          <span className="shrink-0" title="Свободно на диске">
+            {freeGb}
+          </span>
+        )}
       </div>
     </aside>
   );

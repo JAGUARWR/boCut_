@@ -38,7 +38,7 @@ import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 import { ColorPalettePicker } from "./ColorPalettePicker";
 import { rangeSummary, validateTimeRange } from "../utils/timeRange";
-import { randomFullPresetPatch, randomTextStyle } from "../utils/textStyleRandomizer";
+import { randomFullPresetPatch, randomTextStyle, TEXT_STYLE_FONTS } from "../utils/textStyleRandomizer";
 
 interface Props {
   open: boolean;
@@ -60,10 +60,10 @@ interface Props {
 type WizardStep = "frame" | "retention" | "subs" | "slicing" | "uniquify";
 
 const STEPS: Array<{ id: WizardStep; label: string; icon: React.ReactNode }> = [
-  { id: "frame", label: "Кадр и вебка", icon: <Film className="w-4 h-4" /> },
+  { id: "frame", label: "Кадр", icon: <Film className="w-4 h-4" /> },
   { id: "retention", label: "Залипалка", icon: <Layers className="w-4 h-4" /> },
-  { id: "subs", label: "Субтитры и оформление", icon: <Type className="w-4 h-4" /> },
-  { id: "slicing", label: "Клипы и нарезка", icon: <Scissors className="w-4 h-4" /> },
+  { id: "subs", label: "Субтитры", icon: <Type className="w-4 h-4" /> },
+  { id: "slicing", label: "Нарезка", icon: <Scissors className="w-4 h-4" /> },
   { id: "uniquify", label: "Уникализация", icon: <Sparkles className="w-4 h-4" /> },
 ];
 
@@ -308,7 +308,7 @@ export const SetupWizardModal: React.FC<Props> = ({
     setLaunchError("");
     const rangeError = validateTimeRange(draft.range_start, draft.range_end);
     if (rangeError) {
-      setStep("slicing");
+      if (visibleSteps.some((s) => s.id === "slicing")) setStep("slicing");
       setLaunchError(rangeError);
       return;
     }
@@ -320,7 +320,7 @@ export const SetupWizardModal: React.FC<Props> = ({
       !hasRetentionSelection(draft)
     ) {
       setStep("retention");
-      setLaunchError("Выберите хотя бы один ролик залипалки или выключите её на шаге 2.");
+      setLaunchError("Выберите ролик залипалки на шаге 2 или смените режим кадра на шаге 1.");
       return;
     }
     setLaunching(true);
@@ -364,19 +364,33 @@ export const SetupWizardModal: React.FC<Props> = ({
     : null;
   const fonts = Array.isArray(assets?.fonts) && assets.fonts.length > 0
     ? assets.fonts
-    : ["Montserrat ExtraBold", "Montserrat Bold", "Inter Bold", "Roboto Bold"];
+    : [...TEXT_STYLE_FONTS];
   const accents = Array.isArray(assets?.accents) && assets.accents.length > 0
     ? assets.accents
     : [
-    { name: "Жёлтый", hex: "#FACC15" },
+    { name: "Жёлтый", hex: "#FFE24A" },
     { name: "Белый", hex: "#FFFFFF" },
-    { name: "Голубой", hex: "#38BDF8" },
-    { name: "Зелёный", hex: "#4ADE80" },
-    { name: "Оранжевый", hex: "#FB923C" },
+    { name: "Голубой", hex: "#3DC8FF" },
+    { name: "Зелёный", hex: "#6BFF8C" },
+    { name: "Оранжевый", hex: "#FF8A3D" },
+    { name: "Розовый", hex: "#FF5C8A" },
   ];
 
   const accentFallback =
-    accents.find((a) => a.name === draft.sub_accent)?.hex || "#FFE600";
+    accents.find((a) => a.name === draft.sub_accent)?.hex || "#FFE24A";
+  const karaokeMode = draft.sub_style === "Караоке";
+  const momentsSummary =
+    draft.mode === "timecodes"
+      ? "Свои таймкоды"
+      : draft.mode === "duration"
+      ? "Равномерно по длине"
+      : draft.mode === "loudness"
+      ? "Громкие моменты"
+      : draft.mode === "ai" || (draft.search_engine || "smart") === "ai"
+      ? "AI (Gemini)"
+      : (draft.search_engine || "smart") === "fast"
+      ? "Быстрый"
+      : "Умный E5";
 
   const stepHint = (id: WizardStep): string => {
     switch (id) {
@@ -409,7 +423,7 @@ export const SetupWizardModal: React.FC<Props> = ({
             <h2 className="text-base font-medium text-[#F3F4F6] flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#F4F4F5]" />
               {isRerender
-                ? `Настройка перерендера клипов (${targetClipCount})`
+                ? `Настройка пересборки клипов (${targetClipCount})`
                 : "Настройка проекта перед запуском"}
             </h2>
             <div className="text-[13px] text-[#9CA3AF] truncate mt-0.5">{source}</div>
@@ -483,7 +497,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       {(
                         [
                           ["video", "Обычное видео"],
-                          ["stream_vod", "Стрим / VOD"],
+                          ["stream_vod", "Стрим / запись"],
                           ["movies", "Фильм / Сериал"],
                         ] as const
                       ).map(([val, label]) => (
@@ -520,34 +534,50 @@ export const SetupWizardModal: React.FC<Props> = ({
                             ? ([
                                 ["split", "Вебка + экран", "Верх - вебка, низ - экран или игра"],
                                 ["webcam_retention", "Вебка + залипалка", "Сверху кроп вебки, снизу залипалка"],
-                                ["webcam_blur", "Вебка по центру + блюр", "Вебка по центру, сверху и снизу размытый фон"],
+                                ["webcam_blur", "Вебка по центру, блюр", "Вебка в центре, сверху и снизу размытый фон"],
                               ] as const)
                             : []),
                           ["blur", "Размытый фон", "Весь широкий кадр на размытом фоне"],
                           ["center", "Центр", "Быстрая обрезка по центру"],
-                          ["full_retention", "Фулл + залипалка", "Сверху кадр целиком, снизу залипалка"],
+                          ["full_retention", "Весь кадр + залипалка", "Сверху видео целиком, снизу ролик-вставка"],
                         ] as const
                       ).map(([val, title, desc]) => (
                         <button
                           key={val}
                           type="button"
                           onClick={() => {
+                            const chosenPreset = String(
+                              draft.retention_preset || assets?.retention_presets?.[0]?.id || ""
+                            );
                             const retentionPatch =
-                              val === "webcam_retention"
+                              val === "webcam_retention" || val === "full_retention"
                                 ? {
                                     retention_enabled: true,
-                                    retention_preset:
-                                      draft.retention_preset ||
-                                      assets?.retention_presets?.[0]?.id ||
-                                      "",
+                                    retention_preset: chosenPreset,
+                                    retention_video: "",
+                                    retention_videos: chosenPreset ? [chosenPreset] : [],
                                   }
                                 : {};
                             patch({
                               crop_mode: val,
-                              ...retentionPatch,
-                              ...(isRetentionMode(val) ? {} : EMPTY_RETENTION),
+                              ...(val === "split" ||
+                              val === "webcam_retention" ||
+                              val === "webcam_blur"
+                                ? {
+                                    webcam_locked: true,
+                                    webcam_region:
+                                      Array.isArray(draft.webcam_region) && draft.webcam_region.length === 4
+                                        ? draft.webcam_region
+                                        : ([0.69, 0.66, 0.3, 0.33] as [number, number, number, number]),
+                                  }
+                                : {}),
+                              ...(val === "split"
+                                ? EMPTY_RETENTION
+                                : isRetentionMode(val)
+                                ? retentionPatch
+                                : EMPTY_RETENTION),
                             });
-                            if (!isRetentionMode(val)) setPreviewRetention("");
+                            if (!isRetentionMode(val) || val === "split") setPreviewRetention("");
                           }}
                           aria-pressed={draft.crop_mode === val}
                           className={`flex items-start gap-3 p-3 rounded-xl border text-left transition-colors ${
@@ -782,12 +812,35 @@ export const SetupWizardModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => {
                             if (opt.on) {
+                              const keepMode =
+                                draft.crop_mode === "full_retention" ||
+                                draft.crop_mode === "webcam_retention";
+                              const chosenPreset = String(
+                                draft.retention_preset || assets?.retention_presets?.[0]?.id || ""
+                              );
+                              const hasVideos =
+                                Array.isArray(draft.retention_videos) && draft.retention_videos.length > 0;
                               patch({
                                 retention_enabled: true,
-                                ...(isRetentionMode(draft.crop_mode) ? {} : { crop_mode: "full_retention" }),
+                                retention_preset: chosenPreset,
+                                retention_videos: hasVideos
+                                  ? draft.retention_videos
+                                  : chosenPreset
+                                  ? [chosenPreset]
+                                  : [],
+                                ...(keepMode ? {} : { crop_mode: "full_retention" }),
                               });
                             } else {
-                              patch({ ...EMPTY_RETENTION });
+                              const nextMode =
+                                draft.crop_mode === "webcam_retention"
+                                  ? "webcam_blur"
+                                  : isRetentionMode(draft.crop_mode)
+                                  ? "blur"
+                                  : draft.crop_mode;
+                              patch({
+                                ...EMPTY_RETENTION,
+                                ...(nextMode !== draft.crop_mode ? { crop_mode: nextMode } : {}),
+                              });
                               setPreviewRetention("");
                             }
                           }}
@@ -805,8 +858,8 @@ export const SetupWizardModal: React.FC<Props> = ({
                   </div>
 
                   <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
-                    Если кадр был другим, при включении выберем «Фулл + залипалка». Поменять раскладку можно на
-                    первом шаге.
+                    Залипалка работает в раскладках «Весь кадр + залипалка» и «Вебка + залипалка». Выбрать
+                    раскладку можно на шаге 1.
                   </p>
 
                   {draft.retention_enabled !== false && (
@@ -814,6 +867,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       <RetentionVideoControls
                         retentionVideo={draft.retention_video || ""}
                         retentionVideos={draft.retention_videos}
+                        retentionPreset={String(draft.retention_preset || "")}
                         retentionHeightPct={draft.retention_height_pct ?? 50}
                         retentions={retentionsList}
                         presets={assets?.retention_presets || []}
@@ -964,9 +1018,20 @@ export const SetupWizardModal: React.FC<Props> = ({
                         </p>
                       </div>
 
-                      <div>
+                      <div
+                        className={draft.subtitle_y_pct != null ? "opacity-50" : ""}
+                        title={
+                          draft.subtitle_y_pct != null
+                            ? "Отступ снизу работает, когда позиция субтитров — «Авто»"
+                            : undefined
+                        }
+                      >
                         <div className="flex justify-between text-[13px] mb-1">
-                          <span className="text-[#9CA3AF]">Высота по вертикали (safe zone)</span>
+                          <span className="text-[#9CA3AF]">
+                            {draft.subtitle_y_pct == null
+                              ? "Отступ субтитров снизу"
+                              : "Отступ снизу (сначала выберите «Авто» в позиции)"}
+                          </span>
                           <span className="text-[#F3F4F6] tabular-nums">{draft.sub_margin_v} px</span>
                         </div>
                         <input
@@ -974,9 +1039,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                           min={120}
                           max={850}
                           step={10}
+                          disabled={draft.subtitle_y_pct != null}
                           value={draft.sub_margin_v}
                           onChange={(e) => patch({ sub_margin_v: Number(e.target.value) })}
-                          className="w-full"
+                          className="w-full disabled:cursor-not-allowed"
                         />
                       </div>
 
@@ -989,31 +1055,32 @@ export const SetupWizardModal: React.FC<Props> = ({
                           />
                           <div
                             className={
-                              draft.sub_highlight_enabled === false
-                                ? "opacity-40 pointer-events-none"
-                                : ""
+                              draft.sub_highlight_enabled === false || !karaokeMode ? "opacity-50" : ""
                             }
+                            title={karaokeMode ? undefined : "Подсветка работает только в режиме «Караоке»"}
                           >
                             <ColorPalettePicker
-                              label="Подсветка (караоке)"
+                              label={karaokeMode ? "Цвет подсветки слова" : "Цвет подсветки (только караоке)"}
                               value={draft.sub_accent_color || accentFallback}
                               onChange={(hex) => patch({ sub_accent_color: hex })}
                             />
                           </div>
                           <div
                             className={
-                              draft.sub_outline_enabled === false
-                                ? "opacity-40 pointer-events-none"
-                                : ""
+                              draft.sub_outline_enabled === false ? "opacity-65" : ""
                             }
                           >
                             <ColorPalettePicker
-                              label="Обводка"
+                              label="Цвет обводки"
                               value={draft.sub_outline_color || "#000000"}
                               onChange={(hex) => patch({ sub_outline_color: hex })}
                             />
                           </div>
                         </div>
+                        <p className="text-[12px] text-[#9CA3AF]">
+                          Цвета можно менять в любой момент: выбранные значения сохранятся, даже если эффект
+                          временно выключен. Подсветка и заглавные буквы работают в режиме «Караоке».
+                        </p>
                         <div className="flex flex-wrap items-center gap-4">
                           <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
                             <input
@@ -1024,43 +1091,61 @@ export const SetupWizardModal: React.FC<Props> = ({
                             />
                             Обводка
                           </label>
-                          <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                          <label
+                            className={`inline-flex items-center gap-2 text-[13px] ${
+                              karaokeMode ? "text-[#D1D5DB] cursor-pointer" : "text-slate-500 cursor-not-allowed"
+                            }`}
+                            title={karaokeMode ? undefined : "Подсветка работает только в режиме «Караоке»"}
+                          >
                             <input
                               type="checkbox"
+                              disabled={!karaokeMode}
                               checked={draft.sub_highlight_enabled !== false}
                               onChange={(e) => patch({ sub_highlight_enabled: e.target.checked })}
-                              className="rounded accent-[#E4E4E7]"
+                              className="rounded accent-[#E4E4E7] disabled:opacity-40"
                             />
                             Подсветка слова
                           </label>
-                          <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                          <label
+                            className={`inline-flex items-center gap-2 text-[13px] ${
+                              karaokeMode ? "text-[#D1D5DB] cursor-pointer" : "text-slate-500 cursor-not-allowed"
+                            }`}
+                            title={karaokeMode ? undefined : "Заглавные буквы работают только в режиме «Караоке»"}
+                          >
                             <input
                               type="checkbox"
+                              disabled={!karaokeMode}
                               checked={draft.sub_caps}
                               onChange={(e) => patch({ sub_caps: e.target.checked })}
-                              className="rounded accent-[#E4E4E7]"
+                              className="rounded accent-[#E4E4E7] disabled:opacity-40"
                             />
-                            Заглавные (CAPS)
+                            Заглавные буквы (CAPS)
                           </label>
                         </div>
                       </div>
                     </div>
                   )}
 
-                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] cursor-pointer">
+                  <label
+                    className={`flex items-start gap-2.5 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] ${
+                      draft.sub_style === "Выкл" ? "opacity-55" : "cursor-pointer"
+                    }`}
+                    title={draft.sub_style === "Выкл" ? "Сначала включите субтитры" : undefined}
+                  >
                     <input
                       type="checkbox"
+                      disabled={draft.sub_style === "Выкл"}
                       checked={draft.randomize_style_per_clip === true}
                       onChange={(e) => patch({ randomize_style_per_clip: e.target.checked })}
-                      className="mt-0.5 rounded accent-[#E4E4E7]"
+                      className="mt-0.5 rounded accent-[#E4E4E7] disabled:opacity-40"
                     />
                     <span>
                       <span className="block text-[13px] font-medium text-[#F4F4F5]">
-                        Каждому клипу свой случайный стиль текста
+                        Каждому клипу — свой случайный стиль субтитров
                       </span>
                       <span className="block mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">
-                        При запуске батча каждый клип получит уникальный гармоничный стиль
-                        субтитров из пула (шрифт, цвета, обводка, размер и позиция) без повторов подряд.
+                        При запуске каждый клип получит свой набор шрифта, цветов, обводки, размера и позиции.
+                        Настройки субтитров ниже будут заменены для каждого клипа.
                       </span>
                     </span>
                   </label>
@@ -1100,7 +1185,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                           value={String(draft.range_start ?? "")}
                           placeholder="00:00:00"
                           onChange={(e) => patch({ range_start: e.target.value })}
-                          className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] tabular-nums placeholder:text-[#52525B]"
+                          className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] tabular-nums placeholder:text-[#9CA3AF]"
                         />
                       </label>
                       <label className="space-y-1">
@@ -1111,7 +1196,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                           value={String(draft.range_end ?? "")}
                           placeholder="01:00:00"
                           onChange={(e) => patch({ range_end: e.target.value })}
-                          className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] tabular-nums placeholder:text-[#52525B]"
+                          className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] tabular-nums placeholder:text-[#9CA3AF]"
                         />
                       </label>
                     </div>
@@ -1170,8 +1255,11 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <input
                           type="number"
                           min={1}
-                          value={draft.movie_start_part ?? 1}
-                          onChange={(e) => patch({ movie_start_part: Math.max(1, Number(e.target.value) || 1) })}
+                          value={draft.part_start_number ?? draft.movie_start_part ?? 1}
+                          onChange={(e) => {
+                            const num = Math.max(1, Number(e.target.value) || 1);
+                            patch({ part_start_number: num, movie_start_part: num });
+                          }}
                           className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6] tabular-nums"
                         />
                       </div>
@@ -1554,14 +1642,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                         [
                           ["Кадр", cropModeLabel(draft.crop_mode)],
                           ["Диапазон", rangeSummary(draft.range_start, draft.range_end)],
-                          [
-                            "Моменты",
-                            (draft.search_engine || "smart") === "ai"
-                              ? "AI (Gemini)"
-                              : (draft.search_engine || "smart") === "fast"
-                              ? "Быстрый"
-                              : "Умный E5",
-                          ],
+                          ["Моменты", momentsSummary],
                           ["Залипалка", retentionSummary(draft)],
                           ["Субтитры", draft.sub_style || "Выкл"],
                           ["Уникализация", uniquifyLabel(draft.uniquify_mode || "off")],
@@ -1588,8 +1669,8 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <Play className="w-4 h-4 fill-current" />
                       )}
                       {isRerender
-                        ? `Перерендерить клипы (${targetClipCount})`
-                        : "Запустить скачивание и нарезку"}
+                        ? `Пересобрать клипы (${targetClipCount})`
+                        : "Запустить нарезку"}
                     </button>
                     {launchError && (
                       <div className="mt-2 text-[13px] text-[#E5484D] leading-relaxed">{launchError}</div>
@@ -1601,7 +1682,7 @@ export const SetupWizardModal: React.FC<Props> = ({
           </div>
 
           {/* Right: Live 9:16 Preview */}
-          <div className="p-6 bg-[#09090B] flex flex-col items-center justify-center">
+          <div className="p-5 bg-[#09090B] flex flex-col items-center justify-start min-h-0 min-w-0 overflow-y-auto">
             <div className="text-[13px] font-medium text-[#9CA3AF] mb-3">Предпросмотр макета 9:16</div>
             <ClipLivePreview
               config={draft}
@@ -1622,7 +1703,7 @@ export const SetupWizardModal: React.FC<Props> = ({
               className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.12] text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
               title="Случайно выбрать режим кадра, позицию вебки, cam_top, залипалку и стиль текста"
             >
-              🎲 Случайный пресет
+              Случайный пресет
             </button>
             <button
               type="button"
@@ -1630,7 +1711,7 @@ export const SetupWizardModal: React.FC<Props> = ({
               className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
               title="Случайно выбрать только шрифт, цвета, обводку/подсветку, размер и позицию субтитров"
             >
-              🎲 Случайный стиль текста
+              Случайный стиль текста
             </button>
             {savingPreset ? (
               <div className="flex items-center gap-2">
@@ -1755,7 +1836,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
           <div className="flex items-center gap-2">
             <span className="mr-1 text-[12.5px] text-[#9CA3AF] tabular-nums">
-              Шаг {stepIndex + 1} из {visibleSteps.length}
+              {stepIndex >= 0 ? `Шаг ${stepIndex + 1} из ${visibleSteps.length}` : ""}
             </span>
             {stepIndex > 0 && (
               <button
@@ -1767,7 +1848,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                 Назад
               </button>
             )}
-            {!isLastStep && (
+            {stepIndex >= 0 && !isLastStep && (
               <button
                 type="button"
                 onClick={() => setStep(visibleSteps[stepIndex + 1].id)}

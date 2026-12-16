@@ -114,6 +114,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   };
 
   const load = async () => {
+    setErrMsg("");
     try {
       const [res, st, mods] = await Promise.all([
         api.getSettings(),
@@ -182,7 +183,24 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   if (!form) {
     return (
       <div className="flex-1 p-6 bg-[#09090B] text-sm text-slate-400">
-        Загрузка настроек…
+        {errMsg ? (
+          <div className="max-w-xl mx-auto mt-10 rounded-xl border border-[#E57373]/30 bg-[#111113] p-4 space-y-3">
+            <div className="text-[13px] text-[#E57373]">Не удалось загрузить настройки: {errMsg}</div>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="px-3.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.1] text-[13px] font-medium text-slate-100 inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Повторить
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Загрузка настроек…
+          </div>
+        )}
       </div>
     );
   }
@@ -267,7 +285,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
       formRef.current = nextForm;
       setForm(nextForm);
       await onHealthRefresh(false);
-      setSavedMsg("Настройки сохранены в .env");
+      setSavedMsg("Настройки сохранены");
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
       savedTimerRef.current = window.setTimeout(() => {
         setSavedMsg("");
@@ -289,7 +307,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
     try {
       const res = await api.updateYtdlp();
       await onHealthRefresh();
-      setYtMsg(`✅ Загрузчик yt-dlp обновлён до ${res.version}`);
+      setYtMsg(`Загрузчик yt-dlp обновлён до ${res.version}`);
     } catch (e) {
       setYtErr((e as Error).message);
     } finally {
@@ -484,7 +502,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
         type="password"
         value={(value || "").includes("•") ? "" : value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={saved ? `Ключ сохранён (${value || "••••"}) — введите новый для замены` : placeholder}
+        placeholder={saved ? `Ключ сохранён (${value || "••••"}). Вставьте новый, чтобы заменить` : placeholder}
         className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
       />
       {saved && (
@@ -521,6 +539,38 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
             {sysChecking ? "Проверка системы…" : "Проверить систему"}
           </button>
         </div>
+
+        {(errMsg || savedMsg) && (
+          <div className="sticky top-0 z-20 pt-1">
+            <div
+              role="status"
+              className={`rounded-xl border px-3.5 py-2.5 text-[13px] flex items-start justify-between gap-3 ${
+                errMsg
+                  ? "text-[#E57373] bg-[#18181B] border-[#E57373]/35"
+                  : "text-[#D4D4D8] bg-[#111113] border-white/[0.1]"
+              }`}
+            >
+              <span className="flex items-start gap-2 leading-relaxed">
+                {errMsg ? (
+                  <X className="w-4 h-4 mt-0.5 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                )}
+                {errMsg || savedMsg}
+              </span>
+              {errMsg && (
+                <button
+                  type="button"
+                  onClick={() => setErrMsg("")}
+                  className="shrink-0 p-0.5 rounded hover:bg-white/[0.08]"
+                  aria-label="Скрыть сообщение об ошибке"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {(sysCheckProgress || sysCheckResult) && (
           <div className="rounded-xl border border-white/[0.07] bg-[#111113] px-3.5 py-2.5 space-y-1.5">
@@ -706,7 +756,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
                   onChange={(e) => updateField("ZERNIO_API_KEY", e.target.value)}
                   placeholder={
                     (form.ZERNIO_API_KEY_SET || form.ZERNIO_API_KEY_configured)
-                      ? `Ключ сохранён (${form.ZERNIO_API_KEY || "••••"}) — введите новый для замены`
+                      ? `Ключ сохранён (${form.ZERNIO_API_KEY || "••••"}). Вставьте новый, чтобы заменить`
                       : "Вставьте API-ключ Zernio (zk_…)"
                   }
                   className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100 outline-none focus:border-white/[0.12]"
@@ -852,7 +902,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
                   onChange={(e) => updateField("TG_BOT_TOKEN", e.target.value)}
                   placeholder={
                     (form.TG_BOT_TOKEN_SET || form.TG_BOT_TOKEN_configured)
-                      ? `Ключ сохранён (${form.TG_BOT_TOKEN || "••••"}) — введите новый для замены`
+                      ? `Ключ сохранён (${form.TG_BOT_TOKEN || "••••"}). Вставьте новый, чтобы заменить`
                       : "Токен от @BotFather"
                   }
                   className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
@@ -1257,7 +1307,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
               value={form.CUSTOM_PROXY ?? ""}
               onChange={(e) => updateField("CUSTOM_PROXY", e.target.value)}
               placeholder="http://127.0.0.1:7890 или socks5://127.0.0.1:10808"
-              className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100 placeholder:text-zinc-600"
+              className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100 placeholder:text-[#9CA3AF]"
             />
             <button
               type="button"
@@ -1542,12 +1592,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
           )}
         </section>
 
-        {errMsg && (
-          <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-xl p-3">
-            {errMsg}
-          </div>
-        )}
-
         <div className="flex flex-wrap items-center gap-3 pb-6">
           <button
             type="button"
@@ -1556,7 +1600,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
             className="px-5 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold flex items-center gap-2 disabled:opacity-50"
           >
             <Save className="w-4 h-4" />
-            {saving ? "Сохранение…" : "Сохранить настройки в .env"}
+            {saving ? "Сохранение…" : "Сохранить настройки"}
           </button>
           <button
             type="button"
@@ -1571,14 +1615,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
             ) : (
               <Copy className="w-4 h-4" />
             )}
-            {diagCopied ? "Отчёт скопирован" : "Скопировать отчёт об ошибке"}
+            {diagCopied ? "Диагностика скопирована" : "Скопировать диагностику"}
           </button>
-          {savedMsg && (
-            <span className="text-[13px] text-[#D4D4D8] flex items-center gap-1">
-              <CheckCircle2 className="w-4 h-4" />
-              {savedMsg}
-            </span>
-          )}
         </div>
       </div>
     </div>
