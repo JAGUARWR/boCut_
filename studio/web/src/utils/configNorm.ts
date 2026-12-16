@@ -16,6 +16,25 @@ export function normalizeHexColor(value: unknown, fallback: string): string {
   return fallback;
 }
 
+/** CSS-тень-обводка субтитров выбранным цветом (совпадает с ASS OutlineColour). */
+export function subtitleOutlineShadow(
+  enabled: boolean,
+  outlineColor: unknown,
+  scale = 1
+): string | undefined {
+  if (!enabled) return undefined;
+  const color = normalizeHexColor(outlineColor, "#000000");
+  const k = Math.max(0.6, Math.min(2.5, Number(scale) || 1));
+  const px = (v: number) => `${(v * k).toFixed(2)}px`;
+  return [
+    `-${px(1)} -${px(1)} 0 ${color}`,
+    `${px(1)} -${px(1)} 0 ${color}`,
+    `-${px(1)} ${px(1)} 0 ${color}`,
+    `${px(1)} ${px(1)} 0 ${color}`,
+    `0 ${px(2)} ${px(3)} rgba(0,0,0,0.55)`,
+  ].join(", ");
+}
+
 export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   mode: "local",
   search_engine: "smart",
@@ -138,9 +157,9 @@ export const CROP_MODE_LABELS: Record<string, string> = {
   blur: "Размытый фон",
   center: "Центр кадра",
   split: "Вебка + экран",
-  full_retention: "Фулл + залипалка",
+  full_retention: "Весь кадр + залипалка",
   webcam_retention: "Вебка + залипалка",
-  webcam_blur: "Вебка по центру + блюр",
+  webcam_blur: "Вебка по центру, блюр",
 };
 
 export function cropModeLabel(mode: unknown): string {
@@ -310,7 +329,7 @@ export function retentionValidationError(cfg: Partial<StudioConfig> | null | und
   if (!hasRetentionSource(cfg)) {
     return mode === "webcam_retention"
       ? "Режим «Вебка + залипалка» требует выбрать готовый стиль или загрузить ролик залипалки."
-      : "Режим «Фулл + залипалка» требует выбрать готовый стиль или загрузить ролик залипалки.";
+      : "Режим «Весь кадр + залипалка» требует выбрать готовый стиль или загрузить ролик залипалки.";
   }
   return null;
 }

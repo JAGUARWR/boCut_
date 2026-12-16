@@ -17,6 +17,31 @@ from core import paths, runtime
 from core.downloader import _system_proxy
 from utils.system_check import SystemCheckError, check_system
 
+BOT_DESCRIPTION = (
+    "🎛 Пульт управления boCut Studio с телефона: запуск нарезки по ссылке, "
+    "выбор пресетов и режимов кадра, контроль очереди и получение готовых клипов "
+    "файлом без потери качества.\n\n"
+    "Для работы Telegram-бота компьютер и программа boCut Studio должны быть включены.\n\n"
+    "Если ролики с YouTube не скачиваются — проверьте, включён ли VPN на компьютере."
+)
+BOT_SHORT_DESCRIPTION = (
+    "Пульт boCut Studio: нарезка по ссылке, пресеты, очередь и клипы файлом. "
+    "ПК и boCut Studio должны быть включены."
+)
+
+
+async def set_bot_descriptions(bot) -> None:
+    """Обновляет описание бота до /start; ошибки сети не мешают запуску."""
+    logger = logging.getLogger("bot")
+    try:
+        await bot.set_my_description(description=BOT_DESCRIPTION)
+    except Exception as exc:
+        logger.warning("Не удалось обновить описание бота: %s", exc)
+    try:
+        await bot.set_my_short_description(short_description=BOT_SHORT_DESCRIPTION)
+    except Exception as exc:
+        logger.warning("Не удалось обновить краткое описание бота: %s", exc)
+
 
 def _setup_logging() -> None:
     logs = runtime.logs_dir()
@@ -55,6 +80,7 @@ async def _amain() -> None:
     else:
         session = AiohttpSession(timeout=300)
     bot = Bot(token=cfg.token, session=session)
+    await set_bot_descriptions(bot)
     dp = Dispatcher()
     access = AccessMiddleware(cfg.allowed_ids)
     dp.message.outer_middleware(access)

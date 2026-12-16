@@ -7,6 +7,8 @@ import { EMPTY_RETENTION, safeNum } from "../utils/configNorm";
 interface Props {
   retentionVideo: string;
   retentionVideos?: string[];
+  /** Сохранённый пресет (может быть задан без списка retention_videos в старых проектах). */
+  retentionPreset?: string;
   retentionHeightPct: number;
   retentions: RetentionVideoItem[];
   presets?: RetentionPreset[];
@@ -30,6 +32,7 @@ function fmtSize(bytes: number): string {
 
 export function RetentionVideoControls({
   retentionVideos,
+  retentionPreset,
   retentionHeightPct,
   retentions,
   presets,
@@ -52,7 +55,10 @@ export function RetentionVideoControls({
   const selectedList = Array.isArray(retentionVideos)
     ? retentionVideos.filter((x): x is string => typeof x === "string" && x.length > 0)
     : [];
-  const selectedSet = new Set(selectedList);
+  const legacyPreset =
+    retentionPreset && safePresets.some((p) => p.id === retentionPreset) ? retentionPreset : "";
+  const effectiveSelected = selectedList.length > 0 ? selectedList : legacyPreset ? [legacyPreset] : [];
+  const selectedSet = new Set(effectiveSelected);
   const activePreviewKey = String(previewKey || "").trim();
   const isOn = retentionEnabled !== false;
 
@@ -85,8 +91,14 @@ export function RetentionVideoControls({
   };
 
   const toggleItem = (name: string) => {
+    if (effectiveSelected.length === 0) {
+      applySelection([name]);
+      return;
+    }
     applySelection(
-      selectedSet.has(name) ? selectedList.filter((x) => x !== name) : [...selectedList, name]
+      selectedSet.has(name)
+        ? effectiveSelected.filter((x) => x !== name)
+        : [...effectiveSelected, name]
     );
   };
 
@@ -108,7 +120,7 @@ export function RetentionVideoControls({
       const addedNames = (res.uploaded_items || []).map((r) => r.name);
       if (!addedNames.length && res.uploaded?.name) addedNames.push(res.uploaded.name);
       if (addedNames.length > 0) {
-        applySelection(Array.from(new Set([...selectedList, ...addedNames])));
+        applySelection(Array.from(new Set([...effectiveSelected, ...addedNames])));
       }
       if (res.errors && res.errors.length > 0) {
         setErr(res.errors.join("; "));
@@ -127,7 +139,7 @@ export function RetentionVideoControls({
     try {
       const res = await api.deleteRetention(name);
       onRetentionsUpdated?.(res.retentions);
-      const next = selectedList.filter((x) => x !== name);
+      const next = effectiveSelected.filter((x) => x !== name);
       if (activePreviewKey === name) {
         onPreviewChange?.("");
       }
@@ -161,13 +173,13 @@ export function RetentionVideoControls({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
           <span className="text-[13px] font-medium text-[#F4F4F5]">Ролики залипалки</span>
-          <span className="text-[12.5px] text-[#9CA3AF] tabular-nums">Выбрано: {selectedList.length}</span>
+          <span className="text-[12.5px] text-[#9CA3AF] tabular-nums">Выбрано: {effectiveSelected.length}</span>
         </div>
         <div className="flex items-center gap-2">
           {items.length > 0 && (
             <button
               type="button"
-              disabled={busy || selectedList.length === 0}
+              disabled={busy || effectiveSelected.length === 0}
               onClick={clearAll}
               className="text-[12.5px] text-[#9CA3AF] hover:text-[#F4F4F5] disabled:opacity-40 transition-colors"
             >
@@ -280,22 +292,24 @@ export function RetentionVideoControls({
             className="w-full accent-[#F3F4F6]"
           />
           <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
-            Сверху ролик целиком, снизу — зацикленная залипалка со случайного момента. Можно комбинировать
-            готовые стили и свои файлы.
+            Сверху — кадр видео или вебка, снизу — залипалка. По умолчанию она стартует с 0:00;
+            случайный старт включается флажком. Можно комбинировать готовые стили и свои файлы.
           </p>
         </div>
       )}
 
       {cropMode === "webcam_retention" && selectedList.length > 0 && (
         <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
-          Высота залипалки задаётся пропорцией зоны вебки (cam_pct), ползунок высоты для этого режима не используется.
+          Высота залипалки здесь зависит от доли вебки на шаге 1 («Доля вебки»), отдельный ползунок
+          не используется.
         </p>
       )}
 
       {err && <div className="text-[13px] text-[#E57373] leading-relaxed">{err}</div>}
-      {(cropMode === "full_retention" || cropMode === "webcam_retention") && selectedList.length === 0 && (
+      {(cropMode === "full_retention" || cropMode === "webcam_retention") &&
+        effectiveSelected.length === 0 && (
         <div className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
-          Для раскладки «Фулл + залипалка» выберите хотя бы один ролик, иначе низ кадра останется пустым.
+          Для этой раскладки выберите хотя бы один ролик залипалки, иначе низ кадра останется пустым.
         </div>
       )}
     </div>

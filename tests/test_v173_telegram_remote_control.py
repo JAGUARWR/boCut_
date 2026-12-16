@@ -453,10 +453,15 @@ class TestV173RemoteControl(unittest.TestCase):
         self._path_patch.stop()
         self._tmp.cleanup()
 
-    def test_main_menu_and_hint(self) -> None:
+    def test_main_menu_and_hint_and_tips(self) -> None:
+        from bot import main as bot_main
+
         menu = kb.main_menu_keyboard()
         labels = {b.text for row in menu.keyboard for b in row}
-        self.assertTrue({"➕ Новая нарезка", "📋 Проекты и очередь", "⚙️ Настройки", "📊 Статус"} <= labels)
+        self.assertTrue(
+            {"➕ Новая нарезка", "📋 Проекты и очередь", "⚙️ Настройки", "📊 Статус", "❓ Памятка"}
+            <= labels
+        )
         msg, _bot = _make_message("/start")
         asyncio.run(
             bot_handlers.cmd_start(
@@ -464,9 +469,21 @@ class TestV173RemoteControl(unittest.TestCase):
             )
         )
         text = msg.answer.await_args.args[0]
-        self.assertIn("Пульт управления boCut Studio", text)
-        self.assertIn("Studio API подключён", text)
+        self.assertIn("пульт управления нарезкой", text)
+        self.assertIn("ПК и boCut Studio должны быть включены", text)
+        self.assertIn("VPN", text)
+        self.assertIn("файлом (документом)", text)
+        self.assertIn("отправьте ссылку", text.lower())
         self.assertIsNotNone(msg.answer.await_args.kwargs.get("reply_markup"))
+
+        tips_msg, _ = _make_message("/tips")
+        asyncio.run(bot_handlers.cmd_tips(tips_msg))
+        tips_text = tips_msg.answer.await_args.args[0]
+        self.assertIn("Памятка", tips_text)
+        self.assertIn("ПК и boCut Studio должны быть включены", tips_text)
+        self.assertIn("Проверьте VPN на компьютере", tips_text)
+        self.assertIn("выберите пресет и режим кадра", tips_text)
+        self.assertIn("файлом (документом)", tips_text)
 
         hint_msg, _ = _make_message("➕ Новая нарезка")
         asyncio.run(bot_handlers.cmd_new_cut_hint(hint_msg))
@@ -474,7 +491,27 @@ class TestV173RemoteControl(unittest.TestCase):
         self.assertIn("отправьте ссылку", hint_text.lower())
         self.assertIn("YouTube", hint_text)
 
-    def test_draft_card_preset_crop_count_range_toggles_and_launch(self) -> None:
+        fake_bot = mock.MagicMock()
+        fake_bot.set_my_description = mock.AsyncMock()
+        fake_bot.set_my_short_description = mock.AsyncMock()
+        asyncio.run(bot_main.set_bot_descriptions(fake_bot))
+        long_desc = fake_bot.set_my_description.await_args.kwargs["description"]
+        short_desc = fake_bot.set_my_short_description.await_args.kwargs["short_description"]
+        self.assertIn("boCut Studio", long_desc)
+        self.assertIn("VPN", long_desc)
+        self.assertIn("файлом", long_desc)
+        self.assertIn("компьютер и программа boCut Studio должны быть включены", long_desc)
+        self.assertLessEqual(len(short_desc), 120)
+        self.assertIn("boCut Studio", short_desc)
+
+        broken_bot = mock.MagicMock()
+        broken_bot.set_my_description = mock.AsyncMock(side_effect=RuntimeError("network down"))
+        broken_bot.set_my_short_description = mock.AsyncMock(side_effect=RuntimeError("rate limit"))
+        asyncio.run(bot_main.set_bot_descriptions(broken_bot))
+        broken_bot.set_my_description.assert_awaited_once()
+        broken_bot.set_my_short_description.assert_awaited_once()
+
+    def test_draft_card_drilldown_preset_crop_count_toggles_and_launch(self) -> None:
         msg, _bot = _make_message("https://youtu.be/demo123")
         asyncio.run(
             bot_handlers.on_url(
@@ -491,10 +528,9 @@ class TestV173RemoteControl(unittest.TestCase):
         callbacks = {
             btn.callback_data for row in keyboard.inline_keyboard for btn in row
         }
-        self.assertIn("rcard:crop", callbacks)
-        self.assertIn("rcard:preset", callbacks)
-        for n in (5, 10, 15, 20, 30):
-            self.assertIn(f"rcard:count:{n}", callbacks)
+        self.assertIn("rcard:presets", callbacks)
+        self.assertIn("rcard:crops", callbacks)
+        self.assertIn("rcard:counts", callbacks)
         self.assertIn("rcard:range", callbacks)
         self.assertIn("rcard:range_reset", callbacks)
         self.assertIn("rcard:t:subs_enabled", callbacks)
@@ -504,18 +540,69 @@ class TestV173RemoteControl(unittest.TestCase):
         self.assertIn("rcard:go", callbacks)
 
         async def scenario():
-            cb_preset, _m, _b = _make_callback("rcard:preset")
+            # Пресеты: drill-down списком и возврат в карточку после выбора
+            cb_presets, _m, bot_presets = _make_callback("rcard:presets")
             await bot_handlers.on_callback(
-                cb_preset, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+                cb_presets, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
             )
-            cb_crop, _m, _b = _make_callback("rcard:crop")
+            presets_text = bot_presets.edit_message_text.await_args.args[0]
+            self.assertIn("Выбор пресета", presets_text)
+            self.assertIn("Игровой", presets_text)
+            self.assertIn("Подкаст", presets_text)
+            kb_presets = bot_presets.edit_message_text.await_args.kwargs["reply_markup"]
+            preset_cbs = {b.callback_data for row in kb_presets.inline_keyboard for b in row}
+            self.assertIn("rcard:psel:0", preset_cbs)
+            self.assertIn("rcard:psel:1", preset_cbs)
+            self.assertIn("rcard:back", preset_cbs)
+
+            cb_psel, _m, bot_psel = _make_callback("rcard:psel:0")
             await bot_handlers.on_callback(
-                cb_crop, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+                cb_psel, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
             )
-            cb_count, _m, _b = _make_callback("rcard:count:15")
+            self.assertIn("Черновик нарезки", bot_psel.edit_message_text.await_args.args[0])
+            self.assertIn("Игровой", bot_psel.edit_message_text.await_args.args[0])
+
+            # Режим кадра: экран со всеми 6 описаниями и возврат в карточку
+            cb_crops, _m, bot_crops = _make_callback("rcard:crops")
             await bot_handlers.on_callback(
-                cb_count, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+                cb_crops, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
             )
+            crops_text = bot_crops.edit_message_text.await_args.args[0]
+            for phrase in (
+                "Игра + вебка", "Вебка + залипалка", "Вебка на размытом фоне",
+                "Центр 9:16", "16:9 на размытом фоне", "Только залипалка",
+            ):
+                self.assertIn(phrase, crops_text)
+            kb_crops = bot_crops.edit_message_text.await_args.kwargs["reply_markup"]
+            crop_cbs = {b.callback_data for row in kb_crops.inline_keyboard for b in row}
+            self.assertIn("rcard:csel:webcam_retention", crop_cbs)
+            self.assertIn("rcard:back", crop_cbs)
+
+            cb_csel, _m, bot_csel = _make_callback("rcard:csel:webcam_retention")
+            await bot_handlers.on_callback(
+                cb_csel, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+            )
+            self.assertIn("Вебка + залипалка", bot_csel.edit_message_text.await_args.args[0])
+
+            # Количество клипов: отдельный экран выбора
+            cb_counts, _m, bot_counts = _make_callback("rcard:counts")
+            await bot_handlers.on_callback(
+                cb_counts, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+            )
+            counts_text = bot_counts.edit_message_text.await_args.args[0]
+            self.assertIn("Сколько клипов", counts_text)
+            kb_counts = bot_counts.edit_message_text.await_args.kwargs["reply_markup"]
+            count_cbs = {b.callback_data for row in kb_counts.inline_keyboard for b in row}
+            for n in (5, 10, 15, 20, 30):
+                self.assertIn(f"rcard:cset:{n}", count_cbs)
+            self.assertIn("rcard:back", count_cbs)
+
+            cb_cset, _m, bot_cset = _make_callback("rcard:cset:15")
+            await bot_handlers.on_callback(
+                cb_cset, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+            )
+            self.assertIn("Клипов: 15", bot_cset.edit_message_text.await_args.args[0])
+
             cb_style, _m, _b = _make_callback("rcard:t:randomize_style_per_clip")
             await bot_handlers.on_callback(
                 cb_style, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
@@ -541,7 +628,7 @@ class TestV173RemoteControl(unittest.TestCase):
         draft = bot_handlers.REMOTE_DRAFTS[111]
         self.assertEqual(draft.preset_id, "p_game")
         self.assertEqual(draft.preset_name, "Игровой")
-        # Пресет p_game: crop=split, hook=true; затем crop -> webcam_retention, hook -> false.
+        # Пресет p_game: crop=split, hook=true; затем выбран webcam_retention и hook -> false.
         self.assertEqual(draft.crop_mode, "webcam_retention")
         self.assertEqual(draft.ai_count, 15)
         self.assertTrue(draft.randomize_style_per_clip)
@@ -688,12 +775,13 @@ class TestV173RemoteControl(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_settings_show_toggles_and_preset_cycle(self) -> None:
+    def test_settings_show_drilldown_toggles_preset_and_crop(self) -> None:
         msg, _bot = _make_message("/settings")
         asyncio.run(bot_handlers.cmd_settings(msg, studio=self.studio))
         text = msg.answer.await_args.args[0]
         self.assertIn("Настройки пульта Studio", text)
-        self.assertIn("Активный пресет", text)
+        self.assertIn("Пресет по умолчанию", text)
+        self.assertIn("Режим кадра по умолчанию", text)
         self.assertIn("Субтитры", text)
         self.assertIn("Обводка субтитров", text)
         self.assertIn("Подсветка слова", text)
@@ -702,6 +790,11 @@ class TestV173RemoteControl(unittest.TestCase):
         self.assertIn("Разный стиль на клип", text)
         self.assertIn("Случайный старт залипалки", text)
         self.assertIn("Автоотправка клипов в чат", text)
+        settings_kb = msg.answer.await_args.kwargs["reply_markup"]
+        main_cbs = {b.callback_data for row in settings_kb.inline_keyboard for b in row}
+        self.assertIn("rset:presets", main_cbs)
+        self.assertIn("rset:crops", main_cbs)
+        self.assertNotIn("rset:preset:0", main_cbs)
 
         async def scenario():
             cb_toggle, _m, bot_toggle = _make_callback("rset:t:randomize_style_per_clip")
@@ -712,14 +805,51 @@ class TestV173RemoteControl(unittest.TestCase):
             self.assertTrue(saved["randomize_style_per_clip"])
             self.assertIn("Разный стиль на клип", bot_toggle.edit_message_text.await_args.args[0])
 
-            cb_preset, _m, bot_preset = _make_callback("rset:preset:1")
+            # Drill-down списка пресетов из настроек
+            cb_presets, _m, bot_presets = _make_callback("rset:presets")
             await bot_handlers.on_callback(
-                cb_preset, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+                cb_presets, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+            )
+            presets_text = bot_presets.edit_message_text.await_args.args[0]
+            self.assertIn("Пресет по умолчанию", presets_text)
+            self.assertIn("Игровой", presets_text)
+            self.assertIn("Подкаст", presets_text)
+            kb_presets = bot_presets.edit_message_text.await_args.kwargs["reply_markup"]
+            preset_cbs = {b.callback_data for row in kb_presets.inline_keyboard for b in row}
+            self.assertIn("rset:psel:1", preset_cbs)
+            self.assertIn("rset:back", preset_cbs)
+
+            cb_psel, _m, bot_psel = _make_callback("rset:psel:1")
+            await bot_handlers.on_callback(
+                cb_psel, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
             )
             saved = json.loads(self.settings_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["preset_id"], "p_podcast")
             self.assertEqual(saved["preset_name"], "Подкаст")
-            self.assertIn("Подкаст", bot_preset.edit_message_text.await_args.args[0])
+            self.assertIn("Настройки пульта Studio", bot_psel.edit_message_text.await_args.args[0])
+            self.assertIn("Подкаст", bot_psel.edit_message_text.await_args.args[0])
+
+            # Drill-down выбора режима кадра по умолчанию
+            cb_crops, _m, bot_crops = _make_callback("rset:crops")
+            await bot_handlers.on_callback(
+                cb_crops, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+            )
+            crops_text = bot_crops.edit_message_text.await_args.args[0]
+            self.assertIn("Режим кадра по умолчанию", crops_text)
+            self.assertIn("Игра + вебка", crops_text)
+            self.assertIn("Только залипалка", crops_text)
+            kb_crops = bot_crops.edit_message_text.await_args.kwargs["reply_markup"]
+            crop_cbs = {b.callback_data for row in kb_crops.inline_keyboard for b in row}
+            self.assertIn("rset:csel:split", crop_cbs)
+            self.assertIn("rset:back", crop_cbs)
+
+            cb_csel, _m, bot_csel = _make_callback("rset:csel:split")
+            await bot_handlers.on_callback(
+                cb_csel, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
+            )
+            saved = json.loads(self.settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["remote_crop_mode"], "split")
+            self.assertIn("Игра + вебка", bot_csel.edit_message_text.await_args.args[0])
 
         asyncio.run(scenario())
 

@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 
 export const SUBTITLE_COLOR_PRESETS = [
   { name: "Белый", hex: "#FFFFFF" },
-  { name: "Жёлтый", hex: "#FFE600" },
+  { name: "Жёлтый", hex: "#FFE24A" },
   { name: "Лайм", hex: "#4ADE80" },
   { name: "Голубой", hex: "#38BDF8" },
   { name: "Оранжевый", hex: "#FB923C" },
@@ -34,11 +34,15 @@ interface Props {
 export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hint }) => {
   const [text, setText] = useState(value || "#FFFFFF");
   const [invalid, setInvalid] = useState(false);
+  const [focused, setFocused] = useState(false);
 
   useEffect(() => {
+    // Пока пользователь печатает HEX, не перезаписываем draft значением из props:
+    // иначе ввод «#FF5» превращается в «#FFFF55» и курсор прыгает.
+    if (focused) return;
     setText(value || "#FFFFFF");
     setInvalid(false);
-  }, [value]);
+  }, [value, focused]);
 
   const apply = (raw: string) => {
     const hex = normalizeHex(raw);
@@ -76,7 +80,7 @@ export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hi
               {active && (
                 <Check
                   className="w-3.5 h-3.5 absolute inset-0 m-auto"
-                  style={{ color: preset.hex === "#FFFFFF" || preset.hex === "#FFE600" ? "#09090B" : "#FFFFFF" }}
+                  style={{ color: preset.hex === "#FFFFFF" || preset.hex === "#FFE24A" ? "#09090B" : "#FFFFFF" }}
                 />
               )}
             </button>
@@ -95,9 +99,11 @@ export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hi
         <input
           type="text"
           value={text}
+          onFocus={() => setFocused(true)}
           onChange={(e) => {
-            setText(e.target.value);
-            const hex = normalizeHex(e.target.value);
+            const raw = e.target.value;
+            setText(raw);
+            const hex = normalizeHex(raw);
             if (hex) {
               setInvalid(false);
               onChange(hex);
@@ -105,7 +111,19 @@ export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hi
               setInvalid(true);
             }
           }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              apply(text);
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              setText(value || "#FFFFFF");
+              setInvalid(false);
+              e.currentTarget.blur();
+            }
+          }}
           onBlur={() => {
+            setFocused(false);
             const hex = normalizeHex(text);
             if (hex) {
               setText(hex);
@@ -116,9 +134,10 @@ export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hi
               setInvalid(false);
             }
           }}
+          aria-invalid={invalid}
           placeholder="#RRGGBB"
           className={`w-28 bg-[#09090B] border rounded-lg px-2.5 py-1.5 text-[12.5px] text-[#F4F4F5] tabular-nums ${
-            invalid ? "border-[#E57373]/60" : "border-white/[0.1]"
+            invalid ? "border-[#E57373]/70" : "border-white/[0.12] focus:border-[#FAFAFA]"
           }`}
         />
         {hint && <span className="text-[12.5px] text-[#9CA3AF]">{hint}</span>}
