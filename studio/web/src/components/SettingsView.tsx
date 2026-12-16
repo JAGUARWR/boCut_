@@ -834,6 +834,9 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
               {health?.bot_running ? "Работает" : "Остановлен"}
             </span>
           </div>
+          <p className="text-[13px] text-[#9CA3AF] leading-relaxed">
+            Для управления нарезкой и проектами с телефона через бота компьютер и boCut Studio должны быть включены.
+          </p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className="block text-[13px] text-slate-400 mb-1">

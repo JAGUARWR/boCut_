@@ -412,15 +412,15 @@ class TgExporter:
                             res = _tg_request_json(
                                 client,
                                 token,
-                                "sendVideo",
+                                "sendDocument",
                                 data={
                                     "chat_id": target_chat,
                                     "caption": caption,
-                                    "supports_streaming": "true",
+                                    "disable_content_type_detection": "true",
                                 },
-                                files={"video": (mp4_path.name, fh, "video/mp4")},
+                                files={"document": (mp4_path.name, fh, "video/mp4")},
                             )
-                        video_obj = res.get("video") or res.get("document") or res.get("animation") or {}
+                        video_obj = res.get("document") or res.get("video") or res.get("animation") or {}
                         file_id = str(video_obj.get("file_id") or "")
                         self.db.add_tg_project_clip(
                             tg_project_id=tg_pid,

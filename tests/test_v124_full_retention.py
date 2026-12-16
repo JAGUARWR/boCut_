@@ -91,6 +91,7 @@ class TestV124FullRetention(unittest.TestCase):
                     "libx264",
                     retention_video=chosen,
                     retention_height_pct=45,
+                    retention_random_start=True,
                 )
             cmd_str = " ".join(cmd)
             self.assertIn("-stream_loop -1", cmd_str)

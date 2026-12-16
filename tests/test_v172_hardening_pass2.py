@@ -492,12 +492,12 @@ class TestTelegramCompressionAndLimits(unittest.TestCase):
             self.assertIn("превышает лимит", str(ctx.exception))
             self.assertIn("100", str(ctx.exception))
 
-    def test_worker_sent_not_incremented_when_send_video_fails(self) -> None:
+    def test_worker_sent_not_incremented_when_send_document_fails(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             clip = Path(td) / "clip.mp4"
             clip.write_bytes(b"clip-bytes")
             bot = mock.AsyncMock()
-            bot.send_video.side_effect = RuntimeError("telegram send failed")
+            bot.send_document.side_effect = RuntimeError("telegram send failed")
             cfg = SimpleNamespace(max_upload_mb=48, auto_clean=False)
             sysinfo = SimpleNamespace(ffmpeg="ffmpeg", ffprobe="ffprobe", encoder="libx264")
             worker = bot_worker.Worker(bot, cfg, sysinfo)
@@ -515,12 +515,12 @@ class TestTelegramCompressionAndLimits(unittest.TestCase):
             ):
                 asyncio.run(worker._send_clip(job, meta, clip))
             self.assertEqual(job.sent, 0)
-            bot.send_video.assert_awaited_once()
+            bot.send_document.assert_awaited_once()
             m_upd.assert_not_called()
 
-            # успешная отправка увеличивает sent только после send_video
+            # успешная отправка документа увеличивает sent только после send_document
             bot2 = mock.AsyncMock()
-            bot2.send_video.return_value = SimpleNamespace(message_id=55)
+            bot2.send_document.return_value = SimpleNamespace(message_id=55)
             worker2 = bot_worker.Worker(bot2, cfg, sysinfo)
             job2 = bot_worker.Job(config=SimpleNamespace(src="x"), chat_id=123, total=1)
             with (
@@ -532,6 +532,8 @@ class TestTelegramCompressionAndLimits(unittest.TestCase):
                 asyncio.run(worker2._send_clip(job2, meta, clip))
             self.assertEqual(job2.sent, 1)
             m_upd2.assert_called_once()
+            self.assertIn("document", bot2.send_document.await_args.kwargs)
+            self.assertNotIn("supports_streaming", bot2.send_document.await_args.kwargs)
 
     def test_worker_rejects_oversize_after_compression_without_send(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -557,7 +559,7 @@ class TestTelegramCompressionAndLimits(unittest.TestCase):
                 cfg.max_upload_mb = 0
                 asyncio.run(worker._send_clip(job, meta, clip))
             self.assertEqual(job.sent, 0)
-            bot.send_video.assert_not_awaited()
+            bot.send_document.assert_not_awaited()
             m_upd.assert_not_called()
 
 

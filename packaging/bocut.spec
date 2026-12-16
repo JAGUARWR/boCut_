@@ -61,13 +61,21 @@ for sub_pkg in ("uvicorn", "fastapi", "starlette", "pydantic", "aiogram", "aioht
         pass
 
 for rel_src, rel_dst in (
-    ("studio/web/dist", "studio/web/dist"),
     ("assets/fonts", "assets/fonts"),
     ("assets/models", "assets/models"),
 ):
     p = ROOT_DIR / rel_src
     if p.exists():
         datas.append((str(p), rel_dst))
+
+# Фронтенд обязан попасть в бандл: без него Studio откроет пустой экран.
+web_dist_dir = ROOT_DIR / "studio" / "web" / "dist"
+if not (web_dist_dir / "index.html").is_file():
+    raise SystemExit(
+        "studio/web/dist/index.html не найден. Соберите фронтенд "
+        "(cd studio/web && npm ci && npm run build) перед запуском PyInstaller."
+    )
+datas.append((str(web_dist_dir), "studio/web/dist"))
 
 for rel_file, rel_dst in (
     ("assets/icon.ico", "assets"),

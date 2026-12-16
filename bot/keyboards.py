@@ -15,8 +15,18 @@ CROP_LABELS = {
     "split": "Сплит (Вебка)",
     "webcam_retention": "Вебка + залипалка",
     "webcam_blur": "Вебка + блюр",
+    "full_retention": "Фулл + залипалка",
 }
 CROP_CYCLE = ["center", "blur", "split"]
+REMOTE_CROP_CYCLE = [
+    "split",
+    "webcam_retention",
+    "webcam_blur",
+    "center",
+    "blur",
+    "full_retention",
+]
+REMOTE_CLIP_CHOICES = [5, 10, 15, 20, 30]
 SUBS_CHOICES = ["Караоке + ИИ", "Караоке", "Фразы", "Выкл"]
 CLIP_CHOICES = [3, 5, 8, 10, 20, 35, 50, 75, 100]
 
@@ -163,7 +173,17 @@ def yes_no_keyboard(yes_cb: str, no_cb: str) -> InlineKeyboardMarkup:
 
 def main_menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="📂 Мои проекты")]],
+        keyboard=[
+            [KeyboardButton(text="📂 Мои проекты")],
+            [
+                KeyboardButton(text="➕ Новая нарезка"),
+                KeyboardButton(text="📋 Проекты и очередь"),
+            ],
+            [
+                KeyboardButton(text="⚙️ Настройки"),
+                KeyboardButton(text="📊 Статус"),
+            ],
+        ],
         resize_keyboard=True,
     )
 
@@ -205,5 +225,212 @@ def project_actions_keyboard(tg_project_id: int, page: int = 0) -> InlineKeyboar
     b = InlineKeyboardBuilder()
     b.button(text="🗑 Удалить проект", callback_data=cb("pdel", f"{tg_project_id}:{page}"))
     b.button(text="📂 Все проекты", callback_data=cb("pjp", page))
+    b.adjust(2)
+    return b.as_markup()
+
+
+# ------------------------------------------------------- пульт Studio (remote)
+def _onoff(value: object) -> str:
+    return "вкл" if bool(value) else "выкл"
+
+
+def _range_label(d) -> str:
+    start = str(getattr(d, "range_start", "") or "")
+    end = str(getattr(d, "range_end", "") or "")
+    return f"{start}-{end}" if start or end else "весь ролик"
+
+
+def remote_draft_keyboard(d) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    preset_name = str(getattr(d, "preset_name", "") or getattr(d, "preset_id", "") or "не выбран")
+    crop_mode = str(getattr(d, "crop_mode", "blur") or "blur")
+    b.button(text=f"📂 Пресет: {preset_name[:28]}", callback_data=cb("rcard", "preset"))
+    b.button(
+        text=f"🖼 Режим кадра: {CROP_LABELS.get(crop_mode, crop_mode)}",
+        callback_data=cb("rcard", "crop"),
+    )
+    cur_count = int(getattr(d, "ai_count", 5) or 5)
+    for n in REMOTE_CLIP_CHOICES:
+        mark = "✓ " if cur_count == n else ""
+        b.button(text=f"{mark}{n}", callback_data=cb("rcard", f"count:{n}"))
+    b.button(
+        text=f"⏱ Диапазон: {_range_label(d)}",
+        callback_data=cb("rcard", "range"),
+    )
+    b.button(text="🧹 Сбросить диапазон", callback_data=cb("rcard", "range_reset"))
+    b.button(
+        text=f"💬 Субтитры: {_onoff(getattr(d, 'subs_enabled', True))}",
+        callback_data=cb("rcard", "t:subs_enabled"),
+    )
+    b.button(
+        text=f"🔥 Хук: {_onoff(getattr(d, 'hook_enabled', False))}",
+        callback_data=cb("rcard", "t:hook_enabled"),
+    )
+    b.button(
+        text=f"🤖 ИИ-отбор: {_onoff(getattr(d, 'ai_search', False))}",
+        callback_data=cb("rcard", "t:ai_search"),
+    )
+    b.button(
+        text=f"🎲 Разный стиль на клип: {_onoff(getattr(d, 'randomize_style_per_clip', False))}",
+        callback_data=cb("rcard", "t:randomize_style_per_clip"),
+    )
+    b.button(text="🚀 Запустить нарезку", callback_data=cb("rcard", "go"))
+    b.button(text="❌ Отмена", callback_data=cb("rcard", "cancel"))
+    b.adjust(1, 1, 5, 2, 2, 2, 2, 1, 1)
+    return b.as_markup()
+
+
+def remote_job_keyboard(project_id: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="⏹ Остановить", callback_data=cb("rjob", f"cancel:{project_id}"))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def remote_result_keyboard(project_id: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📤 Отправить все клипы", callback_data=cb("rsendall", project_id))
+    b.button(text="🎬 Выбрать клипы", callback_data=cb("rclips", f"{project_id}:0"))
+    b.button(text="🎲 Рандом стилей + перерендер", callback_data=cb("rrand", project_id))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def remote_projects_keyboard(
+    projects: list[dict],
+    page: int,
+    total_pages: int,
+    *,
+    active_project_id: str | None = None,
+) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    if active_project_id:
+        b.button(text="⏹ Отменить активную задачу", callback_data=cb("rproj", f"cancel:{active_project_id}"))
+        rows.append(1)
+    for proj in projects:
+        pid = str(proj.get("id") or "")
+        title = str(proj.get("title") or f"Проект {pid}").strip()
+        short = title if len(title) <= 28 else title[:27] + "…"
+        status = str(proj.get("status") or "—")
+        cnt = proj.get("clip_count")
+        if cnt is None:
+            cnt = proj.get("ready_count", 0)
+        b.button(
+            text=f"📁 {short} · {status} · {int(cnt or 0)} кл.",
+            callback_data=cb("rproj", f"open:{pid}:{page}"),
+        )
+        rows.append(1)
+    if total_pages > 1:
+        nav = InlineKeyboardBuilder()
+        if page > 0:
+            nav.button(text="⬅️ Назад", callback_data=cb("rplist", page - 1))
+        nav.button(text=f"{page + 1}/{total_pages}", callback_data=cb("rplist", page))
+        if page + 1 < total_pages:
+            nav.button(text="Вперёд ➡️", callback_data=cb("rplist", page + 1))
+        nav.adjust(3)
+        for row in nav.export():
+            b.row(*row)
+        rows.append(3)
+    b.button(text="🔄 Обновить", callback_data=cb("rplist", page))
+    b.adjust(*(rows + [1]))
+    return b.as_markup()
+
+
+def remote_project_keyboard(project_id: str, page: int = 0) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📤 Отправить все клипы", callback_data=cb("rsendall", project_id))
+    b.button(text="🎬 Клипы", callback_data=cb("rclips", f"{project_id}:0"))
+    b.button(text="🎲 Случайный стиль всем + перерендер", callback_data=cb("rrand", project_id))
+    b.button(text="🔄 Обновить", callback_data=cb("rproj", f"open:{project_id}:{page}"))
+    b.button(text="📋 К списку проектов", callback_data=cb("rplist", page))
+    b.button(text="🗑 Удалить проект", callback_data=cb("rdel", f"{project_id}:{page}"))
+    b.adjust(1, 1, 1, 2, 1, 1)
+    return b.as_markup()
+
+
+def remote_clips_keyboard(
+    project_id: str,
+    clips: list[dict],
+    page: int,
+    total_pages: int,
+) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    for clip in clips:
+        idx = clip.get("index_num", 0)
+        num = int(idx) + 1 if str(idx).isdigit() or isinstance(idx, int) else 1
+        dur = float(clip.get("duration_sec") or 0.0)
+        status = "готов" if str(clip.get("status") or "") == "ready" else str(clip.get("status") or "—")
+        b.button(
+            text=f"📤 Клип #{num} · {dur:.0f} с · {status}",
+            callback_data=cb("rclip", f"{project_id}:{idx}"),
+        )
+        rows.append(1)
+    if total_pages > 1:
+        nav = InlineKeyboardBuilder()
+        if page > 0:
+            nav.button(text="⬅️ Назад", callback_data=cb("rclips", f"{project_id}:{page - 1}"))
+        nav.button(text=f"{page + 1}/{total_pages}", callback_data=cb("rclips", f"{project_id}:{page}"))
+        if page + 1 < total_pages:
+            nav.button(text="Вперёд ➡️", callback_data=cb("rclips", f"{project_id}:{page + 1}"))
+        nav.adjust(3)
+        for row in nav.export():
+            b.row(*row)
+        rows.append(3)
+    b.button(text="↩️ К проекту", callback_data=cb("rproj", f"open:{project_id}:0"))
+    rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+def remote_delete_confirm_keyboard(project_id: str, page: int = 0) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="✅ Да, удалить", callback_data=cb("rdelyes", f"{project_id}:{page}"))
+    b.button(text="↩️ Отмена", callback_data=cb("rdelno", f"{project_id}:{page}"))
+    b.adjust(2)
+    return b.as_markup()
+
+
+def remote_settings_keyboard(settings: dict, presets: list[dict]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    current_preset = str(settings.get("preset_id") or "")
+    preset_buttons = 0
+    for idx, preset in enumerate(presets[:10]):
+        pid = str(preset.get("id") or "")
+        name = str(preset.get("name") or pid or f"Пресет {idx + 1}").strip()
+        short = name if len(name) <= 34 else name[:33] + "…"
+        mark = "✓ " if current_preset and pid == current_preset else ""
+        b.button(text=f"{mark}📂 {short}", callback_data=cb("rset", f"preset:{idx}"))
+        rows.append(1)
+        preset_buttons += 1
+    if preset_buttons == 0:
+        b.button(text="📂 Пресет: по умолчанию", callback_data=cb("rset", "preset:cycle"))
+        rows.append(1)
+    toggle_labels = [
+        ("subs_enabled", "Субтитры"),
+        ("sub_outline_enabled", "Обводка субтитров"),
+        ("sub_highlight_enabled", "Подсветка слова"),
+        ("hook_enabled", "Хуки"),
+        ("ai_search", "ИИ-отбор"),
+        ("randomize_style_per_clip", "Разный стиль на клип"),
+        ("retention_random_start", "Случайный старт залипалки"),
+        ("auto_send_clips", "Автоотправка клипов в чат"),
+    ]
+    for key, label in toggle_labels:
+        b.button(
+            text=f"{'✅' if bool(settings.get(key)) else '⬜'} {label}",
+            callback_data=cb("rset", f"t:{key}"),
+        )
+        rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+def remote_batch_keyboard(project_id: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📋 Проекты и очередь", callback_data=cb("rproj", f"open:{project_id}:0"))
+    b.button(text="⏹ Остановить перерендер", callback_data=cb("rbatch", f"cancel:{project_id}"))
     b.adjust(2)
     return b.as_markup()

@@ -10,10 +10,10 @@
 ; yt-dlp.exe. Полный Setup.exe по-прежнему содержит всё необходимое.
 
 #ifndef AppVersion
-  #define AppVersion "1.7.2"
+  #define AppVersion "1.7.3"
 #endif
 #ifndef AppVersionNumeric
-  #define AppVersionNumeric "1.7.2.0"
+  #define AppVersionNumeric "1.7.3.0"
 #endif
 #ifndef AppSourceDir
   #define AppSourceDir "..\dist\boCut Studio"
@@ -73,11 +73,14 @@ Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 [InstallDelete]
 ; Чистим устаревшие файлы ядра и фронтенда, но НЕ трогаем
 ; пользовательские .env, projects, models и скачанные бинарники.
+; Важно: {app}\_internal\studio удаляется и тут же заново ставится
+; рекурсивным правилом [Files] вместе с _internal\studio\web\dist.
+; Устаревший верхнеуровневый {app}\studio\web\dist не удаляем: этот
+; установщик его не переустанавливает (PyInstaller кладёт dist в _internal).
 Type: filesandordirs; Name: "{app}\_internal\core"
 Type: filesandordirs; Name: "{app}\_internal\studio"
 Type: filesandordirs; Name: "{app}\_internal\bot"
 Type: filesandordirs; Name: "{app}\_internal\utils"
-Type: filesandordirs; Name: "{app}\studio\web\dist"
 Type: files; Name: "{app}\_internal\*.pyd"
 Type: files; Name: "{app}\_internal\*.pyc"
 Type: files; Name: "{app}\*.pyd"

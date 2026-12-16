@@ -81,6 +81,7 @@ interface Props {
   repairBusy?: boolean;
   onBatchRerender?: (projectId: string, clipIds: string[] | null, overrides: Partial<StudioConfig>) => Promise<void>;
   onCancelBatchRerender?: (projectId: string) => Promise<void>;
+  onClipsRandomized?: (clips: Clip[], batch?: BatchRerenderStatus | null) => void;
 }
 
 const STAGES = ["Загрузка", "Речь", "Моменты", "Рендер"];
@@ -178,6 +179,7 @@ export const ClipsGrid: React.FC<Props> = ({
   repairBusy = false,
   onBatchRerender,
   onCancelBatchRerender,
+  onClipsRandomized,
 }) => {
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const selectedPreset = presets.find((p) => p.id === selectedPresetId) || null;
@@ -203,6 +205,9 @@ export const ClipsGrid: React.FC<Props> = ({
   const [queueExpanded, setQueueExpanded] = useState(true);
   const [queueBusy, setQueueBusy] = useState(false);
   const [reportCopied, setReportCopied] = useState(false);
+  const [stylesBusy, setStylesBusy] = useState(false);
+  const [stylesRerender, setStylesRerender] = useState(false);
+  const [stylesNotice, setStylesNotice] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
   const [lowSpeedWarning, setLowSpeedWarning] = useState(false);
@@ -272,6 +277,27 @@ export const ClipsGrid: React.FC<Props> = ({
     }
     setReportCopied(true);
     window.setTimeout(() => setReportCopied(false), 2500);
+  };
+
+  const handleRandomizeAllStyles = async () => {
+    if (!project || stylesBusy) return;
+    setStylesBusy(true);
+    setStylesNotice("");
+    try {
+      const res = await api.randomizeProjectStyles(project.id, stylesRerender);
+      if (res.clips && res.clips.length > 0) {
+        onClipsRandomized?.(res.clips, res.batch || null);
+      }
+      setStylesNotice(
+        res.rerender
+          ? `🎲 Стили назначены ${res.updated} клипам, запущен перерендер.`
+          : `🎲 Стили назначены ${res.updated} клипам в overrides. Нажмите «Перерендер» или отметьте «Сразу перерендерить», чтобы обновить видео.`
+      );
+    } catch (e) {
+      setStylesNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStylesBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -596,6 +622,33 @@ export const ClipsGrid: React.FC<Props> = ({
                   Лог{logs.length > 0 ? ` (${logs.length})` : ""}
                 </button>
 
+                {clips.length > 0 && (
+                  <>
+                    <label
+                      className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-[#111113] border border-white/[0.07] text-[12.5px] text-[#A1A1AA] cursor-pointer"
+                      title="Сразу перерендерить клипы после назначения случайных стилей"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={stylesRerender}
+                        onChange={(e) => setStylesRerender(e.target.checked)}
+                        className="rounded accent-[#E4E4E7]"
+                      />
+                      Сразу перерендерить
+                    </label>
+                    <button
+                      type="button"
+                      disabled={stylesBusy}
+                      onClick={() => void handleRandomizeAllStyles()}
+                      className="px-2 py-1 rounded-md bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#D4D4D8] hover:text-[#F4F4F5] inline-flex items-center gap-1 disabled:opacity-45 transition-colors"
+                      title="Назначить каждому клипу свой случайный гармоничный стиль субтитров"
+                    >
+                      {stylesBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                      🎲 Случайный стиль всем клипам
+                    </button>
+                  </>
+                )}
+
                 {clips.length > 0 && onBatchRerender && (
                   <button
                     type="button"
@@ -631,6 +684,12 @@ export const ClipsGrid: React.FC<Props> = ({
                 )}
               </div>
             </div>
+
+            {stylesNotice && (
+              <div className="rounded-lg bg-[#111113] border border-white/[0.07] px-3 py-1.5 text-[12.5px] text-[#D4D4D8] leading-snug">
+                {stylesNotice}
+              </div>
+            )}
 
             {batchRerender && batchRerender.project_id === project.id && (
               <div className="rounded-lg bg-[#111113] border border-white/[0.07] px-3 py-2 space-y-1.5">

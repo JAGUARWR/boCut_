@@ -38,6 +38,7 @@ import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 import { ColorPalettePicker } from "./ColorPalettePicker";
 import { rangeSummary, validateTimeRange } from "../utils/timeRange";
+import { randomFullPresetPatch, randomTextStyle } from "../utils/textStyleRandomizer";
 
 interface Props {
   open: boolean;
@@ -262,6 +263,25 @@ export const SetupWizardModal: React.FC<Props> = ({
     } catch (e) {
       setLaunchError(e instanceof Error ? e.message : String(e));
     }
+  };
+
+  const handleApplyRandomPreset = () => {
+    const patchObj = randomFullPresetPatch({
+      sourceMode: draft.source_mode,
+      assets,
+      current: draft,
+      fonts: fonts.length > 0 ? fonts : undefined,
+    });
+    patch(patchObj);
+    setPreviewRetention("");
+    setPresetSavedMsg("Случайный пресет применён");
+    window.setTimeout(() => setPresetSavedMsg(""), 2500);
+  };
+
+  const handleApplyRandomTextStyle = () => {
+    patch(randomTextStyle(draft, fonts.length > 0 ? fonts : undefined));
+    setPresetSavedMsg("Случайный стиль текста применён");
+    window.setTimeout(() => setPresetSavedMsg(""), 2500);
   };
 
   const handleApplyPreset = (preset: Preset) => {
@@ -790,19 +810,38 @@ export const SetupWizardModal: React.FC<Props> = ({
                   </p>
 
                   {draft.retention_enabled !== false && (
-                    <RetentionVideoControls
-                      retentionVideo={draft.retention_video || ""}
-                      retentionVideos={draft.retention_videos}
-                      retentionHeightPct={draft.retention_height_pct ?? 50}
-                      retentions={retentionsList}
-                      presets={assets?.retention_presets || []}
-                      previewKey={activePreviewRetention}
-                      onPreviewChange={setPreviewRetention}
-                      cropMode={draft.crop_mode}
-                      retentionEnabled
-                      onChange={patch}
-                      onRetentionsUpdated={setLocalRetentions}
-                    />
+                    <>
+                      <RetentionVideoControls
+                        retentionVideo={draft.retention_video || ""}
+                        retentionVideos={draft.retention_videos}
+                        retentionHeightPct={draft.retention_height_pct ?? 50}
+                        retentions={retentionsList}
+                        presets={assets?.retention_presets || []}
+                        previewKey={activePreviewRetention}
+                        onPreviewChange={setPreviewRetention}
+                        cropMode={draft.crop_mode}
+                        retentionEnabled
+                        onChange={patch}
+                        onRetentionsUpdated={setLocalRetentions}
+                      />
+                      <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draft.retention_random_start === true}
+                          onChange={(e) => patch({ retention_random_start: e.target.checked })}
+                          className="mt-0.5 rounded accent-[#E4E4E7]"
+                        />
+                        <span>
+                          <span className="block text-[13px] font-medium text-[#F4F4F5]">
+                            Случайный старт залипалки
+                          </span>
+                          <span className="block mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                            Выкл: залипалка всегда стартует с 0:00 и зацикливается с начала.
+                            Вкл: для длинного геймплея берётся случайный момент старта.
+                          </span>
+                        </span>
+                      </label>
+                    </>
                   )}
 
                   {draft.retention_enabled === false && (
@@ -1007,6 +1046,24 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
                     </div>
                   )}
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.randomize_style_per_clip === true}
+                      onChange={(e) => patch({ randomize_style_per_clip: e.target.checked })}
+                      className="mt-0.5 rounded accent-[#E4E4E7]"
+                    />
+                    <span>
+                      <span className="block text-[13px] font-medium text-[#F4F4F5]">
+                        Каждому клипу свой случайный стиль текста
+                      </span>
+                      <span className="block mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                        При запуске батча каждый клип получит уникальный гармоничный стиль
+                        субтитров из пула (шрифт, цвета, обводка, размер и позиция) без повторов подряд.
+                      </span>
+                    </span>
+                  </label>
 
                   <HookControls
                     mode="wizard"
@@ -1559,6 +1616,22 @@ export const SetupWizardModal: React.FC<Props> = ({
         {/* Footer */}
         <div className="modal-compact-foot px-6 py-4 border-t border-white/[0.08] bg-[#111113] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleApplyRandomPreset}
+              className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.12] text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
+              title="Случайно выбрать режим кадра, позицию вебки, cam_top, залипалку и стиль текста"
+            >
+              🎲 Случайный пресет
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyRandomTextStyle}
+              className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
+              title="Случайно выбрать только шрифт, цвета, обводку/подсветку, размер и позицию субтитров"
+            >
+              🎲 Случайный стиль текста
+            </button>
             {savingPreset ? (
               <div className="flex items-center gap-2">
                 <input
