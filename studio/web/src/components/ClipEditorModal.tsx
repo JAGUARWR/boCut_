@@ -26,6 +26,7 @@ import { HookControls } from "./HookControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 import { AiClipCopyPanel } from "./AiClipCopyPanel";
 import { ColorPalettePicker } from "./ColorPalettePicker";
+import { randomFullPresetPatch, randomTextStyle } from "../utils/textStyleRandomizer";
 
 interface Props {
   clipId: string | null;
@@ -501,6 +502,26 @@ export const ClipEditorModal: React.FC<Props> = ({
     );
   };
 
+  const applyRandomTextStyle = () => {
+    setOverrides((prev) => ({
+      ...prev,
+      ...randomTextStyle({ ...safeGlobal, ...prev }, assets?.fonts),
+    }));
+  };
+
+  const applyRandomPreset = () => {
+    setPreviewRetention("");
+    setOverrides((prev) => ({
+      ...prev,
+      ...randomFullPresetPatch({
+        sourceMode: safeGlobal.source_mode,
+        assets,
+        current: { ...safeGlobal, ...prev },
+        fonts: assets?.fonts,
+      }),
+    }));
+  };
+
   const handleSave = async (rerender: boolean) => {
     if (!clipId) return;
     if (retentionError) {
@@ -677,6 +698,25 @@ export const ClipEditorModal: React.FC<Props> = ({
                     {shortClipWarn && <AlertTriangle className="w-3 h-3" />}
                     Длительность: {durationSec.toFixed(1)} с
                   </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={applyRandomPreset}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.12] text-[13px] font-medium text-[#F3F4F6] transition-colors"
+                    title="Случайно выбрать режим кадра, позицию вебки, cam_top, залипалку и стиль текста"
+                  >
+                    🎲 Случайный пресет
+                  </button>
+                  <button
+                    type="button"
+                    onClick={applyRandomTextStyle}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-[#F3F4F6] transition-colors"
+                    title="Случайно выбрать только шрифт, цвета, обводку/подсветку, размер и позицию субтитров"
+                  >
+                    🎲 Случайный стиль текста
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -1093,20 +1133,45 @@ export const ClipEditorModal: React.FC<Props> = ({
                     : "";
                   const presets = assets?.retention_presets || [];
                   return (
-                    <RetentionVideoControls
-                      compact
-                      retentionVideo={effRetVideo}
-                      retentionVideos={effRetVideos}
-                      retentionHeightPct={effPct}
-                      retentions={assets?.retentions || []}
-                      presets={presets}
-                      previewKey={activePreview}
-                      onPreviewChange={setPreviewRetention}
-                      cropMode={String(overrides.crop_mode ?? safeGlobal.crop_mode ?? "blur")}
-                      retentionEnabled={effEnabled}
-                      onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
-                      onRetentionsUpdated={onRetentionsUpdated}
-                    />
+                    <>
+                      <RetentionVideoControls
+                        compact
+                        retentionVideo={effRetVideo}
+                        retentionVideos={effRetVideos}
+                        retentionHeightPct={effPct}
+                        retentions={assets?.retentions || []}
+                        presets={presets}
+                        previewKey={activePreview}
+                        onPreviewChange={setPreviewRetention}
+                        cropMode={String(overrides.crop_mode ?? safeGlobal.crop_mode ?? "blur")}
+                        retentionEnabled={effEnabled}
+                        onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                        onRetentionsUpdated={onRetentionsUpdated}
+                      />
+                      {effEnabled && (
+                        <label className="flex items-start gap-2 p-2 rounded-xl bg-[#111113] border border-white/[0.07] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={(overrides.retention_random_start ?? safeGlobal.retention_random_start) === true}
+                            onChange={(e) =>
+                              setOverrides((prev) => ({
+                                ...prev,
+                                retention_random_start: e.target.checked,
+                              }))
+                            }
+                            className="mt-0.5 rounded accent-[#E4E4E7]"
+                          />
+                          <span>
+                            <span className="block text-[13px] font-medium text-slate-200">
+                              Случайный старт залипалки
+                            </span>
+                            <span className="block text-[12.5px] text-slate-500 leading-snug">
+                              Выкл: всегда с 0:00 и с начала. Вкл: случайный момент для длинного геймплея.
+                            </span>
+                          </span>
+                        </label>
+                      )}
+                    </>
                   );
                 })()}
 

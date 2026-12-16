@@ -38,6 +38,8 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   retention_video: "",
   retention_videos: [],
   retention_height_pct: 50,
+  retention_random_start: false,
+  randomize_style_per_clip: false,
   uniquify_mode: "off",
   audio_stream_index: null,
   movie_autocrop: true,
@@ -368,6 +370,8 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     retention_videos: retentionEnabled ? retentionVideos : [],
     retention_preset: retentionEnabled ? retentionPreset : "",
     retention_height_pct: Math.max(35, Math.min(65, Math.round(safeNum(merged.retention_height_pct, 50)))),
+    retention_random_start: merged.retention_random_start === true,
+    randomize_style_per_clip: merged.randomize_style_per_clip === true,
     uniquify_mode:
       merged.uniquify_mode === "light" || merged.uniquify_mode === "light_no_zoom"
         ? merged.uniquify_mode

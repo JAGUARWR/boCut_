@@ -302,6 +302,18 @@ export const api = {
         }),
       }
     ),
+  randomizeProjectStyles: (projectId: string, rerender = false) =>
+    req<{
+      ok: boolean;
+      updated: number;
+      clips: Clip[];
+      styles: Partial<StudioConfig>[];
+      rerender: boolean;
+      batch?: BatchRerenderStatus;
+    }>(`/api/projects/${encodeURIComponent(projectId)}/randomize-styles`, {
+      method: "POST",
+      body: JSON.stringify({ rerender }),
+    }),
   getRerenderAllStatus: (projectId: string) =>
     req<{ batch: BatchRerenderStatus | null }>(
       `/api/projects/${encodeURIComponent(projectId)}/rerender-all/status`

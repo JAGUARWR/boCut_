@@ -60,6 +60,8 @@ def default_studio_config() -> dict:
         "retention_video": "",              # '' | 'random' | '<filename>'
         "retention_videos": [],             # список выбранных имён файлов залипалок
         "retention_height_pct": 50,         # 35..65 (%)
+        "retention_random_start": False,    # True = случайный старт длинной залипалки; False = всегда с 0:00
+        "randomize_style_per_clip": False,  # True = каждому клипу батча свой случайный стиль текста
         "uniquify_mode": _default_uniquify_mode(),
         "audio_stream_index": None,
         "movie_autocrop": True,
@@ -778,7 +780,9 @@ def build_job_config(
         retention_video=ret_video,
         retention_videos=ret_videos,
         retention_height_pct=ret_height_pct,
+        retention_random_start=bool(_as_bool(cfg.get("retention_random_start"), False)),
         retention_enabled=retention_enabled,
+        randomize_style_per_clip=bool(_as_bool(cfg.get("randomize_style_per_clip"), False)),
         uniquify_mode=uniquify_mode,
         audio_stream_index=audio_stream_index,
         movie_autocrop=is_movies and bool(cfg.get("movie_autocrop", True)),

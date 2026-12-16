@@ -1323,6 +1323,7 @@ def build_command(
     audio_stream_index: int | None = None,
     retention_height_pct: int = 50,
     retention_start_sec: float | None = None,
+    retention_random_start: bool = False,
     layout: str | None = None,
     uniquify_mode: str = "off",
     uniquify_plan: uniquifier.UniquifyPlan | None = None,
@@ -1349,7 +1350,6 @@ def build_command(
         plan = uniquifier.make_plan(uniquify_mode, segment.duration)
     uniq_af = uniquifier.audio_filters(plan)
 
-    eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
     next_idx = 1
     ret_idx = 1
     banner_idx = 1
@@ -1358,11 +1358,16 @@ def build_command(
         ret_idx = next_idx
         safe_ret = _prepare_ascii_retention(retention_video)
         ret_ss = retention_start_sec
-        if ret_ss is None and eff_mode == "full_retention":
-            dur, _ = probe_banner_media(ffprobe, str(safe_ret))
-            if dur > 2.5:
-                ret_ss = round(random.uniform(0.0, max(0.0, dur - 2.0)), 3)
+        if ret_ss is None:
+            if retention_random_start:
+                dur, _ = probe_banner_media(ffprobe, str(safe_ret))
+                if dur > 2.5:
+                    ret_ss = round(random.uniform(0.0, max(0.0, dur - 2.0)), 3)
+                else:
+                    ret_ss = 0.0
             else:
+                # По умолчанию залипалка стартует строго с 0:00 и
+                # зацикливается с начала (важно для пользовательских файлов).
                 ret_ss = 0.0
         if ret_ss is not None and ret_ss > 0:
             args += ["-stream_loop", "-1", "-ss", f"{float(ret_ss):.3f}", "-i", str(safe_ret)]
@@ -1827,6 +1832,7 @@ def render_clips(
     retention_height_pct: int = 50,
     retention_videos: list[str] | None = None,
     retention_enabled: bool = True,
+    retention_random_start: bool = False,
     uniquify_mode: str = "off",
     uniquify_seed: int | None = None,
     overlay_image_path: str | None = None,
@@ -2057,6 +2063,7 @@ def render_clips(
                 retention_video=clip_ret_video,
                 audio_stream_index=audio_stream_index,
                 retention_height_pct=retention_height_pct,
+                retention_random_start=retention_random_start,
                 uniquify_plan=uniq_plan,
                 overlay_image_path=overlay_image_path,
                 overlay_x=overlay_x,

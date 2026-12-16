@@ -135,7 +135,18 @@ def fit_window_size(
     return width, height
 
 
-def _wait_health(port: int, api_token: str = "", timeout: float = 15.0) -> bool:
+def _wait_health(
+    port: int,
+    api_token: str = "",
+    timeout: float = 15.0,
+    *,
+    instance_id: str | None = None,
+) -> bool:
+    """Ждёт именно свой uvicorn: проверяет auth-токен и unique instance_id.
+
+    На тот же localhost:port мог остаться чужой процесс (старый boCut,
+    другой сервис). Без сверки instance_id WebView подключился бы к нему.
+    """
     url = f"http://127.0.0.1:{port}/api/health"
     headers = {"X-API-Token": api_token} if api_token else {}
     deadline = time.monotonic() + timeout
@@ -144,6 +155,15 @@ def _wait_health(port: int, api_token: str = "", timeout: float = 15.0) -> bool:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=2.0) as resp:
                 if resp.status == 200:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    data = json.loads(raw)
+                    if not isinstance(data, dict) or data.get("ok") is not True:
+                        time.sleep(0.15)
+                        continue
+                    if instance_id is not None:
+                        if str(data.get("instance_id") or "") != str(instance_id):
+                            time.sleep(0.15)
+                            continue
                     return True
         except Exception:
             time.sleep(0.15)
@@ -775,9 +795,15 @@ def main() -> None:
         paths.configure()
         api_token = (os.environ.get("BOCUT_API_TOKEN") or "").strip() or secrets.token_urlsafe(32)
         os.environ["BOCUT_API_TOKEN"] = api_token
+        instance_id = secrets.token_urlsafe(16)
+        os.environ["BOCUT_INSTANCE_ID"] = instance_id
         env_port = (os.environ.get("STUDIO_PORT") or "").strip()
         port = int(env_port) if env_port.isdigit() and int(env_port) > 0 else _free_port()
-        fastapi_app = create_app(api_token=api_token, server_port=port)
+        fastapi_app = create_app(
+            api_token=api_token,
+            server_port=port,
+            instance_id=instance_id,
+        )
         config = uvicorn.Config(
             fastapi_app,
             host="127.0.0.1",
@@ -803,7 +829,12 @@ def main() -> None:
         while time.monotonic() < deadline:
             if server_error:
                 raise RuntimeError(f"Ошибка веб-сервера boCut Studio: {server_error[0]}") from server_error[0]
-            if _wait_health(port, api_token=api_token, timeout=0.5):
+            if _wait_health(
+                port,
+                api_token=api_token,
+                timeout=0.5,
+                instance_id=instance_id,
+            ):
                 ready = True
                 break
         if not ready:

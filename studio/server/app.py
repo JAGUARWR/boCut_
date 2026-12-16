@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -39,6 +39,7 @@ from core import (
     runtime_rules,
     source_cache,
     splitter,
+    style_randomizer,
     time_range,
     transcriber,
     webcam_detect,
@@ -173,6 +174,10 @@ class OpenFolderReq(BaseModel):
 class BatchRerenderReq(BaseModel):
     clip_ids: list[str] | None = None
     overrides: dict[str, Any] = Field(default_factory=dict)
+
+
+class RandomizeStylesReq(BaseModel):
+    rerender: bool = False
 
 
 class ClipRerenderReq(BaseModel):
@@ -415,6 +420,44 @@ def _schedule_process_exit(app: FastAPI, delay: float = 0.8) -> None:
     timer.start()
 
 
+def _web_dist_diagnostic_html(dist_dir: Path) -> str:
+    """Понятная HTML-страница вместо сырого JSON, если фронтенд не собран."""
+    import html as _html
+
+    shown = _html.escape(str(dist_dir))
+    return f"""<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>boCut Studio — фронтенд не найден</title>
+  <style>
+    body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #09090B; color: #F4F4F5; font: 15px/1.6 system-ui, Segoe UI, sans-serif; }}
+    main {{ max-width: 720px; padding: 32px; border: 1px solid #2A3045; border-radius: 16px; background: #111113; }}
+    h1 {{ margin: 0 0 12px; font-size: 20px; }}
+    code, pre {{ font-family: Consolas, ui-monospace, monospace; color: #E4E4E7; }}
+    pre {{ padding: 12px 14px; border-radius: 10px; background: #09090B; border: 1px solid #27272A; overflow-x: auto; }}
+    p {{ margin: 10px 0; color: #A1A1AA; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>boCut Studio: не найден собранный интерфейс</h1>
+    <p>Сервер API запущен, но по пути <code>{shown}</code> отсутствует <code>index.html</code>.
+       Поэтому вместо интерфейса открылась эта диагностика.</p>
+    <p>Соберите фронтенд и перезапустите приложение:</p>
+    <pre>cd studio/web
+npm ci
+npm run build</pre>
+    <p>Для сборки PyInstaller убедитесь, что <code>studio/web/dist</code> существует до запуска
+       <code>pyinstaller packaging/bocut.spec</code>: спецификация падает с ошибкой, если
+       <code>index.html</code> не найден, и не позволяет выпустить пустой бандл.</p>
+  </main>
+</body>
+</html>"""
+
+
 def create_app(
     db: StudioDB | None = None,
     job_manager: JobManager | None = None,
@@ -423,6 +466,7 @@ def create_app(
     api_token: str | None = None,
     server_port: int | None = None,
     update_manager: core_updater.UpdateManager | None = None,
+    instance_id: str | None = None,
 ) -> FastAPI:
     paths.configure()
     studio_db = db or StudioDB()
@@ -438,7 +482,10 @@ def create_app(
             else lambda: getattr(manager, "_active_project_id", None) is not None
         ),
     )
-    dist_dir = web_dist if web_dist is not None else WEB_DIST_DIR
+    dist_dir = Path(web_dist) if web_dist is not None else runtime.web_dist_dir()
+    launch_instance_id = str(
+        instance_id if instance_id is not None else os.environ.get("BOCUT_INSTANCE_ID") or ""
+    ).strip()
     resolved_token = server_auth.resolve_api_token(api_token)
     eff_port = server_port
     if eff_port is None:
@@ -552,6 +599,7 @@ def create_app(
         allow_headers=["Content-Type", "X-API-Token"],
     )
     app.state.api_token = resolved_token
+    app.state.instance_id = launch_instance_id
     app.state.db = studio_db
     app.state.jobs = manager
     app.state.updater = updater
@@ -632,6 +680,7 @@ def create_app(
         return {
             "ok": True,
             "app_version": runtime.APP_VERSION,
+            "instance_id": app.state.instance_id,
             "frozen": runtime.is_frozen(),
             "needs_onboarding": needs_onboarding,
             "youtube_auth_ok": yt_auth["youtube_auth_ok"],
@@ -880,6 +929,45 @@ def create_app(
             "blocking_job": snap["blocking_job"],
             "queued_jobs": snap["queued_jobs"],
         }
+
+    @app.post("/api/projects/{project_id}/randomize-styles")
+    def randomize_project_styles(
+        project_id: str,
+        req: RandomizeStylesReq | None = Body(default=None),
+    ) -> dict:
+        proj = studio_db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        clips = studio_db.list_clips(project_id)
+        if not clips:
+            raise HTTPException(status_code=400, detail="В проекте нет клипов для смены стиля")
+        fonts = list(SUBTITLE_FONTS)
+        styles = style_randomizer.pick_text_style_sequence(len(clips), fonts=fonts)
+        updated_clips: list[dict] = []
+        for clip, style in zip(clips, styles):
+            merged_ov = style_randomizer.apply_text_style(clip.get("overrides"), style)
+            updated = studio_db.update_clip(clip["id"], overrides=merged_ov)
+            if updated:
+                updated_clips.append(updated)
+        result: dict[str, Any] = {
+            "ok": True,
+            "updated": len(updated_clips),
+            "clips": updated_clips,
+            "styles": styles,
+            "rerender": False,
+        }
+        if req is not None and req.rerender:
+            try:
+                batch = manager.start_batch_rerender(project_id)
+            except KeyError:
+                raise HTTPException(status_code=404, detail="Проект не найден")
+            except (ValueError, FileNotFoundError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            result["rerender"] = True
+            result["batch"] = batch
+        return result
 
     @app.post("/api/projects/{project_id}/rerender-all")
     def rerender_all_clips(project_id: str, req: BatchRerenderReq | None = Body(default=None)) -> dict:
@@ -2689,7 +2777,7 @@ def create_app(
         return {"ok": True, "youtube_auth_ok": False}
 
     @app.post("/api/bot/start")
-    def start_bot() -> dict:
+    def start_bot(request: Request) -> dict:
         proc = app.state.bot_proc
         if proc is not None and proc.poll() is None:
             return {"running": True, "pid": proc.pid}
@@ -2737,10 +2825,17 @@ def create_app(
         except OSError:
             log_offset = 0
         bot_log = open(log_path, "a", encoding="utf-8", errors="replace")
+        # Пробрасываем боту адрес и токен именно этого запущенного Studio API:
+        # так Telegram-бот работает с той же БД/очередью/пресетами, без дублей.
+        bot_port = eff_port or request.url.port or 8000
+        bot_env = os.environ.copy()
+        bot_env["BOCUT_STUDIO_URL"] = f"http://127.0.0.1:{int(bot_port)}"
+        bot_env["BOCUT_STUDIO_TOKEN"] = str(resolved_token)
         try:
             proc = subprocess.Popen(
                 cmd,
                 cwd=cwd,
+                env=bot_env,
                 stdout=subprocess.DEVNULL,
                 stderr=bot_log,
                 **runtime.subprocess_hidden_kwargs(),
@@ -2918,34 +3013,42 @@ def create_app(
         return {"project": proj, "streamer": studio_db.get_streamer(streamer_id)}
 
     # ------------------------------------------------------- static frontend
-    if dist_dir.is_dir() and (dist_dir / "index.html").is_file():
+    # /assets монтируем только когда реально есть собранный index.html;
+    # иначе отдаём понятную HTML-диагностику вместо сырого {"detail":"Not Found"}.
+    index_file = dist_dir / "index.html"
+    if index_file.is_file():
         assets_dir = dist_dir / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="studio-assets")
 
-        @app.get("/{full_path:path}")
-        def spa_fallback(full_path: str):
-            if full_path.startswith("api/"):
-                raise HTTPException(status_code=404, detail="API endpoint not found")
-            candidate = dist_dir / full_path
-            if full_path and candidate.is_file():
-                if candidate.name == "index.html":
-                    return FileResponse(
-                        candidate,
-                        headers={
-                            "Cache-Control": "no-store, no-cache, must-revalidate",
-                            "Pragma": "no-cache",
-                            "Expires": "0",
-                        },
-                    )
-                return FileResponse(candidate)
-            return FileResponse(
-                dist_dir / "index.html",
-                headers={
-                    "Cache-Control": "no-store, no-cache, must-revalidate",
-                    "Pragma": "no-cache",
-                    "Expires": "0",
-                },
+    _no_cache_headers = {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+
+    @app.get("/{full_path:path}")
+    def spa_fallback(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        if not index_file.is_file():
+            return HTMLResponse(
+                content=_web_dist_diagnostic_html(dist_dir),
+                status_code=200,
+                headers=_no_cache_headers,
             )
+        if full_path:
+            try:
+                dist_root = dist_dir.resolve()
+                candidate = (dist_dir / full_path).resolve()
+                inside = candidate.is_relative_to(dist_root)
+            except OSError:
+                inside = False
+                candidate = index_file
+            if inside and candidate.is_file():
+                if candidate.name == "index.html":
+                    return FileResponse(candidate, headers=_no_cache_headers)
+                return FileResponse(candidate)
+        return FileResponse(index_file, headers=_no_cache_headers)
 
     return app

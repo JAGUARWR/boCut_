@@ -123,15 +123,16 @@ class TestBotProjectsAndStreamers(unittest.TestCase):
                 body_preview = raw
                 calls.append(("sendMessage", raw))
                 return httpx.Response(200, json={"ok": True, "result": {"message_id": 100}})
-            if method == "sendVideo":
+            if method == "sendDocument":
+                raw = request.content.decode("utf-8", errors="ignore")
                 counter["n"] += 1
                 fid = f"BAACAgIAA_mock_{counter['n']}"
-                calls.append(("sendVideo", fid))
+                calls.append(("sendDocument", raw))
                 return httpx.Response(
                     200,
                     json={
                         "ok": True,
-                        "result": {"message_id": 100 + counter["n"], "video": {"file_id": fid}},
+                        "result": {"message_id": 100 + counter["n"], "document": {"file_id": fid}},
                     },
                 )
             return httpx.Response(404, json={"ok": False})
@@ -166,8 +167,14 @@ class TestBotProjectsAndStreamers(unittest.TestCase):
         self.assertEqual(calls[0][0], "sendMessage")
         self.assertIn("Стрим века", httpx.QueryParams(calls[0][1]).get("text", ""))
         self.assertIn(job["tag"], httpx.QueryParams(calls[0][1]).get("text", ""))
-        self.assertEqual(calls[1][0], "sendVideo")
-        self.assertEqual(calls[2][0], "sendVideo")
+        self.assertEqual(calls[1][0], "sendDocument")
+        self.assertEqual(calls[2][0], "sendDocument")
+        for _method, raw_doc in calls[1:3]:
+            self.assertIn('name="disable_content_type_detection"', raw_doc)
+            self.assertIn("true", raw_doc)
+            self.assertIn('name="document"', raw_doc)
+            self.assertNotIn('name="video"', raw_doc)
+            self.assertIn('filename="clip_', raw_doc)
 
         tg_projs, total = self.db.list_tg_projects()
         self.assertEqual(total, 1)
