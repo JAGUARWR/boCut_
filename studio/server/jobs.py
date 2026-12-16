@@ -1428,6 +1428,9 @@ class JobManager:
                     seg = segments[i]
                     src_media = str(clip_sources[i]) if clip_sources else str(video_path)
                     clip_ov = dict(prev.get("overrides") or {}) if prev_ready and prev else {}
+                    style_ov = meta.get("style_overrides")
+                    if isinstance(style_ov, dict) and style_ov:
+                        clip_ov.update(style_ov)
                     if meta.get("top_badge"):
                         clip_ov.setdefault("top_badge", str(meta["top_badge"]))
                     items.append({
@@ -2399,6 +2402,7 @@ class JobManager:
                 "subtitle_y_pct", "overlay_image_path", "overlay_x", "overlay_y",
                 "overlay_scale", "overlay_start", "overlay_end",
                 "retention_enabled", "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
+                "retention_random_start", "randomize_style_per_clip",
                 "uniquify_mode",
                 "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
                 "hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
@@ -2591,6 +2595,7 @@ class JobManager:
                 retention_video=job_cfg.retention_video,
                 retention_videos=list(job_cfg.retention_videos or []),
                 retention_height_pct=job_cfg.retention_height_pct,
+                retention_random_start=job_cfg.retention_random_start,
                 retention_enabled=job_cfg.retention_enabled,
                 uniquify_mode=job_cfg.uniquify_mode,
                 overlay_image_path=job_cfg.overlay_image_path,

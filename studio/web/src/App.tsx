@@ -46,6 +46,8 @@ const FALLBACK_CONFIG: StudioConfig = {
   retention_video: "",
   retention_videos: [],
   retention_height_pct: 50,
+  retention_random_start: false,
+  randomize_style_per_clip: false,
   audio_stream_index: null,
   movie_autocrop: true,
   movie_split_mode: "parts",
@@ -812,6 +814,13 @@ export default function App() {
               } catch (e) {
                 setErrorMsg(e instanceof Error ? e.message : String(e));
               }
+            }}
+            onClipsRandomized={(updatedClips, batch) => {
+              setClips((prev) => {
+                const byId = new Map(updatedClips.map((c) => [c.id, c]));
+                return prev.map((c) => byId.get(c.id) || c);
+              });
+              if (batch) setBatchRerender(batch);
             }}
             onPublishClip={handlePublishClip}
             selectedBatchIds={selectedBatchIds}

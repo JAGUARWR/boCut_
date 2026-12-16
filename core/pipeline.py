@@ -37,6 +37,7 @@ from core.processor import (
     split_heights,
 )
 from core.transcriber import (
+    SUBTITLE_FONTS,
     Word,
     build_karaoke_cues,
     group_words,
@@ -46,6 +47,24 @@ from core.transcriber import (
     write_ass_hook,
     write_ass_karaoke,
 )
+
+
+def assign_random_clip_styles(metas: list[dict], *, fonts=None, rng=None) -> list[dict]:
+    """Назначает каждому клипу батча свой случайный стиль текста.
+
+    Стили сохраняются в `metas[i]["style_overrides"]`, откуда их забирают
+    рендер субтитров и `studio/server/jobs.py` для записи в `clip.overrides`.
+    """
+    from core import style_randomizer
+
+    styles = style_randomizer.pick_text_style_sequence(
+        len(metas),
+        rng=rng,
+        fonts=style_randomizer.available_fonts(fonts or SUBTITLE_FONTS),
+    )
+    for meta, style in zip(metas, styles):
+        meta["style_overrides"] = dict(style)
+    return [dict(style) for style in styles]
 
 
 def resolve_hook_text(*, hook_enabled: bool, manual_hook: str, candidate_hook: str) -> str:
@@ -189,7 +208,9 @@ class JobConfig:
     retention_video: str = ""
     retention_videos: list[str] = field(default_factory=list)
     retention_height_pct: int = 50
+    retention_random_start: bool = False
     retention_enabled: bool = True
+    randomize_style_per_clip: bool = False
     uniquify_mode: str = "off"
     audio_stream_index: int | None = None
     movie_autocrop: bool = False
@@ -933,6 +954,9 @@ def run_job(
          "text": excerpt(s)}
         for i, s in enumerate(segments)
     ]
+    if config.randomize_style_per_clip:
+        styles = assign_random_clip_styles(metas, fonts=SUBTITLE_FONTS)
+        log(f"Случайные стили текста: подготовлено {len(styles)} уникальных стил(я/ей) для клипов")
 
     timed_plans = None
     if config.banner is not None and config.banner_mode == "timed":
@@ -1040,27 +1064,37 @@ def run_job(
                 fonts_dir = runtime.fonts_dir()
             subtitle_paths = []
             for i, s in enumerate(segments):
+                st = metas[i].get("style_overrides") or {}
+                clip_font = str(st.get("sub_font") or karaoke_font)
+                if clip_font == "Montserrat ExtraBold":
+                    fonts_dir = runtime.fonts_dir()
                 seg_words, eff_end = _seg_words_and_end(i, s)
                 cues = build_karaoke_cues(seg_words, s.start, eff_end)
                 badge_i = (badges[i] if i < len(badges) else "") or None
                 subtitle_paths.append(write_ass_karaoke(
                     cues, subs_dir / f"sub_{i + 1:03d}.ass",
-                    accent=config.sub_accent, uppercase=config.sub_caps,
-                    size=int(config.sub_size or 96),
-                    margin_v=margin_v, font_name=karaoke_font,
+                    accent=str(st.get("sub_accent", config.sub_accent)),
+                    uppercase=config.sub_caps,
+                    size=int(st.get("sub_size") or config.sub_size or 96),
+                    margin_v=margin_v, font_name=clip_font,
                     hook=_hook_for_clip(i), clip_duration=(eff_end - s.start),
-                    top_badge=badge_i, subtitle_y_pct=config.subtitle_y_pct,
-                    text_color=config.sub_color,
-                    accent_color=config.sub_accent_color,
-                    outline_color=config.sub_outline_color,
-                    outline_enabled=config.sub_outline_enabled,
-                    highlight_enabled=config.sub_highlight_enabled))
+                    top_badge=badge_i,
+                    subtitle_y_pct=st.get("subtitle_y_pct", config.subtitle_y_pct),
+                    text_color=str(st.get("sub_color", config.sub_color)),
+                    accent_color=str(st.get("sub_accent_color", config.sub_accent_color)),
+                    outline_color=str(st.get("sub_outline_color", config.sub_outline_color)),
+                    outline_enabled=bool(st.get("sub_outline_enabled", config.sub_outline_enabled)),
+                    highlight_enabled=bool(st.get("sub_highlight_enabled", config.sub_highlight_enabled))))
         else:
             phrases_font = config.sub_font or "Arial"
             if phrases_font == "Montserrat ExtraBold":
                 fonts_dir = runtime.fonts_dir()
             subtitle_paths = []
             for i, s in enumerate(segments):
+                st = metas[i].get("style_overrides") or {}
+                clip_font = str(st.get("sub_font") or phrases_font)
+                if clip_font == "Montserrat ExtraBold":
+                    fonts_dir = runtime.fonts_dir()
                 seg_words, eff_end = _seg_words_and_end(i, s)
                 seg_events = (
                     phrases_to_events(group_words(seg_words))
@@ -1071,15 +1105,16 @@ def run_job(
                     write_ass_events(
                         seg_events, s.start, eff_end,
                         subs_dir / f"sub_{i + 1:03d}.ass",
-                        margin_v=margin_v, font_name=phrases_font,
-                        font_size=int(config.sub_size or 72), hook=_hook_for_clip(i),
+                        margin_v=margin_v, font_name=clip_font,
+                        font_size=int(st.get("sub_size") or config.sub_size or 72),
+                        hook=_hook_for_clip(i),
                         top_badge=(badges[i] if i < len(badges) else "") or None,
-                        subtitle_y_pct=config.subtitle_y_pct,
-                        text_color=config.sub_color,
-                        accent_color=config.sub_accent_color,
-                        outline_color=config.sub_outline_color,
-                        outline_enabled=config.sub_outline_enabled,
-                        highlight_enabled=config.sub_highlight_enabled,
+                        subtitle_y_pct=st.get("subtitle_y_pct", config.subtitle_y_pct),
+                        text_color=str(st.get("sub_color", config.sub_color)),
+                        accent_color=str(st.get("sub_accent_color", config.sub_accent_color)),
+                        outline_color=str(st.get("sub_outline_color", config.sub_outline_color)),
+                        outline_enabled=bool(st.get("sub_outline_enabled", config.sub_outline_enabled)),
+                        highlight_enabled=bool(st.get("sub_highlight_enabled", config.sub_highlight_enabled)),
                     )
                 )
         log(f"Субтитры ({config.sub_style}) подготовлены для {len(subtitle_paths)} клип(ов)")
@@ -1276,6 +1311,7 @@ def run_job(
         retention_video=config.retention_video,
         retention_videos=list(config.retention_videos or []),
         retention_height_pct=config.retention_height_pct,
+        retention_random_start=config.retention_random_start,
         retention_enabled=config.retention_enabled,
         uniquify_mode=config.uniquify_mode,
         overlay_image_path=config.overlay_image_path,

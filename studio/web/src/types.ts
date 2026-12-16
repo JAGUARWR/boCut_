@@ -47,6 +47,8 @@ export interface StudioConfig {
   retention_video?: string;
   retention_videos?: string[];
   retention_height_pct?: number;
+  retention_random_start?: boolean;
+  randomize_style_per_clip?: boolean;
   uniquify_mode?: "off" | "light" | "light_no_zoom";
   audio_stream_index?: number | null;
   movie_autocrop?: boolean;
