@@ -65,15 +65,21 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   // /api/settings (в т.ч. от сохранения UI_SCALE) не должен затирать их,
   // иначе в токене/ID пропадают только что введённые цифры.
   const dirtyFieldsRef = useRef<Set<keyof StudioSettings>>(new Set());
+  const formRef = useRef<StudioSettings | null>(null);
 
   const applyServerSettings = useCallback((incoming: StudioSettings) => {
     setForm((prev) => {
-      if (!prev || dirtyFieldsRef.current.size === 0) return incoming;
+      if (!prev || dirtyFieldsRef.current.size === 0) {
+        formRef.current = incoming;
+        return incoming;
+      }
       const merged = { ...incoming } as Record<string, unknown>;
       dirtyFieldsRef.current.forEach((key) => {
         merged[key as string] = prev[key];
       });
-      return merged as unknown as StudioSettings;
+      const next = merged as unknown as StudioSettings;
+      formRef.current = next;
+      return next;
     });
   }, []);
 
@@ -183,7 +189,12 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
 
   const updateField = <K extends keyof StudioSettings>(key: K, val: StudioSettings[K]) => {
     dirtyFieldsRef.current.add(key);
-    setForm((prev) => (prev ? { ...prev, [key]: val } : prev));
+    setForm((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, [key]: val };
+      formRef.current = next;
+      return next;
+    });
   };
 
   const handleClearSecret = async (
@@ -209,31 +220,52 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
+    const snapshot = form;
+    if (!snapshot) return false;
+    const dirtyKeysAtStart = new Set(dirtyFieldsRef.current);
+    const sentValues: Partial<Record<keyof StudioSettings, StudioSettings[keyof StudioSettings]>> = {};
+    dirtyKeysAtStart.forEach((key) => {
+      sentValues[key as keyof StudioSettings] = snapshot[key as keyof StudioSettings];
+    });
     setSaving(true);
     setSavedMsg("");
     setErrMsg("");
     try {
       const res = await api.saveSettings({
-        TG_BOT_TOKEN: form.TG_BOT_TOKEN,
-        TG_ALLOWED_USER_IDS: form.TG_ALLOWED_USER_IDS,
-        ZERNIO_API_KEY: form.ZERNIO_API_KEY,
-        STORAGE_ROOT: form.STORAGE_ROOT,
-        OUTPUT_DIR: form.OUTPUT_DIR,
-        SOURCE_CACHE_MAX_GB: form.SOURCE_CACHE_MAX_GB ?? "20",
-        SOURCE_CACHE_TTL_DAYS: form.SOURCE_CACHE_TTL_DAYS ?? "7",
-        YTDLP_COOKIES_BROWSER: form.YTDLP_COOKIES_BROWSER,
-        YTDLP_COOKIES_FILE: form.YTDLP_COOKIES_FILE,
-        YTDLP_MAX_QUALITY: form.YTDLP_MAX_QUALITY || "1080p",
-        YTDLP_AUTO_VOD_MINUTES: form.YTDLP_AUTO_VOD_MINUTES ?? "25",
-        CUSTOM_PROXY: form.CUSTOM_PROXY ?? "",
-        WHISPER_MODEL: form.WHISPER_MODEL || "auto",
-        PERFORMANCE_MODE: form.PERFORMANCE_MODE,
-        AI_ENABLED: form.AI_ENABLED ?? "1",
-        AI_PROXY_URL: form.AI_PROXY_URL ?? "",
+        TG_BOT_TOKEN: snapshot.TG_BOT_TOKEN,
+        TG_ALLOWED_USER_IDS: snapshot.TG_ALLOWED_USER_IDS,
+        ZERNIO_API_KEY: snapshot.ZERNIO_API_KEY,
+        STORAGE_ROOT: snapshot.STORAGE_ROOT,
+        OUTPUT_DIR: snapshot.OUTPUT_DIR,
+        SOURCE_CACHE_MAX_GB: snapshot.SOURCE_CACHE_MAX_GB ?? "20",
+        SOURCE_CACHE_TTL_DAYS: snapshot.SOURCE_CACHE_TTL_DAYS ?? "7",
+        YTDLP_COOKIES_BROWSER: snapshot.YTDLP_COOKIES_BROWSER,
+        YTDLP_COOKIES_FILE: snapshot.YTDLP_COOKIES_FILE,
+        YTDLP_MAX_QUALITY: snapshot.YTDLP_MAX_QUALITY || "1080p",
+        YTDLP_AUTO_VOD_MINUTES: snapshot.YTDLP_AUTO_VOD_MINUTES ?? "25",
+        CUSTOM_PROXY: snapshot.CUSTOM_PROXY ?? "",
+        WHISPER_MODEL: snapshot.WHISPER_MODEL || "auto",
+        PERFORMANCE_MODE: snapshot.PERFORMANCE_MODE,
+        AI_ENABLED: snapshot.AI_ENABLED ?? "1",
+        AI_PROXY_URL: snapshot.AI_PROXY_URL ?? "",
       });
-      dirtyFieldsRef.current.clear();
-      setForm(res.settings);
+      const latest = formRef.current || snapshot;
+      const merged: Record<string, unknown> = { ...res.settings };
+      // Снимаем dirty только с тех ключей, которые пользователь не менял во время await.
+      dirtyKeysAtStart.forEach((key) => {
+        if (!dirtyFieldsRef.current.has(key)) return;
+        if (Object.is(latest[key as keyof StudioSettings], sentValues[key as keyof StudioSettings])) {
+          dirtyFieldsRef.current.delete(key);
+        }
+      });
+      // Правки, сделанные во время сохранения, оставляем поверх ответа сервера.
+      dirtyFieldsRef.current.forEach((key) => {
+        merged[key as string] = latest[key as keyof StudioSettings];
+      });
+      const nextForm = merged as unknown as StudioSettings;
+      formRef.current = nextForm;
+      setForm(nextForm);
       await onHealthRefresh(false);
       setSavedMsg("Настройки сохранены в .env");
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
@@ -241,8 +273,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
         setSavedMsg("");
         savedTimerRef.current = null;
       }, 3500);
+      return true;
     } catch (e) {
       setErrMsg((e as Error).message);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -384,7 +418,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
       if (health?.bot_running) {
         await api.stopBot();
       } else {
-        await handleSave();
+        const saved = await handleSave();
+        if (!saved) return;
         await api.startBot();
       }
       await onHealthRefresh();

@@ -25,7 +25,17 @@ from core.downloader import (
     download_video,
     probe_media_metadata,
 )
-from core.processor import BannerSettings, Renderer, SplitSettings, detect_letterbox_crop, render_clips, split_heights
+from core.processor import (
+    BannerSettings,
+    Renderer,
+    SplitSettings,
+    detect_letterbox_crop,
+    render_clips,
+    retention_is_configured,
+    safe_hook_y_position,
+    safe_subtitle_margin_v,
+    split_heights,
+)
 from core.transcriber import (
     Word,
     build_karaoke_cues,
@@ -54,6 +64,27 @@ def build_hook_payload(config: Any, candidate_hook: str) -> dict | None:
     )
     if not txt:
         return None
+    try:
+        base_y = (
+            float(config.hook_y_pct) * 1920.0 / 100.0
+            if getattr(config, "hook_y_pct", None) is not None
+            else float(config.hook_y)
+        )
+    except (TypeError, ValueError):
+        base_y = float(getattr(config, "hook_y", 220) or 220)
+    has_retention = retention_is_configured(
+        bool(getattr(config, "retention_enabled", True)),
+        getattr(config, "retention_preset", None),
+        getattr(config, "retention_videos", None),
+        getattr(config, "retention_video", None),
+    )
+    safe_y = safe_hook_y_position(
+        getattr(config, "crop_mode", None),
+        base_y,
+        hook_font_size=config.hook_font_size or config.hook_size,
+        split=getattr(config, "split", None),
+        retention_video=has_retention,
+    )
     return {
         "enabled": True,
         "text": txt,
@@ -62,9 +93,9 @@ def build_hook_payload(config: Any, candidate_hook: str) -> dict | None:
         "font_name": config.hook_font_name or config.sub_font or "Montserrat ExtraBold",
         "color": config.hook_text_color or config.hook_color,
         "text_color": config.hook_text_color or config.hook_color,
-        "y": config.hook_y,
+        "y": safe_y,
         "x_pct": config.hook_x_pct,
-        "y_pct": config.hook_y_pct,
+        "y_pct": round(safe_y * 100.0 / 1920.0, 3),
         "bg_style": config.hook_bg_style,
         "bg_color": config.hook_bg_color,
         "bg_opacity": config.hook_bg_opacity,
@@ -251,13 +282,15 @@ def _stream_range_plan(
     return local_ranges, abs_ranges, localized
 
 
-def _section_range(config: JobConfig) -> tuple[float, float] | None:
+def _section_range(config: JobConfig) -> tuple[float, float | None] | None:
     if config.range_start is None and config.range_end is None:
         return None
     start = max(0.0, float(config.range_start or 0.0))
     end = config.range_end
     if end is None:
-        end = start + 1_000_000_000.0
+        # Открытый интервал до конца источника; downloader сам превращает
+        # None в "inf" для CLI/Python download_ranges.
+        return start, None
     return start, float(end)
 
 
@@ -473,6 +506,9 @@ def run_job(
             _emit_cp(effective_source_mode="stream")
             log(f"Видео длиннее {threshold_min} мин — включён быстрый режим (качаем только звук и нужные моменты)")
 
+    media_timeline = str(
+        cp.get("media_timeline") or cp.get("source_timeline") or ""
+    ).strip() or ("section_local" if cp.get("range_trimmed") else "full_source")
     if (
         config.is_url
         and cached_media is not None
@@ -488,6 +524,7 @@ def run_job(
         # Экономный VOD-пайплайн: шаг 1 - только звук для анализа.
         on_progress("Скачивание аудио…", 0.02)
         section_range = _section_range(config)
+        media_timeline = "full_source"
         try:
             video_path = download_audio(
                 src, job_temp, ffmpeg_dir,
@@ -497,6 +534,7 @@ def run_job(
                 unregister_process=unregister_process,
                 section_range=section_range,
             )
+            media_timeline = "section_local" if section_range is not None else "full_source"
         except DownloadCancelled:
             raise
         except Exception as exc:
@@ -518,30 +556,39 @@ def run_job(
                 register_process=register_process,
                 unregister_process=unregister_process,
             )
+            media_timeline = "section_local"
         if section_range is not None and config.range_end is not None:
             actual = splitter.probe_duration(config.ffprobe, video_path)
             expected = float(config.range_end) - float(config.range_start or 0.0)
             if actual > expected + 30.0:
-                log("yt-dlp вернул полный файл вместо секции — обрезаю FFmpeg.")
+                trim_start = 0.0 if media_timeline == "section_local" else float(config.range_start or 0.0)
+                trim_end = expected if media_timeline == "section_local" else float(config.range_end)
+                log(
+                    "yt-dlp вернул аудио длиннее секции — обрезаю FFmpeg "
+                    f"({media_timeline}, {trim_start:.1f}-{trim_end:.1f})"
+                )
                 video_path = cut_local_section(
                     video_path, job_temp / "range_audio_trim.m4a",
-                    config.range_start or 0.0, config.range_end, ffmpeg_dir,
+                    trim_start, trim_end, ffmpeg_dir,
                     audio_only=True,
                     cancel_event=cancel_event,
                     register_process=register_process,
                     unregister_process=unregister_process,
                 )
+                media_timeline = "section_local"
         temp_files.append(video_path)
         _emit_cp(
             downloaded=True,
             media_path=str(video_path),
             effective_source_mode=effective_source_mode,
             range_trimmed=bool(range_active),
+            media_timeline=media_timeline,
         )
         log(f"Аудио стрима сохранено: {video_path}")
     elif config.is_url:
         on_progress("Скачивание видео…", 0.02)
         section_range = _section_range(config)
+        media_timeline = "full_source"
         try:
             video_path = download_video(
                 src, job_temp, ffmpeg_dir,
@@ -553,6 +600,7 @@ def run_job(
                 use_cache=not range_active,
                 section_range=section_range,
             )
+            media_timeline = "section_local" if section_range is not None else "full_source"
         except DownloadCancelled:
             raise
         except Exception as exc:
@@ -575,18 +623,25 @@ def run_job(
                 register_process=register_process,
                 unregister_process=unregister_process,
             )
+            media_timeline = "section_local"
         if section_range is not None and config.range_end is not None:
             actual = splitter.probe_duration(config.ffprobe, video_path)
             expected = float(config.range_end) - float(config.range_start or 0.0)
             if actual > expected + 30.0:
-                log("yt-dlp вернул полный файл вместо секции — обрезаю FFmpeg.")
+                trim_start = 0.0 if media_timeline == "section_local" else float(config.range_start or 0.0)
+                trim_end = expected if media_timeline == "section_local" else float(config.range_end)
+                log(
+                    "yt-dlp вернул видео длиннее секции — обрезаю FFmpeg "
+                    f"({media_timeline}, {trim_start:.1f}-{trim_end:.1f})"
+                )
                 video_path = cut_local_section(
                     video_path, job_temp / "range_video_trim.mp4",
-                    config.range_start or 0.0, config.range_end, ffmpeg_dir,
+                    trim_start, trim_end, ffmpeg_dir,
                     cancel_event=cancel_event,
                     register_process=register_process,
                     unregister_process=unregister_process,
                 )
+                media_timeline = "section_local"
         cache_key = source_cache.canonical_source_key(src)
         try:
             in_cache = video_path.resolve(strict=False).is_relative_to(
@@ -602,10 +657,12 @@ def run_job(
             source_cache_key=cache_key,
             effective_source_mode=effective_source_mode,
             range_trimmed=bool(range_active),
+            media_timeline=media_timeline,
         )
         log(f"Видео сохранено: {video_path}")
     else:
         video_path = Path(src)
+        media_timeline = "full_source"
         if range_active:
             try:
                 src_duration = splitter.probe_duration(config.ffprobe, video_path)
@@ -623,9 +680,15 @@ def run_job(
                 unregister_process=unregister_process,
             )
             temp_files.append(video_path)
+            media_timeline = "section_local"
             log(f"Вырезан диапазон {time_range.format_time_value(config.range_start)}"
                 f" – {time_range.format_time_value(config.range_end) or 'конец'}")
-        _emit_cp(downloaded=True, media_path=str(video_path), range_trimmed=bool(range_active))
+        _emit_cp(
+            downloaded=True,
+            media_path=str(video_path),
+            range_trimmed=bool(range_active),
+            media_timeline=media_timeline,
+        )
 
     on_progress("Анализ видео…", 0.2)
     duration = splitter.probe_duration(config.ffprobe, video_path)
@@ -909,6 +972,21 @@ def run_job(
         if config.split is not None and not config.split.cam_top:
             _, h_scr = split_heights(config.split.cam_pct)
             margin_v = 1920 - h_scr + 30
+    margin_v = safe_subtitle_margin_v(
+        config.crop_mode,
+        margin_v,
+        split=config.split,
+        retention_video=retention_is_configured(
+            config.retention_enabled,
+            config.retention_preset,
+            config.retention_videos,
+            config.retention_video,
+        ),
+        font_size=int(
+            config.sub_size
+            or (96 if config.sub_style == "Караоке" else 72)
+        ),
+    )
     def _hook_for_clip(idx: int) -> dict | None:
         candidate_hook = str(metas[idx].get("hook_text") or "").strip()
         return build_hook_payload(config, candidate_hook)
@@ -1029,14 +1107,69 @@ def run_job(
         _local_ranges, abs_ranges, localized_segments = _stream_range_plan(
             segments, duration, range_offset
         )
-        clip_sources = download_sections(
-            src, job_temp, ffmpeg_dir, abs_ranges,
-            log=log, cancel_event=cancel_event,
-            status_cb=lambda msg, frac: on_progress(msg, 0.65 + (frac or 0.0) * 0.15),
-            register_process=register_process,
-            unregister_process=unregister_process,
-            max_quality=config.max_quality,
-        )
+        try:
+            clip_sources = download_sections(
+                src, job_temp, ffmpeg_dir, abs_ranges,
+                log=log, cancel_event=cancel_event,
+                status_cb=lambda msg, frac: on_progress(msg, 0.65 + (frac or 0.0) * 0.15),
+                register_process=register_process,
+                unregister_process=unregister_process,
+                max_quality=config.max_quality,
+            )
+        except DownloadCancelled:
+            raise
+        except Exception as exc:
+            log(
+                f"Секционная загрузка не удалась ({exc}); нарезаю фрагменты "
+                "локально через FFmpeg."
+            )
+            fallback_source: Path | None = None
+            cut_ranges: list[tuple[float, float | None]] = []
+            is_video_local = False
+            if video_path.is_file():
+                if video_path.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov", ".m4v"):
+                    is_video_local = True
+                else:
+                    try:
+                        is_video_local = bool(processor.has_video_stream(config.ffprobe, video_path))
+                    except Exception:
+                        is_video_local = False
+            if is_video_local:
+                fallback_source = video_path
+                cut_ranges = list(_local_ranges) if media_timeline == "section_local" else list(abs_ranges)
+                log(
+                    "Фолбэк фрагментов: использую уже скачанный локальный источник "
+                    f"({fallback_source.name}, {media_timeline})."
+                )
+            else:
+                fallback_dir = job_temp / "stream_fallback_full"
+                fallback_dir.mkdir(parents=True, exist_ok=True)
+                log("Локальный источник без видео — скачиваю полный видеофайл для фолбэка.")
+                fallback_source = download_video(
+                    src, fallback_dir, ffmpeg_dir,
+                    log=log, cancel_event=cancel_event,
+                    status_cb=lambda msg, frac: on_progress(msg, 0.65 + (frac or 0.0) * 0.10),
+                    register_process=register_process,
+                    unregister_process=unregister_process,
+                    max_quality=config.max_quality,
+                    use_cache=False,
+                )
+                temp_files.append(fallback_source)
+                cut_ranges = list(abs_ranges)
+            clip_sources = []
+            for ci, (cut_start, cut_end) in enumerate(cut_ranges):
+                clip_sources.append(
+                    cut_local_section(
+                        fallback_source,
+                        job_temp / f"fallback_clip_{ci:03d}.mp4",
+                        cut_start,
+                        cut_end,
+                        ffmpeg_dir,
+                        cancel_event=cancel_event,
+                        register_process=register_process,
+                        unregister_process=unregister_process,
+                    )
+                )
         temp_files.extend(clip_sources)
         segments = localized_segments
         log(f"Фрагменты скачаны: {len(clip_sources)} шт. (экономный режим)")

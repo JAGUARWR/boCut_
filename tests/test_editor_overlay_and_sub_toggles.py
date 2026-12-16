@@ -16,6 +16,22 @@ from studio.server import app as studio_app
 from studio.server import config_bridge, tg_export
 from studio.server.db import StudioDB
 
+
+def _png_bytes(width: int = 4, height: int = 4) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (width, height), (255, 0, 0, 128)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _write_png(path: Path, width: int = 4, height: int = 4) -> Path:
+    path.write_bytes(_png_bytes(width, height))
+    return path
+
+
 BOT_ID_MESSAGE = (
     "Указан ID самого бота, а не ваш личный Telegram ID. "
     "Узнайте свой ID через @userinfobot и вставьте его в поле Telegram ID."
@@ -179,12 +195,13 @@ class TestConfigBridgeFlags(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             sysinfo = SimpleNamespace(ffmpeg="ffmpeg", ffprobe="ffprobe", encoder="libx264")
+            image = _write_png(Path(tmp) / "overlay.png")
             cfg = config_bridge.build_job_config(
                 "src.mp4",
                 {
                     "sub_outline_enabled": False,
                     "sub_highlight_enabled": False,
-                    "overlay_image_path": "C:/tmp/overlay.png",
+                    "overlay_image_path": str(image),
                     "overlay_x": 0.2,
                     "overlay_y": 0.7,
                     "overlay_scale": 0.4,
@@ -196,7 +213,7 @@ class TestConfigBridgeFlags(unittest.TestCase):
             )
         self.assertFalse(cfg.sub_outline_enabled)
         self.assertFalse(cfg.sub_highlight_enabled)
-        self.assertEqual(cfg.overlay_image_path, "C:/tmp/overlay.png")
+        self.assertEqual(cfg.overlay_image_path, str(image))
         self.assertEqual(cfg.overlay_x, 0.2)
         self.assertEqual(cfg.overlay_y, 0.7)
         self.assertEqual(cfg.overlay_scale, 0.4)
@@ -221,8 +238,7 @@ class TestConfigBridgeFlags(unittest.TestCase):
 class TestClipOverlay(unittest.TestCase):
     def test_overlay_ffmpeg_input_scale_and_enable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            image = Path(tmp) / "overlay.png"
-            image.write_bytes(b"not-a-real-png")
+            image = _write_png(Path(tmp) / "overlay.png")
             cmd = processor.build_command(
                 "ffmpeg",
                 "in.mp4",
@@ -239,15 +255,18 @@ class TestClipOverlay(unittest.TestCase):
             )
             graph = cmd[cmd.index("-filter_complex") + 1]
             self.assertIn(str(image), cmd)
-            self.assertIn("scale=702:-2:force_divisible_by=2,format=rgba", graph)
+            self.assertIn(
+                "scale=w='min(702,iw)':h='min(1920,ih)':"
+                "force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba",
+                graph,
+            )
             self.assertIn("overlay=x='max(0\\,min(W-w\\,540-w/2))'", graph)
             self.assertIn("enable='between(t,1.000,5.000)'", graph)
             self.assertNotIn("shortest", graph)
 
     def test_overlay_defaults_and_no_shortest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            image = Path(tmp) / "overlay.webp"
-            image.write_bytes(b"x")
+            image = _write_png(Path(tmp) / "overlay.webp")
             cmd = processor.build_command(
                 "ffmpeg",
                 "in.mp4",
@@ -258,7 +277,11 @@ class TestClipOverlay(unittest.TestCase):
                 overlay_image_path=str(image),
             )
             graph = cmd[cmd.index("-filter_complex") + 1]
-            self.assertIn("scale=702:-2:force_divisible_by=2,format=rgba", graph)
+            self.assertIn(
+                "scale=w='min(702,iw)':h='min(1920,ih)':"
+                "force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba",
+                graph,
+            )
             self.assertNotIn("enable=", graph)
             overlay_part = graph[graph.index("[base][ov_img]overlay="):]
             self.assertNotIn("shortest=1", overlay_part)
@@ -301,9 +324,10 @@ class TestClipOverlay(unittest.TestCase):
             resp = client.patch(f"/api/clips/{clip_id}", json={"overrides": payload})
             self.assertEqual(resp.status_code, 200, resp.text)
 
+            payload = _png_bytes(4, 4)
             upload = client.post(
                 f"/api/projects/{proj['id']}/clips/{clip_id}/overlay-image",
-                files={"file": ("shot.png", b"png-bytes", "image/png")},
+                files={"file": ("shot.png", payload, "image/png")},
             )
             self.assertEqual(upload.status_code, 200, upload.text)
             uploaded = upload.json()
@@ -311,7 +335,7 @@ class TestClipOverlay(unittest.TestCase):
             self.assertIn("/api/media/clip-overlay/", uploaded["url"])
             media = client.get(uploaded["url"])
             self.assertEqual(media.status_code, 200, media.text)
-            self.assertEqual(media.content, b"png-bytes")
+            self.assertEqual(media.content, payload)
 
             data = client.get(f"/api/clips/{clip_id}/editor-data")
             self.assertEqual(data.status_code, 200, data.text)

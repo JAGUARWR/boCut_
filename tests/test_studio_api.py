@@ -402,10 +402,11 @@ class TestStudioApi(unittest.TestCase):
                 self.assertEqual(bad_up.status_code, 400)
 
                 # Успешная загрузка .mp4 баннера
-                up = self.client.post(
-                    "/api/banners/upload",
-                    files={"file": ("promo🔥banner.mp4", b"mp4data", "video/mp4")},
-                )
+                with mock.patch.object(studio_app, "_validate_uploaded_content", return_value=None):
+                    up = self.client.post(
+                        "/api/banners/upload",
+                        files={"file": ("promo🔥banner.mp4", b"mp4data", "video/mp4")},
+                    )
                 self.assertEqual(up.status_code, 200)
                 body = up.json()
                 self.assertTrue(body["ok"])

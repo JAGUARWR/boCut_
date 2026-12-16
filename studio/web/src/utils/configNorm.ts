@@ -202,6 +202,117 @@ export function retentionPatchFromPreset(
   };
 }
 
+export const WEB_HEIGHT = 1920;
+export const WEB_WIDTH = 1080;
+export const WEBCAM_BLUR_FG_HEIGHT = 1200;
+export const WEBCAM_SAFE_GAP = 16;
+
+export function splitHeights(camPct: unknown): [number, number] {
+  const pct = Math.max(25, Math.min(50, safeNum(camPct, 35)));
+  const hCam = Math.max(2, Math.min(WEB_HEIGHT - 2, Math.round((WEB_HEIGHT * pct) / 100 / 2) * 2));
+  return [hCam, WEB_HEIGHT - hCam];
+}
+
+export interface WebcamLayoutZones {
+  webcam: [number, number] | null;
+  subtitleZone: [number, number];
+}
+
+export function webcamLayoutZones(
+  cropMode: unknown,
+  camPct: unknown,
+  webcamLocked: boolean,
+  hasRetention: boolean
+): WebcamLayoutZones {
+  const mode = String(cropMode || "");
+  let webcam: [number, number] | null = null;
+  if (mode === "webcam_retention" && hasRetention) {
+    if (webcamLocked) {
+      const [hCam] = splitHeights(camPct);
+      webcam = [0, hCam];
+    }
+  } else if (mode === "webcam_blur" || (mode === "webcam_retention" && !hasRetention)) {
+    if (webcamLocked) {
+      const top = Math.floor((WEB_HEIGHT - WEBCAM_BLUR_FG_HEIGHT) / 2);
+      webcam = [top, top + WEBCAM_BLUR_FG_HEIGHT];
+    }
+  }
+  if (!webcam) return { webcam: null, subtitleZone: [0, WEB_HEIGHT] };
+  const top = webcam[0];
+  return {
+    webcam,
+    subtitleZone: top <= 0 ? [webcam[1], WEB_HEIGHT] : [webcam[1], WEB_HEIGHT],
+  };
+}
+
+export function estimateTextBlockHeight(fontSize: unknown, lines = 2): number {
+  const size = Math.max(12, Math.round(safeNum(fontSize, 72)));
+  return Math.round(size * 1.25 * Math.max(1, lines));
+}
+
+export function safeSubtitleMarginV(
+  cropMode: unknown,
+  baseMarginV: number,
+  opts: { camPct?: unknown; webcamLocked: boolean; hasRetention: boolean; fontSize?: unknown }
+): number {
+  const base = Math.max(40, Math.min(1800, Math.round(safeNum(baseMarginV, 400))));
+  const zones = webcamLayoutZones(cropMode, opts.camPct, opts.webcamLocked, opts.hasRetention);
+  if (!zones.webcam) return base;
+  const webcam = zones.webcam;
+  const freeH = WEB_HEIGHT - webcam[1];
+  if (freeH <= 0) return base;
+  const blockH = estimateTextBlockHeight(opts.fontSize, 2);
+  const safeMax = Math.max(40, freeH - blockH - WEBCAM_SAFE_GAP);
+  return Math.max(40, Math.min(base, safeMax));
+}
+
+export function safeHookYPct(
+  cropMode: unknown,
+  currentYPct: number,
+  opts: { camPct?: unknown; webcamLocked: boolean; hasRetention: boolean; hookFontSize?: unknown }
+): number {
+  const zones = webcamLayoutZones(cropMode, opts.camPct, opts.webcamLocked, opts.hasRetention);
+  const yPct = Math.max(8, Math.min(88, safeNum(currentYPct, 20)));
+  if (!zones.webcam) return yPct;
+  const [top, bottom] = zones.webcam;
+  const y = (yPct / 100) * WEB_HEIGHT;
+  const half = estimateTextBlockHeight(opts.hookFontSize, 3) / 2;
+  const gap = WEBCAM_SAFE_GAP;
+  if (y + half <= top - gap || y - half >= bottom + gap) return yPct;
+  const candidates: number[] = [];
+  const above = top - gap - half;
+  const below = bottom + gap + half;
+  if (above - half >= gap) candidates.push(above);
+  if (below + half <= WEB_HEIGHT - gap) candidates.push(below);
+  if (!candidates.length) return yPct;
+  const chosen = candidates.reduce((best, cur) => (Math.abs(cur - y) < Math.abs(best - y) ? cur : best));
+  return Math.max(8, Math.min(88, (chosen / WEB_HEIGHT) * 100));
+}
+
+export function hasRetentionSource(cfg: Partial<StudioConfig> | null | undefined): boolean {
+  if (!cfg || cfg.retention_enabled === false) return false;
+  const videos = Array.isArray(cfg.retention_videos)
+    ? cfg.retention_videos.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+    : [];
+  const preset = typeof cfg.retention_preset === "string" ? cfg.retention_preset.trim() : "";
+  const single = typeof cfg.retention_video === "string" ? cfg.retention_video.trim() : "";
+  return Boolean(videos.length > 0 || preset || (single && single !== "random"));
+}
+
+export function retentionValidationError(cfg: Partial<StudioConfig> | null | undefined): string | null {
+  const mode = String(cfg?.crop_mode || "");
+  if (mode !== "webcam_retention" && mode !== "full_retention") return null;
+  // Для full_retention сервер при включённой залипалке сам подставляет
+  // встроенный стиль по умолчанию, поэтому пустой выбор допустим.
+  if (mode === "full_retention" && cfg?.retention_enabled !== false) return null;
+  if (!hasRetentionSource(cfg)) {
+    return mode === "webcam_retention"
+      ? "Режим «Вебка + залипалка» требует выбрать готовый стиль или загрузить ролик залипалки."
+      : "Режим «Фулл + залипалка» требует выбрать готовый стиль или загрузить ролик залипалки.";
+  }
+  return null;
+}
+
 export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): StudioConfig {
   const src = raw && typeof raw === "object" ? raw : {};
   const merged = { ...DEFAULT_STUDIO_CONFIG, ...src } as StudioConfig;
@@ -212,11 +323,22 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
 
   // Залипалка: выключенная явно не должна тянуть старые поля.
   const retentionEnabled = merged.retention_enabled !== false || merged.crop_mode === "webcam_retention";
-  const retentionVideos = Array.isArray(src.retention_videos)
+  let retentionVideos = Array.isArray(src.retention_videos)
     ? src.retention_videos.filter((x): x is string => typeof x === "string" && x.length > 0)
     : [];
-  const retentionPreset = typeof merged.retention_preset === "string" ? merged.retention_preset : "";
+  let retentionPreset = typeof merged.retention_preset === "string" ? merged.retention_preset : "";
   const retentionVideo = typeof merged.retention_video === "string" ? merged.retention_video : "random";
+  const hasExplicitRetentionSource = Boolean(
+    retentionVideos.length > 0 ||
+      retentionPreset.trim() ||
+      (retentionVideo.trim() && retentionVideo.trim() !== "random")
+  );
+  if (retentionEnabled && merged.crop_mode === "full_retention" && !hasExplicitRetentionSource) {
+    // Зеркалим серверный DEFAULT_RETENTION_PRESET: пустой выбор в full_retention
+    // получает встроенный стиль по умолчанию.
+    retentionPreset = "ring_escape";
+    retentionVideos = ["ring_escape"];
+  }
 
   return {
     ...merged,

@@ -43,7 +43,7 @@ class TestTimeRange(unittest.TestCase):
         cfg.range_end = None
         start, end = pipeline._section_range(cfg) or (0, 0)
         self.assertEqual(start, 3600.0)
-        self.assertGreater(end, start)
+        self.assertIsNone(end)
 
     def test_cut_local_section_uses_range_and_zeroes_timestamps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

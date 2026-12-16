@@ -12,6 +12,7 @@ import secrets
 import shutil
 import subprocess
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ STANDARD_HEIGHTS: tuple[int, ...] = (2160, 1440, 1080, 720, 480, 360)
 _TASKS_LOCK = threading.Lock()
 _TASKS: dict[str, dict[str, Any]] = {}
 _TASK_ORDER: list[str] = []
+_TASK_THREADS: dict[str, threading.Thread] = {}
 _ACTIVE_PROCS: dict[str, subprocess.Popen] = {}
 _CANCEL_EVENTS: dict[str, threading.Event] = {}
 _TEMP_ROOTS: dict[str, Path] = {}
@@ -486,11 +488,37 @@ def cancel_task(task_id: str) -> dict[str, Any] | None:
     return snapshot
 
 
-def stop_all_downloads() -> None:
+def stop_all_downloads(wait_timeout: float = 0.0) -> None:
     with _TASKS_LOCK:
         tids = list(_TASK_ORDER)
     for tid in tids:
         cancel_task(tid)
+    if wait_timeout > 0:
+        with _TASKS_LOCK:
+            threads = list(_TASK_THREADS.values())
+        deadline = time.monotonic() + float(wait_timeout)
+        for th in threads:
+            if th is threading.current_thread():
+                continue
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            th.join(timeout=rem)
+
+
+def has_active_downloads() -> bool:
+    """True, если есть queued/running задачи или живой поток загрузчика."""
+    with _TASKS_LOCK:
+        if _ACTIVE_PROCS:
+            return True
+        for tid in _TASK_ORDER:
+            task = _TASKS.get(tid)
+            if task and task.get("status") in ("queued", "running"):
+                return True
+            th = _TASK_THREADS.get(tid)
+            if th is not None and th.is_alive():
+                return True
+    return False
 
 
 def _pick_final_media_file(stage_dir: Path, printed_lines: list[str], mode: str) -> Path | None:
@@ -673,6 +701,9 @@ def _run_download_worker(task_id: str, payload: dict[str, Any], stage_dir: Path,
         with _TASKS_LOCK:
             proc_ref = _ACTIVE_PROCS.pop(task_id, None)
             _TEMP_ROOTS.pop(task_id, None)
+            th = _TASK_THREADS.get(task_id)
+            if th is threading.current_thread():
+                _TASK_THREADS.pop(task_id, None)
         if proc_ref is not None and proc_ref.stdout is not None:
             try:
                 proc_ref.stdout.close()
@@ -728,18 +759,6 @@ def start_download(
         "error": "",
         "created_at": _now_iso(),
     }
-    ev = threading.Event()
-    with _TASKS_LOCK:
-        _TASKS[task_id] = task
-        _TASK_ORDER.append(task_id)
-        if len(_TASK_ORDER) > 50:
-            old_id = _TASK_ORDER.pop(0)
-            if old_id not in _ACTIVE_PROCS:
-                _TASKS.pop(old_id, None)
-                _CANCEL_EVENTS.pop(old_id, None)
-        _CANCEL_EVENTS[task_id] = ev
-        _TEMP_ROOTS[task_id] = stage_dir
-
     payload = {
         "url": clean_url,
         "mode": eff_mode,
@@ -749,12 +768,26 @@ def start_download(
         "filename": filename,
         "title": title,
     }
-    threading.Thread(
+    ev = threading.Event()
+    worker_thread = threading.Thread(
         target=_run_download_worker,
         args=(task_id, payload, stage_dir, dest_dir),
         name=f"media-dl-{task_id}",
         daemon=True,
-    ).start()
+    )
+    with _TASKS_LOCK:
+        _TASKS[task_id] = task
+        _TASK_ORDER.append(task_id)
+        if len(_TASK_ORDER) > 50:
+            old_id = _TASK_ORDER.pop(0)
+            if old_id not in _ACTIVE_PROCS:
+                _TASKS.pop(old_id, None)
+                _CANCEL_EVENTS.pop(old_id, None)
+                _TASK_THREADS.pop(old_id, None)
+        _CANCEL_EVENTS[task_id] = ev
+        _TEMP_ROOTS[task_id] = stage_dir
+        _TASK_THREADS[task_id] = worker_thread
+    worker_thread.start()
     return dict(task)
 
 

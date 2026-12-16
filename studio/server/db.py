@@ -135,6 +135,27 @@ class StudioDB:
         finally:
             conn.close()
 
+    def checkpoint(self, mode: str = "TRUNCATE") -> bool:
+        """Выполняет PRAGMA wal_checkpoint и закрывает соединение (без долгих хендлов)."""
+        safe_mode = str(mode or "TRUNCATE").upper()
+        if safe_mode not in ("PASSIVE", "FULL", "RESTART", "TRUNCATE"):
+            safe_mode = "TRUNCATE"
+        try:
+            with self._lock:
+                conn = self._connect()
+                try:
+                    row = conn.execute(f"PRAGMA wal_checkpoint({safe_mode})").fetchone()
+                finally:
+                    conn.close()
+            return row is None or int(row[0] or 0) == 0
+        except Exception:
+            log.exception("Не удалось выполнить wal_checkpoint(%s) для %s", safe_mode, self.db_path)
+            return False
+
+    def close(self) -> None:
+        """Совместимое имя для shutdown: чекпоинт WAL перед завершением процесса."""
+        self.checkpoint("TRUNCATE")
+
     def _init_schema(self) -> None:
         with self._tx() as conn:
             conn.executescript(

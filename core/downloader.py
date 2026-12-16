@@ -66,6 +66,7 @@ YOUTUBE_BOT_CHECK_MSG = YOUTUBE_AUTH_HINT_MSG
 # не ловится socket_timeout, поэтому следим за скоростью прямо в progress-хуке.
 STALL_SPEED = 45 * 1024
 STALL_SECONDS = 45.0
+_direct_env_state = threading.local()
 
 
 def _ensure_ffmpeg_path(ffmpeg_location: Path) -> None:
@@ -86,6 +87,8 @@ def _system_proxy() -> str | None:
     а прямые TLS-соединения к YouTube из РФ обрываются (SSL EOF). Браузер при
     этом работает, потому что системный прокси использует он.
     """
+    if getattr(_direct_env_state, "strip_proxy_depth", 0) > 0:
+        return None
     return network.resolve_active_proxy()
 
 
@@ -680,18 +683,26 @@ def is_twitch_region_blocked(message: str) -> bool:
     return any(marker in low for marker in TWITCH_REGION_BLOCK_MARKERS)
 
 
+def _strip_proxy_env_vars(env: dict[str, str]) -> dict[str, str]:
+    for key in list(env):
+        if key.lower() in _PROXY_ENV_KEYS_LOWER:
+            env.pop(key, None)
+    return env
+
+
 @contextmanager
 def no_proxy_env():
-    """Временно убирает HTTP(S)/ALL_PROXY из окружения (для прямого вызова Twitch)."""
-    saved = {
-        key: os.environ.pop(key)
-        for key in list(os.environ)
-        if key.lower() in _PROXY_ENV_KEYS_LOWER
-    }
+    """Локальный контекст «без прокси» без мутации глобального os.environ.
+
+    Очищенное окружение передаётся дочерним процессам через
+    _cli_subprocess_env(); _system_proxy() внутри контекста возвращает None.
+    """
+    depth = int(getattr(_direct_env_state, "strip_proxy_depth", 0))
+    _direct_env_state.strip_proxy_depth = depth + 1
     try:
-        yield
+        yield _strip_proxy_env_vars(os.environ.copy())
     finally:
-        os.environ.update(saved)
+        _direct_env_state.strip_proxy_depth = depth
 
 
 def _run_twitch_direct(url: str, options: dict, log, call):
@@ -752,6 +763,8 @@ def _apply_hls_ffmpeg_downloader(opts: dict, ffmpeg_location: Path | str | None 
 def _cli_subprocess_env(extra_dir: Path | None = None) -> dict[str, str]:
     """Гарантирует наличие USER_DATA_DIR/bin, bundle_dir/bin и APP_DIR/bin (deno, ffmpeg) в начале PATH."""
     env = os.environ.copy()
+    if getattr(_direct_env_state, "strip_proxy_depth", 0) > 0:
+        _strip_proxy_env_vars(env)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     prep: list[str] = []
@@ -771,6 +784,21 @@ def _cli_subprocess_env(extra_dir: Path | None = None) -> dict[str, str]:
     merged = prep + [p for p in existing_parts if p and p not in prep]
     env["PATH"] = os.pathsep.join(merged)
     return env
+
+
+def _section_range_cli(section_range: tuple[float, float | None]) -> str:
+    sec_start, sec_end = section_range
+    start_txt = f"{float(sec_start):.3f}"
+    end_txt = "inf" if sec_end is None else f"{float(sec_end):.3f}"
+    return f"*{start_txt}-{end_txt}"
+
+
+def _section_range_py(section_range: tuple[float, float | None]) -> tuple[float, float]:
+    sec_start, sec_end = section_range
+    return (
+        float(sec_start),
+        float("inf") if sec_end is None else float(sec_end),
+    )
 
 
 def _build_cli_args(opts: dict, *, clients: dict | None = None, is_probe: bool = False) -> list[str]:
@@ -1289,9 +1317,8 @@ def download_video(
                                     "--newline", "--progress", "--print", "after_move:filepath", url,
                                 ]
                                 if section_range is not None:
-                                    sec_start, sec_end = section_range
                                     cli_args = _build_cli_args(cur_opts, clients=clients) + [
-                                        "--download-sections", f"*{sec_start:.3f}-{sec_end:.3f}",
+                                        "--download-sections", _section_range_cli(section_range),
                                         "--force-keyframes-at-cuts",
                                         "--newline", "--progress", "--print", "after_move:filepath", url,
                                     ]
@@ -1432,8 +1459,7 @@ def download_video(
                         if section_range is not None:
                             from yt_dlp.utils import download_range_func
 
-                            sec_start, sec_end = section_range
-                            cur_opts["download_ranges"] = download_range_func(None, [(sec_start, sec_end)])
+                            cur_opts["download_ranges"] = download_range_func(None, [_section_range_py(section_range)])
                             cur_opts["force_keyframes_at_cuts"] = True
                         while True:
                             try:
@@ -1610,8 +1636,7 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
                     while True:
                         cli_args = _build_cli_args(cur_opts, clients=clients)
                         if section_range is not None:
-                            s0, s1 = section_range
-                            cli_args += ["--download-sections", f"*{s0:.3f}-{s1:.3f}", "--force-keyframes-at-cuts"]
+                            cli_args += ["--download-sections", _section_range_cli(section_range), "--force-keyframes-at-cuts"]
                         cli_args += ["--newline", "--progress", url]
                         try:
                             _run_ytdlp_cli(
@@ -1657,8 +1682,7 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
                 if section_range is not None:
                     from yt_dlp.utils import download_range_func
 
-                    sec_start, sec_end = section_range
-                    cur_opts["download_ranges"] = download_range_func(None, [(sec_start, sec_end)])
+                    cur_opts["download_ranges"] = download_range_func(None, [_section_range_py(section_range)])
                     cur_opts["force_keyframes_at_cuts"] = True
                 if clients:
                     cur_opts["extractor_args"] = {"youtube": clients}
@@ -1878,6 +1902,11 @@ def _run_ffmpeg_cancellable(
                 pass
 
 
+def _ffprobe_bin_for(ffmpeg_location: Path) -> str:
+    probe_bin = Path(ffmpeg_location) / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+    return str(probe_bin) if probe_bin.is_file() else (runtime.find_ffprobe() or "ffprobe")
+
+
 def _probe_duration_seconds(ffprobe: str, path: Path | str) -> float:
     try:
         from utils.system_check import run_hidden
@@ -1892,6 +1921,44 @@ def _probe_duration_seconds(ffprobe: str, path: Path | str) -> float:
         return float((proc.stdout or "0").strip() or 0)
     except Exception:
         return 0.0
+
+
+def _probe_section_valid(
+    ffprobe: str,
+    path: Path | str,
+    *,
+    require_video: bool = True,
+) -> bool:
+    """Проверяет, что секционный файл не пустой и содержит потоки."""
+    p = Path(path)
+    try:
+        if not p.is_file() or p.stat().st_size <= 0:
+            return False
+        if p.stat().st_size <= 10000:
+            return False
+        from utils.system_check import run_hidden
+
+        proc = run_hidden(
+            [
+                ffprobe, "-v", "error",
+                "-show_entries", "format=duration:stream=codec_type",
+                "-of", "json", str(p),
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+        )
+        if proc.returncode != 0:
+            return False
+        data = json.loads(proc.stdout or "{}")
+        duration = float(((data.get("format") or {}).get("duration") or 0) or 0)
+        if duration <= 0:
+            return False
+        if require_video:
+            streams = data.get("streams") or []
+            if not any(str(s.get("codec_type") or "").lower() == "video" for s in streams if isinstance(s, dict)):
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def cut_local_section(
@@ -1911,15 +1978,31 @@ def cut_local_section(
         raise DownloadCancelled("Скачивание отменено пользователем")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     start = max(0.0, float(start))
-    probe_bin = Path(ffmpeg_location) / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
-    ffprobe = str(probe_bin) if probe_bin.is_file() else (runtime.find_ffprobe() or "ffprobe")
+    if end is not None:
+        end = float(end)
+        if end <= start:
+            raise ValueError(
+                f"Конец диапазона ({end:.3f} с) должен быть больше начала ({start:.3f} с)"
+            )
+    ffprobe = _ffprobe_bin_for(ffmpeg_location)
     total = _probe_duration_seconds(ffprobe, input_path)
     if total > 0 and start >= total:
         raise ValueError(
             f"Начало диапазона ({start:.1f} с) не меньше длительности видео ({total:.1f} с)"
         )
-    end_value = total if end is None else min(float(end), total) if total > 0 else float(end)
-    duration = max(0.5, end_value - start)
+    if end is None:
+        if total <= 0:
+            raise ValueError(
+                "Не удалось определить длительность источника для нарезки до конца"
+            )
+        end_value = total
+    else:
+        end_value = min(end, total) if total > 0 else end
+    if end_value <= start:
+        raise ValueError(
+            f"Итоговый диапазон пуст: начало {start:.3f} с, конец {end_value:.3f} с"
+        )
+    duration = end_value - start
     ffmpeg = _ffmpeg_bin(ffmpeg_location)
     base = [ffmpeg, "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(input_path)]
     timeout_sec = max(120.0, duration * 6)
@@ -1982,7 +2065,13 @@ def _cut_direct_section(
     if cancel_event is not None and cancel_event.is_set():
         raise DownloadCancelled("Скачивание отменено пользователем")
 
-    duration = max(0.5, end - start)
+    start = max(0.0, float(start))
+    end = float(end)
+    if end <= start:
+        raise ValueError(
+            f"Конец диапазона ({end:.3f} с) должен быть больше начала ({start:.3f} с)"
+        )
+    duration = end - start
     proxy = _ffmpeg_http_proxy(_system_proxy())
     base = [_ffmpeg_bin(ffmpeg_location), "-y", "-v", "error", "-rw_timeout", "30000000"]
     if proxy and url.lower().startswith(("http://", "https://")):
@@ -1990,7 +2079,7 @@ def _cut_direct_section(
     base += ["-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", url]
     timeout_sec = max(120.0, duration * 6)
 
-    copy_cmd = [*base, "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(out_path)]
+    copy_cmd = [*base, "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", "-f", "mp4", str(out_path)]
     rc, stderr_data = _run_ffmpeg_cancellable(
         copy_cmd,
         timeout_sec=timeout_sec,
@@ -2006,7 +2095,10 @@ def _cut_direct_section(
     encode_cmd = [
         *base,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-        "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out_path),
+        "-fps_mode", "cfr",
+        "-c:a", "aac", "-b:a", "160k",
+        "-af", "aresample=async=1:first_pts=0",
+        "-movflags", "+faststart", "-f", "mp4", str(out_path),
     ]
     rc, stderr_data = _run_ffmpeg_cancellable(
         encode_cmd,
@@ -2040,15 +2132,22 @@ def download_sections(
     """
     temp_dir.mkdir(parents=True, exist_ok=True)
     log = log or (lambda _msg: None)
+    ffprobe_bin = _ffprobe_bin_for(ffmpeg_location)
     direct = bool(re.search(r"\.(mp4|mov|webm|mkv|m4v)(\?|$)", url, re.I))
     paths: list[Path] = []
     for i, (start, end) in enumerate(ranges):
         if cancel_event is not None and cancel_event.is_set():
             raise DownloadCancelled("Скачивание отменено пользователем")
-        existing_sec = [
-            p for p in temp_dir.glob(f"section_{i:03d}.*")
-            if p.suffix not in (".part", ".ytdl") and p.is_file() and p.stat().st_size > 10000
-        ]
+        existing_sec: list[Path] = []
+        for p in temp_dir.glob(f"section_{i:03d}.*"):
+            if p.suffix.lower() in (".part", ".ytdl", ".tmp"):
+                continue
+            if not p.is_file() or p.stat().st_size <= 10000:
+                continue
+            if _probe_section_valid(ffprobe_bin, p, require_video=True):
+                existing_sec.append(p)
+            else:
+                log(f"Фрагмент {i + 1}/{len(ranges)}: битый section-файл {p.name} проигнорирован")
         if existing_sec:
             chosen_sec = max(existing_sec, key=lambda p: p.stat().st_size)
             log(f"Фрагмент {i + 1}/{len(ranges)}: найден на диске ({chosen_sec.name}), пропускаю скачивание")
@@ -2057,16 +2156,26 @@ def download_sections(
         log(f"Фрагмент {i + 1}/{len(ranges)}: {start:.1f}-{end:.1f} с")
         out_mp4 = temp_dir / f"section_{i:03d}.mp4"
         if direct:
-            _cut_direct_section(
-                url,
-                out_mp4,
-                start,
-                end,
-                ffmpeg_location,
-                cancel_event=cancel_event,
-                register_process=register_process,
-                unregister_process=unregister_process,
-            )
+            tmp_mp4 = out_mp4.with_name(out_mp4.name + ".part")
+            tmp_mp4.unlink(missing_ok=True)
+            try:
+                _cut_direct_section(
+                    url,
+                    tmp_mp4,
+                    start,
+                    end,
+                    ffmpeg_location,
+                    cancel_event=cancel_event,
+                    register_process=register_process,
+                    unregister_process=unregister_process,
+                )
+                if not _probe_section_valid(ffprobe_bin, tmp_mp4, require_video=True):
+                    raise RuntimeError(
+                        f"Фрагмент {i + 1}: ffprobe не подтвердил видео/длительность"
+                    )
+                os.replace(tmp_mp4, out_mp4)
+            finally:
+                tmp_mp4.unlink(missing_ok=True)
             paths.append(out_mp4)
             continue
         options = _base_options(ffmpeg_location, str(temp_dir / f"section_{i:03d}.%(ext)s"), log)
@@ -2091,11 +2200,18 @@ def download_sections(
                               section_range=(start, end),
                               register_process=register_process,
                               unregister_process=unregister_process)
-        candidates = [p for p in temp_dir.glob(f"section_{i:03d}.*")
-                      if p.suffix not in (".part", ".ytdl")]
+        candidates: list[Path] = []
+        for p in sorted(temp_dir.glob(f"section_{i:03d}.*"), key=lambda x: x.stat().st_size, reverse=True):
+            if p.suffix.lower() in (".part", ".ytdl", ".tmp") or not p.is_file():
+                continue
+            if _probe_section_valid(ffprobe_bin, p, require_video=True):
+                candidates.append(p)
+            else:
+                log(f"Фрагмент {i + 1}/{len(ranges)}: битый {p.name} удалён")
+                p.unlink(missing_ok=True)
         if not candidates:
             raise RuntimeError(f"Не удалось скачать фрагмент {i + 1}.")
-        paths.append(max(candidates, key=lambda p: p.stat().st_size))
+        paths.append(candidates[0])
     return paths
 
 

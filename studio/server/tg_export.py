@@ -6,6 +6,7 @@ import os
 import secrets
 import shutil
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -100,10 +101,20 @@ def _prepare_upload_file(
         encoder=sysinfo.encoder or "libx264",
         audio_bitrate="96k",
         min_bytes=1,
+        max_bytes=MAX_TG_UPLOAD_BYTES,
         timeout=600.0,
         run_fn=run_hidden,
     )
-    return compressed, True
+    compressed_path = Path(compressed)
+    if not compressed_path.is_file():
+        raise RuntimeError("Сжатый файл для Telegram не был создан.")
+    compressed_size = compressed_path.stat().st_size
+    if compressed_size > MAX_TG_UPLOAD_BYTES:
+        raise RuntimeError(
+            f"Файл после сжатия занимает {compressed_size} байт и всё равно "
+            f"превышает лимит Telegram ({MAX_TG_UPLOAD_BYTES} байт)."
+        )
+    return compressed_path, True
 
 
 def _telegram_error_message(status: int, text: str, description: str = "") -> str:
@@ -177,6 +188,60 @@ class TgExporter:
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._cancels: dict[str, threading.Event] = {}
+        self._threads: dict[str, threading.Thread] = {}
+
+    MAX_JOBS = 50
+
+    def _job_is_active_locked(self, job_id: str, state: dict[str, Any]) -> bool:
+        if str(state.get("status") or "") in ("queued", "running"):
+            return True
+        th = self._threads.get(job_id)
+        return bool(th is not None and th.is_alive())
+
+    def _prune_jobs_locked(self, max_jobs: int | None = None) -> int:
+        limit = max(1, int(max_jobs or self.MAX_JOBS))
+        removed = 0
+        for jid in list(self._jobs.keys()):
+            if len(self._jobs) <= limit:
+                break
+            state = self._jobs.get(jid)
+            if state is not None and self._job_is_active_locked(jid, state):
+                continue
+            self._jobs.pop(jid, None)
+            self._cancels.pop(jid, None)
+            self._threads.pop(jid, None)
+            removed += 1
+        return removed
+
+    def has_active_jobs(self) -> bool:
+        with self._lock:
+            return any(
+                self._job_is_active_locked(jid, st)
+                for jid, st in self._jobs.items()
+            )
+
+    def active_count(self) -> int:
+        with self._lock:
+            return sum(
+                1 for jid, st in self._jobs.items()
+                if self._job_is_active_locked(jid, st)
+            )
+
+    def stop_all(self, timeout: float = 3.0) -> int:
+        with self._lock:
+            evs = list(self._cancels.values())
+            threads = list(self._threads.values())
+        for ev in evs:
+            ev.set()
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        for th in threads:
+            if th is threading.current_thread() or not th.is_alive():
+                continue
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            th.join(timeout=rem)
+        return len(evs)
 
     def start_export(
         self,
@@ -245,13 +310,15 @@ class TgExporter:
         with self._lock:
             self._jobs[job_id] = state
             self._cancels[job_id] = ev
-
-        threading.Thread(
-            target=self._run_export,
-            args=(job_id, project_id, clean_name, target_chat, token, selected, hashtags_template),
-            daemon=True,
-            name=f"tg-export-{job_id}",
-        ).start()
+            thread = threading.Thread(
+                target=self._run_export,
+                args=(job_id, project_id, clean_name, target_chat, token, selected, hashtags_template),
+                daemon=True,
+                name=f"tg-export-{job_id}",
+            )
+            self._threads[job_id] = thread
+            self._prune_jobs_locked()
+        thread.start()
         return self.get_status(job_id) or state
 
     def get_status(self, job_id: str) -> dict[str, Any] | None:
@@ -335,6 +402,12 @@ class TgExporter:
                             float(clip.get("duration_sec") or 0.0),
                             work_dir,
                         )
+                        upload_size = upload_path.stat().st_size
+                        if upload_size > MAX_TG_UPLOAD_BYTES:
+                            raise RuntimeError(
+                                f"Файл перед отправкой занимает {upload_size} байт и "
+                                f"превышает лимит Telegram ({MAX_TG_UPLOAD_BYTES} байт)."
+                            )
                         with upload_path.open("rb") as fh:
                             res = _tg_request_json(
                                 client,
@@ -399,4 +472,8 @@ class TgExporter:
                 state["status"] = "error"
                 state["error"] = err_txt
         finally:
+            with self._lock:
+                if self._threads.get(job_id) is threading.current_thread():
+                    self._threads.pop(job_id, None)
+                self._prune_jobs_locked()
             shutil.rmtree(work_dir, ignore_errors=True)

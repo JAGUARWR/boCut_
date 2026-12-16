@@ -334,7 +334,12 @@ def find_smart_clips(
             cancel_event=cancel_event,
             deadline=deadline,
         )
-        client.start()
+        try:
+            client.start()
+        except BaseException:
+            client.close()
+            client = None
+            raise
 
     def _encode(
         texts: list[str],

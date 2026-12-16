@@ -125,11 +125,12 @@ class TestV124FullRetention(unittest.TestCase):
         with unittest.mock.patch("core.runtime.retentions_dir", return_value=ret_dir):
             # Upload
             payload = b"0123456789ABCDEF" * 16
-            resp_up = client.post(
-                "/api/retentions",
-                headers={"X-API-Token": "tok"},
-                files={"file": ("parkour.mp4", payload, "video/mp4")},
-            )
+            with unittest.mock.patch.object(studio_app, "_validate_uploaded_content", return_value=None):
+                resp_up = client.post(
+                    "/api/retentions",
+                    headers={"X-API-Token": "tok"},
+                    files={"file": ("parkour.mp4", payload, "video/mp4")},
+                )
             self.assertEqual(resp_up.status_code, 200, resp_up.text)
             up_data = resp_up.json()
             self.assertTrue(up_data["ok"])

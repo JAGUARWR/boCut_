@@ -830,20 +830,63 @@ def main() -> None:
         )
         js_api.bind(window)
 
-        def _shutdown_for_update() -> None:
-            """Снимает окно/иконку, останавливает дочерние процессы и сервер."""
-            jobs_mgr = getattr(fastapi_app.state, "jobs", None)
+        def _shutdown_services() -> None:
+            """Штатно останавливает фоновые сервисы, worker и БД перед выходом."""
+            state = fastapi_app.state
+            poller_obj = getattr(state, "streamer_poller", None)
+            if poller_obj is not None and hasattr(poller_obj, "stop"):
+                try:
+                    poller_obj.stop()
+                except Exception:
+                    pass
+            exporter = getattr(state, "tg_exporter", None)
+            if exporter is not None and hasattr(exporter, "stop_all"):
+                try:
+                    exporter.stop_all(timeout=3.0)
+                except Exception:
+                    pass
+            try:
+                from studio.server import media_loader
+
+                media_loader.stop_all_downloads(wait_timeout=3.0)
+            except Exception:
+                pass
+            jobs_mgr = getattr(state, "jobs", None)
             if jobs_mgr is not None and hasattr(jobs_mgr, "stop_all_active_processes"):
                 try:
                     jobs_mgr.stop_all_active_processes()
                 except Exception:
                     pass
-            bot_proc = getattr(fastapi_app.state, "bot_proc", None)
+            if jobs_mgr is not None and hasattr(jobs_mgr, "stop"):
+                try:
+                    stop_fn = jobs_mgr.stop
+                    if callable(stop_fn):
+                        stop_fn(timeout=5.0)
+                except Exception:
+                    pass
+            bot_proc = getattr(state, "bot_proc", None)
             if bot_proc is not None and bot_proc.poll() is None:
                 try:
                     bot_proc.terminate()
+                    try:
+                        bot_proc.wait(timeout=3.0)
+                    except Exception:
+                        bot_proc.kill()
                 except Exception:
                     pass
+            db_obj = getattr(state, "db", None)
+            if db_obj is not None:
+                try:
+                    if hasattr(db_obj, "checkpoint"):
+                        db_obj.checkpoint("TRUNCATE")
+                    elif hasattr(db_obj, "close"):
+                        db_obj.close()
+                except Exception:
+                    pass
+
+        def _shutdown_for_update() -> None:
+            """Снимает окно/иконку, останавливает дочерние процессы и сервер."""
+            _shutdown_services()
             server.should_exit = True
             try:
                 window.destroy()
@@ -872,18 +915,7 @@ def main() -> None:
             webview.start(icon=str(icon) if icon.is_file() else None)
         finally:
             server.should_exit = True
-            jobs_mgr = getattr(fastapi_app.state, "jobs", None)
-            if jobs_mgr is not None and hasattr(jobs_mgr, "stop_all_active_processes"):
-                try:
-                    jobs_mgr.stop_all_active_processes()
-                except Exception:
-                    pass
-            bot_proc = getattr(fastapi_app.state, "bot_proc", None)
-            if bot_proc is not None and bot_proc.poll() is None:
-                try:
-                    bot_proc.terminate()
-                except Exception:
-                    pass
+            _shutdown_services()
             _release_app_mutex()
     except Exception as exc:
         tb = traceback.format_exc()

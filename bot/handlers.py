@@ -159,59 +159,78 @@ async def _auto_webcam(
 ) -> None:
     d.busy = True
     chat_id = callback.message.chat.id
-    note = await callback.bot.send_message(
-        chat_id,
-        f"🔍 Ищу вебку на кадре ({t / 60:.0f} мин)…",
-    )
-    cfg = ai.load_config()
-    ff_dir = Path(sysinfo.ffmpeg).parent
-    png = paths.TEMP_DIR / "tg_webcam.png"
+    note = None
+
+    async def _safe_edit_note(text: str) -> None:
+        if note is None:
+            return
+        try:
+            await note.edit_text(text)
+        except Exception as exc:
+            log.warning("Не удалось обновить служебное сообщение вебки: %s", exc)
+
     try:
-        def run_detect():
-            import cv2
-
-            frames = webcam_detect.grab_probe_frames(
-                d.src, count=4, ffmpeg_location=ff_dir,
-                base_time=t if use_base_time else None,
-                log=lambda m: log.info(m),
-            )
-            if frames:
-                png.parent.mkdir(parents=True, exist_ok=True)
-                ok, buf = cv2.imencode(".png", frames[0])
-                if ok:
-                    png.write_bytes(buf.tobytes())
-            if not png.is_file():
-                grab_frame(d.src, t, png, ff_dir, log=lambda m: log.info(m))
-                if not frames:
-                    img = runtime.cv2_imread_unicode(png)
-                    if img is not None:
-                        frames = [img]
-            return webcam_detect.detect_webcam_with_fallback(
-                frames, image_path=png, cfg=cfg, log=lambda m: log.info(m)
-            )
-
-        res = await asyncio.to_thread(run_detect)
-    except Exception as exc:
-        d.busy = False
-        await note.edit_text(f"❌ Не удалось получить кадры: {exc}")
-        return
-
-    region = (res["cx"], res["cy"], res["cw"], res["ch"]) if res else None
-    d.webcam = {"t": t, "region": region}
-    photo = _draw_region(png, region) if region else png
-    if region:
-        src_label = "локально (OpenCV)" if res.get("source") == "local" else "через Qwen-VL"
-        caption = (
-            f"✅ Вебка найдена {src_label}: "
-            f"x={region[0]:.2f} y={region[1]:.2f} w={region[2]:.2f} h={region[3]:.2f}"
+        note = await callback.bot.send_message(
+            chat_id,
+            f"🔍 Ищу вебку на кадре ({t / 60:.0f} мин)…",
         )
-    else:
-        caption = "Вебка не найдена на этом кадре: попробуйте другой кадр (+5 мин), пресет или назад."
-    await callback.bot.send_photo(
-        chat_id, FSInputFile(photo), caption=caption,
-        reply_markup=kb.webcam_keyboard(bool(region)))
-    await note.delete()
-    d.busy = False
+        cfg = ai.load_config()
+        ff_dir = Path(sysinfo.ffmpeg).parent
+        png = paths.TEMP_DIR / "tg_webcam.png"
+        try:
+            def run_detect():
+                import cv2
+
+                frames = webcam_detect.grab_probe_frames(
+                    d.src, count=4, ffmpeg_location=ff_dir,
+                    base_time=t if use_base_time else None,
+                    log=lambda m: log.info(m),
+                )
+                if frames:
+                    png.parent.mkdir(parents=True, exist_ok=True)
+                    ok, buf = cv2.imencode(".png", frames[0])
+                    if ok:
+                        png.write_bytes(buf.tobytes())
+                if not png.is_file():
+                    grab_frame(d.src, t, png, ff_dir, log=lambda m: log.info(m))
+                    if not frames:
+                        img = runtime.cv2_imread_unicode(png)
+                        if img is not None:
+                            frames = [img]
+                return webcam_detect.detect_webcam_with_fallback(
+                    frames, image_path=png, cfg=cfg, log=lambda m: log.info(m)
+                )
+
+            res = await asyncio.to_thread(run_detect)
+        except Exception as exc:
+            log.warning("Ошибка определения вебки в боте: %s", exc)
+            await _safe_edit_note(f"❌ Не удалось получить кадры: {exc}")
+            return
+
+        region = (res["cx"], res["cy"], res["cw"], res["ch"]) if res else None
+        d.webcam = {"t": t, "region": region}
+        photo = _draw_region(png, region) if region else png
+        if region:
+            src_label = "локально (OpenCV)" if res.get("source") == "local" else "через Qwen-VL"
+            caption = (
+                f"✅ Вебка найдена {src_label}: "
+                f"x={region[0]:.2f} y={region[1]:.2f} w={region[2]:.2f} h={region[3]:.2f}"
+            )
+        else:
+            caption = "Вебка не найдена на этом кадре: попробуйте другой кадр (+5 мин), пресет или назад."
+        await callback.bot.send_photo(
+            chat_id, FSInputFile(photo), caption=caption,
+            reply_markup=kb.webcam_keyboard(bool(region)))
+        if note is not None:
+            try:
+                await note.delete()
+            except Exception as exc:
+                log.warning("Не удалось удалить служебное сообщение вебки: %s", exc)
+    except Exception as exc:
+        log.exception("Ошибка _auto_webcam: %s", exc)
+        await _safe_edit_note(f"❌ Не удалось определить вебку: {exc}")
+    finally:
+        d.busy = False
 
 
 # ------------------------------------------------------------------ команды
