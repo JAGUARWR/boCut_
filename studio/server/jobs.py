@@ -175,13 +175,49 @@ def _build_clip_ass(
         else None
     )
 
+    has_retention = processor.retention_is_configured(
+        bool(getattr(job_cfg, "retention_enabled", True)),
+        getattr(job_cfg, "retention_preset", None),
+        getattr(job_cfg, "retention_videos", None),
+        getattr(job_cfg, "retention_video", None),
+    )
     if job_cfg.sub_margin_v is not None:
         margin_v = int(job_cfg.sub_margin_v)
     else:
         margin_v = 400
-        if job_cfg.split is not None and not job_cfg.split.cam_top:
-            _, h_scr = split_heights(job_cfg.split.cam_pct)
+        test_split = getattr(job_cfg, "split", None)
+        if test_split is not None and not test_split.cam_top:
+            _, h_scr = split_heights(test_split.cam_pct)
             margin_v = 1920 - h_scr + 30
+    margin_v = processor.safe_subtitle_margin_v(
+        getattr(job_cfg, "crop_mode", None),
+        margin_v,
+        split=getattr(job_cfg, "split", None),
+        retention_video=has_retention,
+        font_size=int(
+            job_cfg.sub_size
+            or (96 if job_cfg.sub_style == "Караоке" else 72)
+        ),
+    )
+
+    if hook_cfg is not None:
+        try:
+            hook_base_y = (
+                float(hook_cfg.get("y_pct")) * 1920.0 / 100.0
+                if hook_cfg.get("y_pct") is not None
+                else float(hook_cfg.get("y") or 220)
+            )
+        except (TypeError, ValueError):
+            hook_base_y = 220.0
+        safe_y = processor.safe_hook_y_position(
+            getattr(job_cfg, "crop_mode", None),
+            hook_base_y,
+            hook_font_size=hook_cfg.get("font_size") or hook_cfg.get("size") or 58,
+            split=getattr(job_cfg, "split", None),
+            retention_video=has_retention,
+        )
+        hook_cfg["y"] = safe_y
+        hook_cfg["y_pct"] = round(safe_y * 100.0 / 1920.0, 3)
 
     fonts_dir: Path | None = None
     font = job_cfg.sub_font or ("Montserrat ExtraBold" if job_cfg.sub_style == "Караоке" else "Arial")
@@ -335,6 +371,8 @@ class JobManager:
         self.db = db
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
+        self._stop_event = threading.Event()
+        self._cancelled_tokens: set[tuple[str, int]] = set()
         self._pending_queue: list[tuple[str, int]] = []
         self._run_tokens: dict[str, int] = {}
         self._active_project_id: str | None = None
@@ -447,9 +485,13 @@ class JobManager:
         return True
 
     def _ensure_worker_alive(self) -> None:
+        if self._stop_event.is_set():
+            return
         with self._cond:
             self._reap_phantom_slot_locked()
             if not hasattr(self, "_worker") or self._worker is None or not self._worker.is_alive():
+                if self._stop_event.is_set():
+                    return
                 log.warning("Поток очереди studio-proj остановился — перезапускаю.")
                 self._worker = self._start_worker_thread()
 
@@ -529,6 +571,48 @@ class JobManager:
             self._active_procs.clear()
         self._kill_targets(evs, renderers, procs)
         return len(procs) + len(renderers)
+
+    def stop(self, timeout: float = 10.0) -> bool:
+        """Штатно будит и останавливает worker очереди, не обнуляя активный слот."""
+        self._stop_event.set()
+        evs: list[threading.Event] = []
+        renderers: list[Renderer] = []
+        procs: list[Any] = []
+        with self._cond:
+            for item in list(self._pending_queue):
+                ev = self._cancel_events.get(item)
+                if ev is not None:
+                    ev.set()
+            self._pending_queue = []
+            evs.extend(self._cancel_events.values())
+            evs.extend(self._batch_cancels.values())
+            evs.extend(self._batch_rerender_cancels.values())
+            renderers.extend(self._renderers.values())
+            renderers.extend(self._batch_rerender_renderers.values())
+            for ev, r in self._single_rerender_targets.values():
+                evs.append(ev)
+                if r is not None:
+                    renderers.append(r)
+            for pset in self._active_procs.values():
+                procs.extend(pset)
+            self._active_procs.clear()
+            self._cond.notify_all()
+        self._kill_targets(evs, renderers, procs)
+        worker = getattr(self, "_worker", None)
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=max(0.0, float(timeout)))
+            if worker.is_alive():
+                with self._cond:
+                    active = self._active_token
+                if active is not None:
+                    with self._cond:
+                        self._kill_stale_slot_targets_locked(active)
+                    worker.join(timeout=1.0)
+        return not (
+            worker is not None
+            and worker.is_alive()
+            and worker is not threading.current_thread()
+        )
 
     def _collect_project_targets_locked(
         self,
@@ -1046,8 +1130,14 @@ class JobManager:
         return self.enrich_project(updated or proj)
 
     def cancel_project(self, project_id: str) -> bool:
+        active_token: tuple[str, int] | None = None
         with self._cond:
             self._pending_queue = [(pid, t) for pid, t in self._pending_queue if pid != project_id]
+            active_is_here = self._active_project_id == project_id or (
+                self._active_token is not None and self._active_token[0] == project_id
+            )
+            if active_is_here and self._active_token is not None:
+                active_token = self._active_token
             evs, renderers, procs = self._collect_project_targets_locked(
                 project_id, mark_interrupted=False
             )
@@ -1062,32 +1152,55 @@ class JobManager:
                 if pair is not None:
                     evs.append(pair[0])
                     renderers.append(pair[1])
-            # Инвалидируем текущий run_token, чтобы старый поток не мог перезаписать финальный статус или мешать новому resume
+            # Инвалидируем текущий run_token: поздние результаты старого
+            # воркера не должны перезаписывать новый статус/resume.
             self._run_tokens[project_id] = self._run_tokens.get(project_id, 0) + 1
+            if active_token is not None:
+                self._cancelled_tokens.add(active_token)
             snapshot = self._pending_ids_locked()
             self._cond.notify_all()
         self.db.sync_queue_orders(snapshot)
         self._kill_targets(evs, renderers, procs)
         log.info("[queue] cancel project_id=%s", project_id)
-        deadline = time.monotonic() + 1.5
+
+        if active_token is None:
+            proj = self.db.get_project(project_id)
+            if proj and proj["status"] not in NON_BLOCKING_STATUSES:
+                self.db.update_project(project_id, status="cancelled", stage="Отменено", queue_order=0)
+                return True
+            return False
+
+        proj = self.db.get_project(project_id)
+        if proj and proj["status"] not in NON_BLOCKING_STATUSES and proj["status"] != "cancelling":
+            self.db.update_project(project_id, status="cancelling", stage="Отмена…")
+        deadline = time.monotonic() + 2.0
         with self._cond:
-            while self._active_project_id == project_id:
+            while self._active_token == active_token:
                 rem = deadline - time.monotonic()
                 if rem <= 0:
-                    log.warning("[queue] cancelled project %s still held slot after 1.5s — releasing slot", project_id)
-                    self._active_project_id = None
-                    self._active_token = None
-                    self._cond.notify_all()
+                    # Воркер ещё жив: слот НЕ освобождаем, иначе можно
+                    # запустить второй рендер параллельно старому.
+                    log.warning(
+                        "[queue] cancelled project %s worker still alive after 2s — "
+                        "slot kept, status=cancelling",
+                        project_id,
+                    )
                     break
                 self._cond.wait(timeout=rem)
+            still_active = self._active_token == active_token
         proj = self.db.get_project(project_id)
-        if proj and proj["status"] not in NON_BLOCKING_STATUSES:
-            self.db.update_project(project_id, status="cancelled", stage="Отменено", queue_order=0)
+        if not proj:
+            return False
+        if proj["status"] == "cancelled":
             return True
-        return False
+        if proj["status"] in NON_BLOCKING_STATUSES:
+            return False
+        if not still_active:
+            self.db.update_project(project_id, status="cancelled", stage="Отменено", queue_order=0)
+        return True
 
     def _worker_loop(self) -> None:
-        while True:
+        while not self._stop_event.is_set():
             try:
                 with self._cond:
                     # Страховка: если слот остался от инвалидированного запуска,
@@ -1096,11 +1209,13 @@ class JobManager:
                         log.warning("[queue] stale slot at loop start pid=%s", self._active_token[0])
                         self._active_project_id = None
                         self._active_token = None
-                    while not self._pending_queue:
+                    while not self._pending_queue and not self._stop_event.is_set():
                         self._active_project_id = None
                         self._active_token = None
                         self._cond.notify_all()
-                        self._cond.wait()
+                        self._cond.wait(timeout=0.5)
+                    if self._stop_event.is_set():
+                        break
                     key = self._pending_queue.pop(0)
                     project_id, run_token = key
                     batch_payload = self._batch_rerender_payloads.pop(key, None)
@@ -1139,9 +1254,12 @@ class JobManager:
                         if self._active_token == (project_id, run_token):
                             self._active_project_id = None
                             self._active_token = None
+                        self._cancelled_tokens.discard((project_id, run_token))
                         log.info("[queue] slot_released project_id=%s token=%s pending=%d", project_id, run_token, len(self._pending_queue))
                         self._cond.notify_all()
             except BaseException:
+                if self._stop_event.is_set():
+                    break
                 log.exception("Критическое исключение в цикле очереди studio-proj, продолжаю работу")
                 time.sleep(0.2)
 
@@ -1348,6 +1466,8 @@ class JobManager:
                     self.db.replace_project_clips(project_id, items)
 
             def on_clip_done(meta: dict, mp4_path: Path) -> None:
+                if is_stale():
+                    return
                 idx = int(meta["index"])
                 clip = self.db.get_clip_by_index(project_id, idx)
                 if not clip:
@@ -1422,12 +1542,38 @@ class JobManager:
             if not is_stale() and not cancel_event.is_set():
                 self._append_log(project_id, "Готово!")
                 self.db.update_project(project_id, status="ready", stage="Готово", progress=1.0, queue_order=0)
+            elif is_stale():
+                # Воркер завершился штатно уже после отмены: если cancel_project
+                # не дождался освобождения слота, фиксируем cancelled здесь.
+                with self._cond:
+                    was_cancel_requested = key in self._cancelled_tokens
+                if was_cancel_requested:
+                    cur_proj = self.db.get_project(project_id)
+                    if cur_proj and cur_proj.get("status") == "cancelling":
+                        self._append_log(project_id, "Задача отменена.")
+                        self.db.update_project(
+                            project_id,
+                            status="cancelled",
+                            stage="Отменено",
+                            queue_order=0,
+                        )
         except (CancelledError, DownloadCancelled):
             with self._cond:
                 interrupted = key in self._interrupt_requested
                 self._interrupt_requested.discard(key)
                 stale = self._run_tokens.get(project_id) != run_token
+                was_cancel_requested = key in self._cancelled_tokens
             if stale:
+                if was_cancel_requested:
+                    cur_proj = self.db.get_project(project_id)
+                    if cur_proj and cur_proj.get("status") == "cancelling":
+                        self._append_log(project_id, "Задача отменена.")
+                        self.db.update_project(
+                            project_id,
+                            status="cancelled",
+                            stage="Отменено",
+                            queue_order=0,
+                        )
                 log.info("[%s] Старая отменённая задача (token=%s) завершена без перезаписи нового запуска", project_id, run_token)
             elif interrupted:
                 self._append_log(project_id, "Задача приостановлена — чекпоинт сохранён, можно продолжить.")
@@ -1447,8 +1593,19 @@ class JobManager:
                 interrupted = key in self._interrupt_requested
                 self._interrupt_requested.discard(key)
                 stale = self._run_tokens.get(project_id) != run_token
+                was_cancel_requested = key in self._cancelled_tokens
             if stale:
-                log.info("[%s] Старый запуск (token=%s) завершился ошибкой после перезапуска — игнорирую", project_id, run_token)
+                if was_cancel_requested:
+                    cur_proj = self.db.get_project(project_id)
+                    if cur_proj and cur_proj.get("status") == "cancelling":
+                        self._append_log(project_id, "Задача отменена.")
+                        self.db.update_project(
+                            project_id,
+                            status="cancelled",
+                            stage="Отменено",
+                            queue_order=0,
+                        )
+                log.info("[%s] Старый запуск (token=%s) завершился после перезапуска — игнорирую", project_id, run_token)
             elif interrupted:
                 self._append_log(project_id, "Задача приостановлена — чекпоинт сохранён, можно продолжить.")
                 self.db.update_project(
@@ -1992,6 +2149,7 @@ class JobManager:
                 restored = _cut_range(path)
                 cp_state = dict(proj.get("checkpoint") or {})
                 cp_state["range_trimmed"] = True
+                cp_state["media_timeline"] = "section_local"
                 self.db.update_project(proj["id"], checkpoint=cp_state, source_media_path=str(restored))
                 return restored
             return path
@@ -2046,7 +2204,8 @@ class JobManager:
         job_cfg = build_job_config(src_url_or_path, proj.get("config") or {}, sysinfo, _project_out_dir(proj))
         section_range = None
         if range_start is not None:
-            section_range = (range_start, range_end if range_end is not None else range_start + 1_000_000_000.0)
+            section_range = (range_start, range_end)
+        source_timeline = "full_source"
         restored: Path | None = None
         try:
             try:
@@ -2059,6 +2218,7 @@ class JobManager:
                     max_quality=job_cfg.max_quality,
                     section_range=section_range,
                 )
+                source_timeline = "section_local" if section_range is not None else "full_source"
             except DownloadCancelled:
                 raise
             except Exception as exc:
@@ -2078,15 +2238,31 @@ class JobManager:
                     use_cache=False,
                 )
                 restored = _cut_range(restored, "restored_full_range.mp4")
+                source_timeline = "section_local"
             if range_start is not None and range_end is not None and restored.is_file():
                 expected = max(0.1, range_end - range_start)
                 actual = splitter.probe_duration(sysinfo.ffprobe, restored)
                 if actual > expected + 30.0:
-                    self._append_log(
-                        proj["id"],
-                        "yt-dlp вернул полный источник вместо диапазона — обрезаю локально.",
-                    )
-                    restored = _cut_range(restored, "restored_full_range.mp4")
+                    if source_timeline == "section_local":
+                        self._append_log(
+                            proj["id"],
+                            "yt-dlp вернул секцию длиннее диапазона — обрезаю от 0 локально.",
+                        )
+                        restored = downloader.cut_local_section(
+                            restored,
+                            dl_temp / "restored_section_trim.mp4",
+                            0.0,
+                            expected,
+                            Path(sysinfo.ffmpeg).parent,
+                            cancel_event=cancel_event,
+                        )
+                    else:
+                        self._append_log(
+                            proj["id"],
+                            "yt-dlp вернул полный источник вместо диапазона — обрезаю локально.",
+                        )
+                        restored = _cut_range(restored, "restored_full_range.mp4")
+                    source_timeline = "section_local"
             if restored.is_relative_to(dl_temp):
                 target = work_dir / "restored_source.mp4"
                 target.unlink(missing_ok=True)
@@ -2099,6 +2275,7 @@ class JobManager:
         if range_start is not None:
             cp_state = dict(proj.get("checkpoint") or {})
             cp_state["range_trimmed"] = True
+            cp_state["media_timeline"] = source_timeline
             self.db.update_project(proj["id"], checkpoint=cp_state)
         cache_key = source_cache.canonical_source_key(src_url_or_path)
         self.db.update_project(

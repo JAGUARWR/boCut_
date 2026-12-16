@@ -19,7 +19,7 @@ import {
 import { api } from "../api";
 import type { AssetsInfo, Clip, ClipWord, StudioConfig } from "../types";
 import { isProfaneRu } from "../utils/profanity";
-import { EMPTY_RETENTION, isRetentionMode, normalizeStudioConfig } from "../utils/configNorm";
+import { EMPTY_RETENTION, isRetentionMode, normalizeStudioConfig, retentionValidationError } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
@@ -352,6 +352,10 @@ export const ClipEditorModal: React.FC<Props> = ({
     }
     return merged;
   }, [safeGlobal, overrides]);
+  const retentionError = useMemo(
+    () => retentionValidationError(previewConfig),
+    [previewConfig]
+  );
 
   const uploadOverlayFile = useCallback(
     async (file: File) => {
@@ -455,6 +459,10 @@ export const ClipEditorModal: React.FC<Props> = ({
 
   const handleSave = async (rerender: boolean) => {
     if (!clipId) return;
+    if (retentionError) {
+      setError(retentionError);
+      return;
+    }
     if (endSec - startSec < 1.0) {
       setError("Длительность клипа должна быть минимум 1 секунда.");
       return;
@@ -716,11 +724,10 @@ export const ClipEditorModal: React.FC<Props> = ({
                       value={String(overrides.crop_mode ?? globalConfig.crop_mode)}
                       onChange={(e) => {
                         const mode = e.target.value as StudioConfig["crop_mode"];
-                        setOverrides((prev) => ({
-                          ...prev,
-                          crop_mode: mode,
-                          ...(isRetentionMode(mode) ? {} : EMPTY_RETENTION),
-                        }));
+                        const patch: Partial<StudioConfig> = isRetentionMode(mode)
+                          ? { crop_mode: mode, retention_enabled: true }
+                          : { crop_mode: mode, ...EMPTY_RETENTION };
+                        setOverrides((prev) => ({ ...prev, ...patch }));
                         if (!isRetentionMode(mode)) setPreviewRetention("");
                       }}
                       className="w-full px-2 py-1.5 rounded-lg bg-[#111113] border border-white/[0.07] text-[13px] text-slate-100"
@@ -1049,6 +1056,12 @@ export const ClipEditorModal: React.FC<Props> = ({
                     />
                   );
                 })()}
+
+                {retentionError && (
+                  <div className="rounded-xl border border-[#E57373]/35 bg-[#18181B] px-3 py-2 text-[13px] text-[#E57373] leading-relaxed">
+                    {retentionError}
+                  </div>
+                )}
 
                 {isRetentionMode(String(overrides.crop_mode ?? globalConfig.crop_mode)) &&
                   String(overrides.crop_mode ?? globalConfig.crop_mode) !== "full_retention" &&
@@ -1429,7 +1442,7 @@ export const ClipEditorModal: React.FC<Props> = ({
             {onApplyToAll && (
               <button
                 type="button"
-                disabled={saving || loading}
+                disabled={saving || loading || Boolean(retentionError)}
                 onClick={async () => {
                   setSaving(true);
                   setError("");
@@ -1458,7 +1471,7 @@ export const ClipEditorModal: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              disabled={saving || loading}
+              disabled={saving || loading || Boolean(retentionError)}
               onClick={() => handleSave(false)}
               className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-[#1B2235] hover:bg-[#252E47] border border-[#2F3A56] text-slate-100 disabled:opacity-40 flex items-center gap-1.5 transition"
             >
@@ -1467,7 +1480,7 @@ export const ClipEditorModal: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              disabled={saving || loading}
+              disabled={saving || loading || Boolean(retentionError)}
               onClick={() => handleSave(true)}
               className="px-4 py-1.5 rounded-lg text-[13px] font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 text-[#09090B] flex items-center gap-1.5 transition"
             >

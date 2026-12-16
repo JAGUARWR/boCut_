@@ -1,7 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import { authHeaders } from "../api";
 import type { AssetsInfo, StudioConfig } from "../types";
-import { hasRetentionSelection, isRetentionMode, safeNum } from "../utils/configNorm";
+import {
+  estimateTextBlockHeight,
+  hasRetentionSelection,
+  isRetentionMode,
+  safeHookYPct,
+  safeNum,
+  safeSubtitleMarginV,
+} from "../utils/configNorm";
 
 interface Props {
   config: StudioConfig;
@@ -129,7 +136,15 @@ export const ClipLivePreview: React.FC<Props> = ({
     };
   })();
 
-  const marginV = Math.max(40, Math.min(900, Number(config.sub_margin_v ?? 400)));
+  const subFontSize = Number(config.sub_size || (config.sub_style === "Караоке" ? 96 : 72));
+  const baseMarginV = Math.max(40, Math.min(1800, Number(config.sub_margin_v ?? 400)));
+  const webcamLockedPreview = isSplitCam && Boolean(config.webcam_locked);
+  const marginV = safeSubtitleMarginV(config.crop_mode, baseMarginV, {
+    camPct: config.cam_pct,
+    webcamLocked: webcamLockedPreview,
+    hasRetention,
+    fontSize: subFontSize,
+  });
   const previewFontPx = Math.max(11, Math.min(22, Math.round((Number(config.sub_size || 96) / 96) * 15)));
 
   const sampleWords = config.sub_caps
@@ -397,10 +412,17 @@ export const ClipLivePreview: React.FC<Props> = ({
   };
 
   const hookXPct = Math.max(10, Math.min(90, safeNum(config.hook_x_pct, 50)));
-  const hookYPct = Math.max(
+  const hookBaseFont = config.hook_font_size ?? config.hook_size;
+  const rawHookYPct = Math.max(
     8,
     Math.min(88, safeNum(config.hook_y_pct, (Math.max(0, Math.min(1600, safeNum(config.hook_y, 384))) / 1920) * 100))
   );
+  const hookYPct = safeHookYPct(config.crop_mode, rawHookYPct, {
+    camPct: config.cam_pct,
+    webcamLocked: webcamLockedPreview,
+    hasRetention,
+    hookFontSize: hookBaseFont,
+  });
   const hookFontPx = Math.max(10, Math.round((safeNum(config.hook_font_size ?? config.hook_size, 58) / 1080) * (compact ? 210 : 260)));
   const hookBgStyle = config.hook_bg_style || "dark_box";
   const hookBgOpacity = Math.max(0, Math.min(1, safeNum(config.hook_bg_opacity, 0.75)));
@@ -425,7 +447,9 @@ export const ClipLivePreview: React.FC<Props> = ({
   };
 
   // Позиция субтитров: ручная (subtitle_y_pct) или авто по MarginV текущей раскладки.
-  const autoSubPct = Math.max(6, Math.min(92, ((1920 - marginV) / 1920) * 100));
+  // Для ASS с an2 центр текстового блока = H - MarginV - blockHeight/2.
+  const subBlockH = estimateTextBlockHeight(subFontSize, 2);
+  const autoSubPct = Math.max(6, Math.min(92, ((1920 - marginV - subBlockH / 2) / 1920) * 100));
   const subtitleYPct =
     config.subtitle_y_pct == null
       ? autoSubPct
@@ -786,7 +810,10 @@ export const ClipLivePreview: React.FC<Props> = ({
                     className="absolute inset-0 w-full h-full object-cover blur-2xl brightness-75 scale-110 pointer-events-none"
                   />
                   <div className="absolute inset-0 flex items-center justify-center">
-                    <div className="relative w-full max-h-[62%] aspect-video overflow-hidden rounded-md border border-white/10">
+                    <div
+                      style={{ height: `${(1200 / 1920) * 100}%` }}
+                      className="relative w-full overflow-hidden rounded-md border border-white/10"
+                    >
                       {splitHasWebcam && camCropStyle ? (
                         <video
                           ref={videoRef}

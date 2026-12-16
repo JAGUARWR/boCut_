@@ -53,7 +53,9 @@ from studio.server import scheduler, streamers
 from studio.server.config_bridge import (
     default_studio_config,
     get_masked_settings,
+    merge_studio_config,
     save_settings_payload,
+    validate_retention_config,
 )
 from studio.server.db import StudioDB
 from studio.server.jobs import JobManager, sanitize_diagnostic_text
@@ -301,6 +303,8 @@ def _schedule_process_exit(app: FastAPI, delay: float = 0.8) -> None:
 
     def _do_exit() -> None:
         callback = getattr(app.state, "shutdown_cb", None)
+        if not callable(callback):
+            callback = getattr(app.state, "shutdown_services", None)
         if callable(callback):
             done = threading.Event()
 
@@ -314,8 +318,10 @@ def _schedule_process_exit(app: FastAPI, delay: float = 0.8) -> None:
 
             worker = threading.Thread(target=_run_callback, daemon=True, name="bocut-update-exit")
             worker.start()
-            done.wait(timeout=2.5)
-        # Штатный webview/uvicorn может зависнуть в трее — выходим принудительно.
+            if not done.wait(timeout=8.0):
+                log.warning("Мягкое завершение не уложилось в 8 с — завершаю процесс принудительно")
+        # Штатный webview/uvicorn может зависнуть в трее — выходим принудительно
+        # только после остановки сервисов и WAL-checkpoint БД.
         os._exit(0)
 
     timer = threading.Timer(delay, _do_exit)
@@ -354,6 +360,43 @@ def create_app(
         if raw_port.isdigit() and int(raw_port) > 0:
             eff_port = int(raw_port)
 
+    def _shutdown_services() -> None:
+        """Штатно гасит фоновые сервисы, worker, экспортёр и чекпоинтит SQLite WAL."""
+        try:
+            poller.stop()
+        except Exception:
+            log.exception("shutdown: ошибка остановки streamer poller")
+        try:
+            if hasattr(exporter, "stop_all"):
+                exporter.stop_all(timeout=3.0)
+        except Exception:
+            log.exception("shutdown: ошибка остановки TgExporter")
+        try:
+            from studio.server import media_loader
+
+            media_loader.stop_all_downloads(wait_timeout=3.0)
+        except Exception:
+            log.exception("shutdown: ошибка остановки media_loader")
+        try:
+            if hasattr(manager, "stop_all_active_processes"):
+                manager.stop_all_active_processes()
+        except Exception:
+            log.exception("shutdown: ошибка остановки активных процессов")
+        try:
+            if hasattr(manager, "stop"):
+                stop_fn = manager.stop
+                if callable(stop_fn):
+                    stop_fn(timeout=5.0)
+        except Exception:
+            log.exception("shutdown: ошибка остановки JobManager")
+        try:
+            if hasattr(studio_db, "checkpoint"):
+                studio_db.checkpoint("TRUNCATE")
+            elif hasattr(studio_db, "close"):
+                studio_db.close()
+        except Exception:
+            log.exception("shutdown: ошибка checkpoint/close БД")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if sys.platform.startswith("win"):
@@ -388,23 +431,10 @@ def create_app(
         try:
             yield
         finally:
-            try:
-                poller.stop()
-            except Exception:
-                pass
-            if hasattr(manager, "stop_all_active_processes"):
-                try:
-                    manager.stop_all_active_processes()
-                except Exception:
-                    pass
-            try:
-                from studio.server import media_loader
-
-                media_loader.stop_all_downloads()
-            except Exception:
-                pass
+            _shutdown_services()
 
     app = FastAPI(title="boCut Studio API", version=runtime.APP_VERSION, lifespan=lifespan)
+    app.state.shutdown_services = _shutdown_services
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
@@ -561,6 +591,25 @@ def create_app(
         out.setdefault("blocking_job", None)
         return out
 
+    def _validate_retention_or_400(cfg: dict) -> None:
+        try:
+            validate_retention_config(cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _effective_clip_config(
+        clip: dict,
+        proj: dict | None,
+        extra_overrides: dict[str, Any] | None = None,
+    ) -> dict:
+        base = dict((proj or {}).get("config") or {})
+        ov = dict(clip.get("overrides") or {})
+        if extra_overrides:
+            for k, v in extra_overrides.items():
+                if v is not None or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end"):
+                    ov[k] = v
+        return merge_studio_config(base, ov)
+
     @app.get("/api/jobs")
     @app.get("/api/projects")
     def list_projects() -> dict:
@@ -597,8 +646,8 @@ def create_app(
         if not src:
             raise HTTPException(status_code=400, detail="Укажите ссылку или путь к видеофайлу")
         is_url = src.lower().startswith(("http://", "https://"))
-        cfg = dict(default_studio_config())
-        cfg.update(req.config or {})
+        cfg = merge_studio_config({}, req.config or {})
+        _validate_retention_or_400(cfg)
         try:
             time_range.normalize_time_range(cfg.get("range_start"), cfg.get("range_end"))
         except ValueError as exc:
@@ -745,6 +794,10 @@ def create_app(
             raise HTTPException(status_code=404, detail="Проект не найден")
         clip_ids = req.clip_ids if req is not None else None
         overrides = req.overrides if req is not None else {}
+        proj = studio_db.get_project(project_id) or {}
+        _validate_retention_or_400(
+            merge_studio_config(proj.get("config") or {}, overrides)
+        )
         try:
             batch = manager.start_batch_rerender(
                 project_id,
@@ -1222,6 +1275,11 @@ def create_app(
         clip = studio_db.get_clip(clip_id)
         if not clip:
             raise HTTPException(status_code=404, detail="Клип не найден")
+        if req.overrides is not None:
+            proj = studio_db.get_project(clip["project_id"])
+            _validate_retention_or_400(
+                _effective_clip_config(clip, proj, req.overrides)
+            )
         updated = _apply_clip_patch(
             clip,
             title=req.title,
@@ -1286,6 +1344,10 @@ def create_app(
         clip = studio_db.get_clip(clip_id)
         if not clip:
             raise HTTPException(status_code=404, detail="Клип не найден")
+        proj = studio_db.get_project(clip["project_id"])
+        _validate_retention_or_400(
+            _effective_clip_config(clip, proj, req.overrides or {})
+        )
         words_payload = req.words
         if words_payload is None and req.custom_subtitles is not None:
             # Преобразуем редактируемые фразы [{ text, start, end }] в список слов для .ass
@@ -1987,9 +2049,22 @@ def create_app(
     # --------------------------------------------------------------- updates
     def _jobs_busy() -> bool:
         try:
-            if hasattr(manager, "is_busy"):
-                return bool(manager.is_busy())
-            return getattr(manager, "_active_project_id", None) is not None
+            busy = bool(manager.is_busy()) if hasattr(manager, "is_busy") else (
+                getattr(manager, "_active_project_id", None) is not None
+            )
+            if not busy and hasattr(exporter, "has_active_jobs"):
+                try:
+                    busy = bool(exporter.has_active_jobs())
+                except Exception:
+                    busy = False
+            if not busy:
+                try:
+                    from studio.server import media_loader
+
+                    busy = bool(media_loader.has_active_downloads())
+                except Exception:
+                    busy = False
+            return busy
         except Exception:
             return False
 

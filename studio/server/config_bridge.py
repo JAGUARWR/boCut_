@@ -182,25 +182,40 @@ DEFAULT_SUB_MODEL = "small"
 RETENTION_KEYS = ("retention_enabled", "retention_preset", "retention_video", "retention_videos")
 
 
-def _normalize_retention(cfg: dict) -> dict:
+def _normalize_retention(
+    cfg: dict,
+    *,
+    explicit_enabled: bool | None = None,
+) -> dict:
     """Согласует поля залипалки; явное выключение важнее автоподстановки.
 
     Если пользователь выключил залипалку (`retention_enabled: False`), все
-    три поля очищаются и дефолтный стиль НЕ подставляется. Иначе для
-    «Фулл + Залипалка» без выбора оставляем базовый стиль, чтобы низ кадра
-    не был пустым.
+    три поля очищаются и дефолтный стиль НЕ подставляется. Для
+    «Фулл + Залипалка» без явного выбора оставляем базовый стиль, чтобы низ
+    кадра не был пустым. Для webcam_retention без источника валидация позже
+    вернёт понятную ошибку вместо молчаливого blur-фолбэка.
     """
     enabled = _as_bool(cfg.get("retention_enabled"), False)
     crop_mode = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
-    if crop_mode == "webcam_retention":
-        # Режим без залипалки не имеет смысла — включаем её принудительно.
-        enabled = True
-    cfg["retention_enabled"] = bool(enabled)
     raw = cfg.get("retention_videos")
     videos = [str(v).strip() for v in raw if str(v or "").strip()] if isinstance(raw, (list, tuple)) else []
-    preset = str(cfg.get("retention_preset") or "").strip()
-    if preset not in retention_bg.RETENTION_PRESET_IDS:
-        preset = ""
+    preset_raw = str(cfg.get("retention_preset") or "").strip()
+    preset = preset_raw if preset_raw in retention_bg.RETENTION_PRESET_IDS else ""
+    single_raw = cfg.get("retention_video")
+    single = str(single_raw).strip() if single_raw is not None else ""
+    has_explicit_source = bool(videos or preset_raw or (single and single != "random"))
+    if crop_mode == "webcam_retention":
+        # Режим «вебка + залипалка» всегда требует/включает залипалку;
+        # отсутствие источника ловит validate_retention_config.
+        enabled = True
+    elif (
+        crop_mode == "full_retention"
+        and explicit_enabled is None
+        and has_explicit_source
+    ):
+        # Старые проекты могли не хранить retention_enabled, но иметь выбор.
+        enabled = True
+    cfg["retention_enabled"] = bool(enabled)
     if cfg.get("retention_video") is None:
         # None в overrides = «стереть» (снятие одиночного выбора в UI).
         cfg["retention_video"] = ""
@@ -210,14 +225,83 @@ def _normalize_retention(cfg: dict) -> dict:
         cfg["retention_video"] = ""
         return cfg
     if crop_mode in ("full_retention", "webcam_retention") and not videos:
-        preset = preset or DEFAULT_RETENTION_PRESET
-        videos = [preset]
+        if crop_mode == "full_retention" and not preset_raw:
+            preset = DEFAULT_RETENTION_PRESET
+            videos = [preset]
+        elif preset:
+            videos = [preset]
     cfg["retention_preset"] = preset
     cfg["retention_videos"] = videos
     return cfg
 
 
-def _normalize_config_types(cfg: dict) -> dict:
+def validate_retention_config(cfg: dict, *, check_files: bool = True) -> None:
+    """Проверяет, что retention-режим имеет реальный источник залипалки.
+
+    Вызывается из build_job_config и API-эндпоинтов (там ValueError -> HTTP 400).
+    """
+    mode = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
+    if mode not in ("webcam_retention", "full_retention"):
+        return
+    label = "Вебка + залипалка" if mode == "webcam_retention" else "Фулл + залипалка"
+    if not bool(_as_bool(cfg.get("retention_enabled"), False)):
+        raise ValueError(
+            f"Режим «{label}» требует включённой залипалки: выберите встроенный "
+            "стиль или загруженный ролик залипалки."
+        )
+    raw_videos = cfg.get("retention_videos")
+    videos = (
+        [str(v).strip() for v in raw_videos if str(v or "").strip()]
+        if isinstance(raw_videos, (list, tuple))
+        else []
+    )
+    preset = str(cfg.get("retention_preset") or "").strip()
+    single = str(cfg.get("retention_video") or "").strip()
+    valid_count = 0
+    missing: list[str] = []
+    for name in videos:
+        if (
+            name in retention_bg.RETENTION_PRESET_IDS
+            or not check_files
+            or paths.resolve_retention_path(name) is not None
+        ):
+            valid_count += 1
+        else:
+            missing.append(name)
+    if preset:
+        if (
+            preset in retention_bg.RETENTION_PRESET_IDS
+            or not check_files
+            or paths.resolve_retention_path(preset) is not None
+        ):
+            valid_count += 1
+        else:
+            missing.append(preset)
+    if single:
+        if single == "random":
+            if not check_files or paths.scan_retentions():
+                valid_count += 1
+            else:
+                missing.append("random")
+        elif (
+            single in retention_bg.RETENTION_PRESET_IDS
+            or not check_files
+            or paths.resolve_retention_path(single) is not None
+        ):
+            valid_count += 1
+        else:
+            missing.append(single)
+    if valid_count <= 0:
+        detail = ", ".join(dict.fromkeys(missing))
+        raise ValueError(
+            f"Для режима «{label}» выберите встроенный стиль или загруженный "
+            "ролик залипалки"
+            + (f" (не найдено: {detail})" if detail else "")
+            + "."
+        )
+
+
+def _normalize_config_types(cfg: dict, *, explicit_retention_enabled: bool | None = None) -> dict:
     """Мягкая нормализация типов старых пресетов (аудит M-10).
 
     Тип берётся из default_studio_config(): bool -> честный разбор строк,
@@ -253,15 +337,18 @@ def _normalize_config_types(cfg: dict) -> dict:
         parsed = _as_float(raw_sub_y, None)
         cfg["subtitle_y_pct"] = None if parsed is None else max(10.0, min(92.0, parsed))
 
-    return _normalize_retention(cfg)
+    return _normalize_retention(cfg, explicit_enabled=explicit_retention_enabled)
 
 
 def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dict:
     cfg = default_studio_config()
+    explicit_retention_enabled: bool | None = None
     if base:
         for k, v in base.items():
             if v is not None:
                 cfg[k] = v
+        if base.get("retention_enabled") is not None:
+            explicit_retention_enabled = _as_bool(base.get("retention_enabled"), False)
     if overrides:
         for k, v in overrides.items():
             # None для полей залипалки = явная очистка (снятие галочки в UI),
@@ -272,7 +359,9 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
                 or k in RETENTION_KEYS
             ):
                 cfg[k] = v
-    return _normalize_config_types(cfg)
+        if overrides.get("retention_enabled") is not None:
+            explicit_retention_enabled = _as_bool(overrides.get("retention_enabled"), False)
+    return _normalize_config_types(cfg, explicit_retention_enabled=explicit_retention_enabled)
 
 
 def banners_dir() -> Path:
@@ -395,6 +484,10 @@ def build_job_config(
     crop_mode_raw = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
     if is_movies and crop_mode_raw in ("split", "webcam_retention", "webcam_blur"):
         crop_mode_raw = "blur"
+    validate_cfg = dict(cfg)
+    validate_cfg["crop_mode"] = crop_mode_raw
+    validate_cfg["layout"] = None
+    validate_retention_config(validate_cfg)
     try:
         range_start, range_end = time_range.normalize_time_range(
             cfg.get("range_start"), cfg.get("range_end")

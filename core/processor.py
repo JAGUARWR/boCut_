@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -538,6 +539,167 @@ def full_retention_heights(retention_height_pct: int = 50) -> tuple[int, int]:
     return top_h, bot_h
 
 
+_ASCII_CACHE_LOCK = threading.Lock()
+_WEBCAM_BLUR_FG_HEIGHT = 1200
+_SAFE_ZONE_GAP = 16
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> bool:
+    """Копирует файл в кэш через уникальный temp и атомарный replace."""
+    if not src.is_file():
+        return False
+    try:
+        if dst.is_file() and dst.stat().st_size == src.stat().st_size:
+            return True
+    except OSError:
+        pass
+    tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+        return True
+    except OSError:
+        safe_unlink(tmp)
+        return False
+
+
+def _estimate_text_block_height(font_size: int | float | None, lines: int = 2) -> int:
+    try:
+        size = max(12, int(round(float(font_size or 72))))
+    except (TypeError, ValueError):
+        size = 72
+    return int(round(size * 1.25 * max(1, int(lines))))
+
+
+def retention_is_configured(
+    retention_enabled: bool,
+    preset: str | None,
+    videos: list[str] | tuple[str, ...] | None,
+    video: str | None,
+) -> bool:
+    if not retention_enabled:
+        return False
+    if str(preset or "").strip():
+        return True
+    if any(str(v or "").strip() for v in (videos or [])):
+        return True
+    raw_video = str(video or "").strip()
+    return bool(raw_video and raw_video != "random")
+
+
+def webcam_layout_zones(
+    crop_mode: str | None,
+    split: SplitSettings | None = None,
+    *,
+    retention_video: bool = False,
+) -> dict[str, object]:
+    """Возвращает геометрию вебки и безопасные зоны текста в шкале 1080x1920.
+
+    webcam_blur (и webcam_retention без валидной залипалки) вставляет
+    foreground 1080x1200 по центру кадра: y 360..1560. Для webcam_retention
+    с залипалкой зона вебки sits сверху: 0..h_cam, а залипалка снизу.
+    """
+    mode = str(crop_mode or "")
+    has_retention = bool(retention_video)
+    webcam: tuple[int, int] | None = None
+    if mode == "webcam_retention" and has_retention:
+        if split is not None and split.region_locked:
+            h_cam, _h_bot = split_heights(split.cam_pct)
+            webcam = (0, h_cam)
+    elif mode == "webcam_blur" or (mode == "webcam_retention" and not has_retention):
+        if split is not None and split.region_locked:
+            top = (HEIGHT - _WEBCAM_BLUR_FG_HEIGHT) // 2
+            webcam = (top, top + _WEBCAM_BLUR_FG_HEIGHT)
+    if webcam is None:
+        return {
+            "webcam": None,
+            "subtitle_zone": (0, HEIGHT),
+            "hook_zones": ((0, HEIGHT),),
+        }
+    top, bottom = webcam
+    if top <= 0:
+        zones = ((bottom, HEIGHT),)
+    else:
+        zones = ((0, top), (bottom, HEIGHT))
+    return {
+        "webcam": webcam,
+        "subtitle_zone": (bottom, HEIGHT),
+        "hook_zones": zones,
+    }
+
+
+def safe_subtitle_margin_v(
+    crop_mode: str | None,
+    base_margin_v: int,
+    *,
+    split: SplitSettings | None = None,
+    retention_video: bool = False,
+    font_size: int | float | None = 72,
+    lines: int = 2,
+) -> int:
+    """Не даёт дефолтному MarginV=400 налезть на вебку в webcam-режимах.
+
+    Для webcam_blur текст должен поместиться в нижнюю полосу под вебкой,
+    для webcam_retention с залипалкой — не подниматься выше нижней границы
+    верхней зоны вебки. Возвращает безопасное значение MarginV (>= 40).
+    """
+    try:
+        base = max(40, int(base_margin_v))
+    except (TypeError, ValueError):
+        base = 400
+    zones = webcam_layout_zones(
+        crop_mode, split, retention_video=bool(retention_video)
+    )
+    webcam = zones.get("webcam")
+    if not isinstance(webcam, tuple):
+        return base
+    _top, bottom = int(webcam[0]), int(webcam[1])
+    free_h = HEIGHT - bottom
+    if free_h <= 0:
+        return base
+    block_h = _estimate_text_block_height(font_size, lines=lines)
+    safe_max = max(40, free_h - block_h - _SAFE_ZONE_GAP)
+    return max(40, min(base, safe_max))
+
+
+def safe_hook_y_position(
+    crop_mode: str | None,
+    y_px: int | float | None,
+    *,
+    hook_font_size: int | float | None = 58,
+    split: SplitSettings | None = None,
+    retention_video: bool = False,
+) -> int:
+    """Сдвигает центр хука в свободную зону, если он попадает на вебку."""
+    try:
+        y = float(y_px if y_px is not None else 220.0)
+    except (TypeError, ValueError):
+        y = 220.0
+    zones = webcam_layout_zones(
+        crop_mode, split, retention_video=bool(retention_video)
+    )
+    webcam = zones.get("webcam")
+    if not isinstance(webcam, tuple):
+        return int(round(y))
+    top, bottom = int(webcam[0]), int(webcam[1])
+    half = _estimate_text_block_height(hook_font_size, lines=3) / 2.0
+    gap = _SAFE_ZONE_GAP
+    # Уже не пересекает прямоугольник вебки (с запасом).
+    if y + half <= top - gap or y - half >= bottom + gap:
+        return int(round(max(half, min(HEIGHT - half, y))))
+    above = top - gap - half
+    below = bottom + gap + half
+    candidates: list[float] = []
+    if above - half >= gap:
+        candidates.append(above)
+    if below + half <= HEIGHT - gap:
+        candidates.append(below)
+    if not candidates:
+        return int(round(max(half, min(HEIGHT - half, y))))
+    chosen = min(candidates, key=lambda c: abs(c - y))
+    return int(round(max(half, min(HEIGHT - half, chosen))))
+
+
 def _prepare_ascii_retention(ret_path: Path | str | None) -> Path | str | None:
     """Возвращает ASCII-совместимый путь к видео-залипалке для FFmpeg."""
     if not ret_path:
@@ -556,9 +718,10 @@ def _prepare_ascii_retention(ret_path: Path | str | None) -> Path | str | None:
     import hashlib
     digest = hashlib.md5(key).hexdigest()[:10]
     dst = cache_dir / f"ret_{digest}{p.suffix or '.mp4'}"
-    if not dst.is_file() and p.is_file():
-        shutil.copy2(p, dst)
-    return dst if dst.is_file() else ret_path
+    with _ASCII_CACHE_LOCK:
+        if p.is_file() and not dst.is_file():
+            _atomic_copy_file(p, dst)
+        return dst if dst.is_file() else ret_path
 
 
 def resolve_retention_videos_pool(
@@ -973,14 +1136,18 @@ def _safe_ascii_fonts_dir(fonts_dir: Path | str | None) -> Path | str | None:
     cache_fonts.mkdir(parents=True, exist_ok=True)
     src_dir = Path(raw)
     if src_dir.is_dir():
-        for f in src_dir.iterdir():
-            if f.is_file() and f.suffix.lower() in {".ttf", ".otf", ".ttc"}:
+        with _ASCII_CACHE_LOCK:
+            for f in src_dir.iterdir():
+                if not (f.is_file() and f.suffix.lower() in {".ttf", ".otf", ".ttc"}):
+                    continue
                 dst = cache_fonts / f.name
-                if not dst.is_file():
+                if dst.is_file():
                     try:
-                        shutil.copy2(f, dst)
+                        if dst.stat().st_size == f.stat().st_size:
+                            continue
                     except OSError:
                         pass
+                _atomic_copy_file(f, dst)
     return cache_fonts
 
 

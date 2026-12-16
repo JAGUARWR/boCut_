@@ -102,22 +102,19 @@ class TestConfigBridgeRetentionReset(unittest.TestCase):
 
 
 class TestBuildJobConfigRetentionReset(unittest.TestCase):
-    def test_disabled_drops_stale_values(self) -> None:
+    def test_disabled_full_retention_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            job = _job(
-                tmp,
-                {
-                    "crop_mode": "full_retention",
-                    "retention_preset": "ring_escape",
-                    "retention_videos": ["ring_escape"],
-                    "retention_enabled": False,
-                },
-            )
-        self.assertIsNone(job.retention_preset)
-        self.assertEqual(job.retention_videos, [])
-        self.assertEqual(job.retention_video, "")
-        self.assertFalse(job.retention_enabled)
+            with self.assertRaises(ValueError):
+                _job(
+                    tmp,
+                    {
+                        "crop_mode": "full_retention",
+                        "retention_preset": "ring_escape",
+                        "retention_videos": ["ring_escape"],
+                        "retention_enabled": False,
+                    },
+                )
 
     def test_preset_switch_to_auto_clears_retention(self) -> None:
         with tempfile.TemporaryDirectory() as td:
