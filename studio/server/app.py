@@ -10,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -55,6 +56,7 @@ from studio.server.config_bridge import (
     get_masked_settings,
     merge_studio_config,
     save_settings_payload,
+    validate_overlay_config,
     validate_retention_config,
 )
 from studio.server.db import StudioDB
@@ -64,6 +66,90 @@ from utils.system_check import PROJECT_ROOT, SystemCheckError, check_system, run
 
 log = logging.getLogger("studio.app")
 WEB_DIST_DIR = runtime.web_dist_dir()
+
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+MAX_OVERLAY_UPLOAD_BYTES = 15 * 1024 * 1024
+MAX_BANNER_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_RETENTION_UPLOAD_BYTES = 500 * 1024 * 1024
+OVERLAY_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+IMAGE_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+VIDEO_UPLOAD_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
+
+
+async def _stream_upload_to_temp(
+    file: UploadFile,
+    max_bytes: int,
+    *,
+    prefix: str = "upload_",
+) -> tuple[Path, int]:
+    """Читает UploadFile чанками в временный файл, жёстко проверяя лимит по ходу чтения."""
+    suffix = Path((file.filename or "").replace("\\", "/")).suffix.lower() or ".bin"
+    upload_dir = paths.TEMP_DIR / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    fd, raw_path = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=str(upload_dir))
+    tmp_path = Path(raw_path)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    limit_mb = max_bytes // (1024 * 1024)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Файл превышает лимит загрузки ({limit_mb} МБ).",
+                    )
+                fh.write(chunk)
+        if total <= 0:
+            raise HTTPException(status_code=400, detail="Пустой файл")
+        return tmp_path, total
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _validate_image_upload(path: Path) -> None:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            img.load()
+            if int(img.width) <= 0 or int(img.height) <= 0:
+                raise ValueError("нулевые размеры изображения")
+    except Exception as exc:
+        raise ValueError(f"Файл не является корректным изображением: {exc}") from exc
+
+
+def _validate_video_upload(path: Path) -> None:
+    try:
+        sysinfo = check_system()
+        ffprobe = str(sysinfo.ffprobe)
+        proc = run_hidden(
+            [
+                ffprobe, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+                str(path),
+            ],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=25.0,
+        )
+    except Exception as exc:
+        raise ValueError(f"Не удалось проверить видео через ffprobe: {exc}") from exc
+    if proc.returncode != 0 or "video" not in (proc.stdout or "").lower():
+        raise ValueError("Файл не является корректным видео (видеопоток не найден).")
+
+
+def _validate_uploaded_content(path: Path, suffix: str) -> None:
+    suffix = suffix.lower()
+    if suffix in IMAGE_UPLOAD_SUFFIXES:
+        _validate_image_upload(path)
+    elif suffix in VIDEO_UPLOAD_SUFFIXES:
+        _validate_video_upload(path)
+    else:
+        raise ValueError(f"Неподдерживаемый тип файла: {suffix or '?'}")
 
 
 class ProjectCreateReq(BaseModel):
@@ -597,6 +683,12 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    def _validate_overlay_or_400(cfg: dict) -> None:
+        try:
+            validate_overlay_config(cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     def _effective_clip_config(
         clip: dict,
         proj: dict | None,
@@ -648,6 +740,7 @@ def create_app(
         is_url = src.lower().startswith(("http://", "https://"))
         cfg = merge_studio_config({}, req.config or {})
         _validate_retention_or_400(cfg)
+        _validate_overlay_or_400(cfg)
         try:
             time_range.normalize_time_range(cfg.get("range_start"), cfg.get("range_end"))
         except ValueError as exc:
@@ -795,9 +888,9 @@ def create_app(
         clip_ids = req.clip_ids if req is not None else None
         overrides = req.overrides if req is not None else {}
         proj = studio_db.get_project(project_id) or {}
-        _validate_retention_or_400(
-            merge_studio_config(proj.get("config") or {}, overrides)
-        )
+        effective_cfg = merge_studio_config(proj.get("config") or {}, overrides)
+        _validate_retention_or_400(effective_cfg)
+        _validate_overlay_or_400(effective_cfg)
         try:
             batch = manager.start_batch_rerender(
                 project_id,
@@ -1199,6 +1292,11 @@ def create_app(
                 overlay_image_url = (
                     f"/api/media/clip-overlay/{clip_id}?v={int(overlay_file.stat().st_mtime)}"
                 )
+            else:
+                log.warning(
+                    "Картинка оверлея для клипа %s не найдена на диске: %s",
+                    clip_id, overlay_path,
+                )
         start_s = float(clip["start_sec"])
         end_s = float(clip["end_sec"])
         return {
@@ -1277,9 +1375,9 @@ def create_app(
             raise HTTPException(status_code=404, detail="Клип не найден")
         if req.overrides is not None:
             proj = studio_db.get_project(clip["project_id"])
-            _validate_retention_or_400(
-                _effective_clip_config(clip, proj, req.overrides)
-            )
+            effective_cfg = _effective_clip_config(clip, proj, req.overrides)
+            _validate_retention_or_400(effective_cfg)
+            _validate_overlay_or_400(effective_cfg)
         updated = _apply_clip_patch(
             clip,
             title=req.title,
@@ -1304,24 +1402,28 @@ def create_app(
         if not proj:
             raise HTTPException(status_code=404, detail="Проект не найден")
         suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in (".png", ".jpg", ".jpeg", ".webp"):
+        if suffix not in OVERLAY_UPLOAD_SUFFIXES:
             raise HTTPException(
                 status_code=400,
                 detail="Поддерживаются только PNG, JPG и WEBP",
             )
-        data = await file.read()
-        if not data:
-            raise HTTPException(status_code=400, detail="Пустой файл")
-        if len(data) > 15 * 1024 * 1024:
-            raise HTTPException(
-                status_code=400,
-                detail="Картинка больше 15 МБ. Уменьшите файл и попробуйте снова.",
-            )
-        proj_dir = paths.resolve_project_dir(str(proj.get("output_dir") or ""), project_id)
-        overlay_dir = proj_dir / "overlays"
-        overlay_dir.mkdir(parents=True, exist_ok=True)
-        dest = overlay_dir / f"clip_{Path(clip_id).name}{suffix}"
-        dest.write_bytes(data)
+        tmp_path, _total = await _stream_upload_to_temp(
+            file, MAX_OVERLAY_UPLOAD_BYTES, prefix="overlay_"
+        )
+        try:
+            try:
+                _validate_uploaded_content(tmp_path, suffix)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            proj_dir = paths.resolve_project_dir(str(proj.get("output_dir") or ""), project_id)
+            overlay_dir = proj_dir / "overlays"
+            overlay_dir.mkdir(parents=True, exist_ok=True)
+            dest = overlay_dir / f"clip_{Path(clip_id).name}{suffix}"
+            if dest.exists():
+                dest.unlink()
+            shutil.move(str(tmp_path), str(dest))
+        finally:
+            tmp_path.unlink(missing_ok=True)
         merged_ov = dict(clip.get("overrides") or {})
         merged_ov["overlay_image_path"] = str(dest)
         studio_db.update_clip(clip_id, overrides=merged_ov)
@@ -1345,9 +1447,9 @@ def create_app(
         if not clip:
             raise HTTPException(status_code=404, detail="Клип не найден")
         proj = studio_db.get_project(clip["project_id"])
-        _validate_retention_or_400(
-            _effective_clip_config(clip, proj, req.overrides or {})
-        )
+        effective_cfg = _effective_clip_config(clip, proj, req.overrides or {})
+        _validate_retention_or_400(effective_cfg)
+        _validate_overlay_or_400(effective_cfg)
         words_payload = req.words
         if words_payload is None and req.custom_subtitles is not None:
             # Преобразуем редактируемые фразы [{ text, start, end }] в список слов для .ass
@@ -1847,16 +1949,30 @@ def create_app(
 
     @app.post("/api/banners/upload")
     async def upload_banner(file: UploadFile = File(...)) -> dict:
-        data = await file.read()
+        original_name = file.filename or "banner.png"
+        suffix = Path(original_name.replace("\\", "/")).suffix.lower()
+        if suffix not in paths.BANNER_EXTENSIONS:
+            allowed = ", ".join(sorted(paths.BANNER_EXTENSIONS))
+            raise HTTPException(
+                status_code=400,
+                detail=f"Недопустимый формат файла '{suffix or '?'}'. Допустимо: {allowed}",
+            )
+        tmp_path, _total = await _stream_upload_to_temp(
+            file, MAX_BANNER_UPLOAD_BYTES, prefix="banner_"
+        )
         try:
-            saved = paths.save_uploaded_banner(file.filename or "banner.png", data)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            try:
+                _validate_uploaded_content(tmp_path, suffix)
+                saved = paths.save_uploaded_banner_file(tmp_path, original_name)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            tmp_path.unlink(missing_ok=True)
         banners = _enrich_banners(paths.scan_banners())
         uploaded = next((b for b in banners if b["name"] == saved.name), {
             "name": saved.name,
             "ext": saved.suffix.lower().lstrip("."),
-            "size": len(data),
+            "size": saved.stat().st_size if saved.is_file() else _total,
             "path": str(saved),
             "url": f"/api/media/banner/{saved.name}",
             "duration": 0.0,
@@ -1909,14 +2025,33 @@ def create_app(
         saved_names: list[str] = []
         errors: list[str] = []
         for up in incoming:
-            data = await up.read()
+            original_name = up.filename or "retention.mp4"
+            suffix = Path(original_name.replace("\\", "/")).suffix.lower()
+            if suffix not in paths.RETENTION_EXTENSIONS:
+                allowed = ", ".join(sorted(paths.RETENTION_EXTENSIONS))
+                errors.append(
+                    f"{original_name}: недопустимый формат '{suffix or '?'}'; допустимо: {allowed}"
+                )
+                continue
+            tmp_path: Path | None = None
             try:
-                saved = paths.save_uploaded_retention(up.filename or "retention.mp4", data)
+                tmp_path, _total = await _stream_upload_to_temp(
+                    up, MAX_RETENTION_UPLOAD_BYTES, prefix="retention_"
+                )
+                _validate_uploaded_content(tmp_path, suffix)
+                saved = paths.save_uploaded_retention_file(tmp_path, original_name)
                 saved_names.append(saved.name)
+            except HTTPException as exc:
+                if exc.status_code == 413:
+                    raise
+                errors.append(f"{up.filename or '?'}: {exc.detail}")
             except ValueError as exc:
-                errors.append(f"{up.filename or '?'}: {exc}")
+                errors.append(f"{original_name}: {exc}")
             except OSError as exc:
-                errors.append(f"{up.filename or '?'}: ошибка записи ({exc})")
+                errors.append(f"{original_name}: ошибка записи ({exc})")
+            finally:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
         if not saved_names:
             raise HTTPException(status_code=400, detail="; ".join(errors) or "Не удалось сохранить файлы")
 

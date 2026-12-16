@@ -1,6 +1,7 @@
 """Мост между JSON-конфигом Studio WYSIWYG, core.pipeline.JobConfig и .env."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
@@ -13,6 +14,8 @@ from utils import env_file
 
 _UNIQUIFY_MODES = ("off", "light", "light_no_zoom")
 _UI_SCALES = (0.8, 0.9, 1.0, 1.1, 1.2)
+OVERLAY_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+log = logging.getLogger("studio.config_bridge")
 
 
 def normalize_uniquify_mode(value: Any) -> str:
@@ -301,6 +304,55 @@ def validate_retention_config(cfg: dict, *, check_files: bool = True) -> None:
         )
 
 
+def validate_overlay_image_file(path: Path) -> None:
+    """Проверяет, что файл оверлей-картинки существует и декодируется Pillow."""
+    if not path.is_file():
+        log.warning("Картинка оверлея не найдена: %s", path)
+        raise ValueError(f"Картинка оверлея не найдена: {path}")
+    if path.suffix.lower() not in OVERLAY_IMAGE_SUFFIXES:
+        log.warning("Неподдерживаемый формат картинки оверлея: %s", path)
+        raise ValueError(
+            f"Неподдерживаемый формат картинки оверлея '{path.suffix.lower()}': "
+            "допустимы PNG, JPG и WEBP."
+        )
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            img.load()
+            if int(img.width) <= 0 or int(img.height) <= 0:
+                raise ValueError("нулевые размеры изображения")
+    except Exception as exc:
+        log.warning("Не удалось прочитать картинку оверлея %s: %s", path, exc)
+        raise ValueError(
+            f"Не удалось прочитать картинку оверлея: {path.name} ({exc})"
+        ) from exc
+
+
+def validate_overlay_config(cfg: dict, *, check_file: bool = True) -> None:
+    """Валидирует интервал показа оверлея и (опционально) его файл."""
+    raw_start = cfg.get("overlay_start")
+    raw_end = cfg.get("overlay_end")
+    start = None if raw_start in (None, "") else _as_float(raw_start, None)
+    end = None if raw_end in (None, "") else _as_float(raw_end, None)
+    if raw_start not in (None, "") and start is None:
+        raise ValueError("Некорректное время начала показа оверлея.")
+    if raw_end not in (None, "") and end is None:
+        raise ValueError("Некорректное время окончания показа оверлея.")
+    if start is not None and start < 0:
+        raise ValueError("Время начала показа оверлея не может быть отрицательным.")
+    if end is not None and end < 0:
+        raise ValueError("Время окончания показа оверлея не может быть отрицательным.")
+    if start is not None and end is not None and start >= end:
+        raise ValueError(
+            f"Время начала показа оверлея ({start:g} с) должно быть меньше "
+            f"времени окончания ({end:g} с)."
+        )
+    raw_path = str(cfg.get("overlay_image_path") or "").strip()
+    if raw_path and check_file:
+        validate_overlay_image_file(Path(raw_path))
+
+
 def _normalize_config_types(cfg: dict, *, explicit_retention_enabled: bool | None = None) -> dict:
     """Мягкая нормализация типов старых пресетов (аудит M-10).
 
@@ -488,6 +540,7 @@ def build_job_config(
     validate_cfg["crop_mode"] = crop_mode_raw
     validate_cfg["layout"] = None
     validate_retention_config(validate_cfg)
+    validate_overlay_config(validate_cfg)
     try:
         range_start, range_end = time_range.normalize_time_range(
             cfg.get("range_start"), cfg.get("range_end")

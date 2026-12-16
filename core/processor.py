@@ -8,6 +8,7 @@ on_clip_done; ошибка одного клипа не валит осталь�
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import random
@@ -30,6 +31,8 @@ from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
+_logger = logging.getLogger("core.processor")
+_OVERLAY_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 # Единый FPS для всех веток filter_complex: рассинхрон FPS/PTS между
 # основной картинкой, вебкой и залипалкой даёт замирание в конце клипа.
 _RENDER_FPS = 30
@@ -827,6 +830,33 @@ def resolve_retention_settings(
     )
 
 
+def _validate_overlay_image_file(path: str | Path) -> Path:
+    """Проверяет наличие/читаемость картинки оверлея; при ошибке пишет warning и бросает ValueError."""
+    p = Path(path)
+    if not p.is_file():
+        _logger.warning("Картинка оверлея не найдена: %s", p)
+        raise ValueError(f"Картинка оверлея не найдена: {p}")
+    if p.suffix.lower() not in _OVERLAY_IMAGE_SUFFIXES:
+        _logger.warning("Неподдерживаемый формат картинки оверлея: %s", p)
+        raise ValueError(
+            f"Неподдерживаемый формат картинки оверлея '{p.suffix.lower()}': "
+            "допустимы PNG, JPG и WEBP."
+        )
+    try:
+        from PIL import Image
+
+        with Image.open(p) as img:
+            img.load()
+            if int(img.width) <= 0 or int(img.height) <= 0:
+                raise ValueError("нулевые размеры изображения")
+    except Exception as exc:
+        _logger.warning("Не удалось прочитать картинку оверлея %s: %s", p, exc)
+        raise ValueError(
+            f"Не удалось прочитать картинку оверлея: {p.name} ({exc})"
+        ) from exc
+    return p
+
+
 def build_filter_complex(
     crop_mode: str,
     banner: BannerSettings | None,
@@ -1066,16 +1096,19 @@ def build_filter_complex(
     else:
         last = "[base]"
 
+    if overlay_image_path:
+        _validate_overlay_image_file(overlay_image_path)
     if (
         overlay_image_path
         and overlay_input_idx is not None
-        and Path(overlay_image_path).is_file()
     ):
         scale = max(0.1, min(1.0, float(overlay_scale or 0.65)))
         target_w = max(2, int(round(WIDTH * scale)) // 2 * 2)
+        max_h = HEIGHT
         parts.append(
             f"[{int(overlay_input_idx)}:v]format=rgba,"
-            f"scale={target_w}:-2:force_divisible_by=2,format=rgba[ov_img]"
+            f"scale=w='min({target_w},iw)':h='min({max_h},ih)':"
+            f"force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba[ov_img]"
         )
         cx = int(round(WIDTH * max(0.0, min(1.0, float(overlay_x)))))
         cy = int(round(HEIGHT * max(0.0, min(1.0, float(overlay_y)))))
@@ -1344,12 +1377,11 @@ def build_command(
     overlay_idx: int | None = None
     overlay_path: Path | None = None
     if overlay_image_path:
-        candidate = Path(overlay_image_path)
-        if candidate.is_file() and candidate.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-            overlay_idx = next_idx
-            overlay_path = candidate
-            args += ["-i", str(candidate)]
-            next_idx += 1
+        candidate = _validate_overlay_image_file(overlay_image_path)
+        overlay_idx = next_idx
+        overlay_path = candidate
+        args += ["-i", str(candidate)]
+        next_idx += 1
 
     resolved_key_color = None
     if banner is not None and banner_utils.normalize_bg_mode(banner.key_mode) == "green":

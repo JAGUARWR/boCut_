@@ -119,6 +119,8 @@ export const ClipEditorModal: React.FC<Props> = ({
   const [overlayPreviewUrl, setOverlayPreviewUrl] = useState<string | null>(null);
   const [overlayBusy, setOverlayBusy] = useState(false);
   const overlayFileRef = useRef<HTMLInputElement | null>(null);
+  const uploadSeqRef = useRef(0);
+  const overlayActiveRef = useRef(0);
   const clipTranscript = useMemo(
     () =>
       words
@@ -356,18 +358,46 @@ export const ClipEditorModal: React.FC<Props> = ({
     () => retentionValidationError(previewConfig),
     [previewConfig]
   );
+  const overlayError = useMemo(() => {
+    const pick = (value: unknown): number | null => {
+      if (value === null || value === undefined || String(value).trim() === "") return null;
+      const num = Number(value);
+      return Number.isFinite(num) ? num : NaN;
+    };
+    const rawStart = "overlay_start" in overrides ? overrides.overlay_start : safeGlobal.overlay_start;
+    const rawEnd = "overlay_end" in overrides ? overrides.overlay_end : safeGlobal.overlay_end;
+    const start = pick(rawStart);
+    const end = pick(rawEnd);
+    if (start !== null && (!Number.isFinite(start) || start < 0)) {
+      return "Время начала показа оверлея должно быть неотрицательным.";
+    }
+    if (end !== null && (!Number.isFinite(end) || end < 0)) {
+      return "Время окончания показа оверлея должно быть неотрицательным.";
+    }
+    if (start !== null && end !== null && start >= end) {
+      return "Время начала показа оверлея должно быть меньше времени окончания.";
+    }
+    return null;
+  }, [overrides.overlay_start, overrides.overlay_end, safeGlobal.overlay_start, safeGlobal.overlay_end]);
 
   const uploadOverlayFile = useCallback(
     async (file: File) => {
-      if (!clipId || !projectId) return;
+      if (!clipId) return;
+      if (!projectId) {
+        setNotice("Дождитесь загрузки редактора, затем повторите вставку картинки.");
+        return;
+      }
       if (!file.type.startsWith("image/")) {
         setError("Поддерживаются только PNG, JPG и WEBP.");
         return;
       }
+      const seq = ++uploadSeqRef.current;
+      overlayActiveRef.current += 1;
       setOverlayBusy(true);
       setError("");
       try {
         const res = await api.uploadClipOverlay(projectId, clipId, file);
+        if (seq !== uploadSeqRef.current) return;
         setOverrides((prev) => ({
           ...prev,
           overlay_image_path: res.path,
@@ -378,9 +408,12 @@ export const ClipEditorModal: React.FC<Props> = ({
         setOverlayPreviewUrl(res.url);
         setNotice("Картинка добавлена поверх клипа.");
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        if (seq === uploadSeqRef.current) {
+          setError(e instanceof Error ? e.message : String(e));
+        }
       } finally {
-        setOverlayBusy(false);
+        overlayActiveRef.current = Math.max(0, overlayActiveRef.current - 1);
+        if (overlayActiveRef.current === 0) setOverlayBusy(false);
       }
     },
     [clipId, projectId]
@@ -389,6 +422,17 @@ export const ClipEditorModal: React.FC<Props> = ({
   useEffect(() => {
     if (!clipId) return;
     const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const activeEl = (typeof document !== "undefined" ? document.activeElement : null) as HTMLElement | null;
+      const isEditable = (el: HTMLElement | null): boolean => {
+        if (!el) return false;
+        const tag = el.tagName;
+        return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+      };
+      if (isEditable(target) || isEditable(activeEl)) {
+        // Не перехватываем вставку текста в поля ввода (включая Ctrl+V в редакторе слов).
+        return;
+      }
       const items = Array.from(event.clipboardData?.items || []);
       const imageItem = items.find((item) => item.type.startsWith("image/"));
       const file = imageItem?.getAsFile();
@@ -461,6 +505,10 @@ export const ClipEditorModal: React.FC<Props> = ({
     if (!clipId) return;
     if (retentionError) {
       setError(retentionError);
+      return;
+    }
+    if (overlayError) {
+      setError(overlayError);
       return;
     }
     if (endSec - startSec < 1.0) {
@@ -930,6 +978,11 @@ export const ClipEditorModal: React.FC<Props> = ({
                         />
                       </div>
                     </div>
+                    {overlayError && (
+                      <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
+                        {overlayError}
+                      </div>
+                    )}
                   </div>
                   {isRetentionMode(String(overrides.crop_mode ?? globalConfig.crop_mode)) && (
                   <div>
@@ -1442,7 +1495,7 @@ export const ClipEditorModal: React.FC<Props> = ({
             {onApplyToAll && (
               <button
                 type="button"
-                disabled={saving || loading || Boolean(retentionError)}
+                disabled={saving || loading || Boolean(retentionError || overlayError)}
                 onClick={async () => {
                   setSaving(true);
                   setError("");
@@ -1471,7 +1524,7 @@ export const ClipEditorModal: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              disabled={saving || loading || Boolean(retentionError)}
+              disabled={saving || loading || Boolean(retentionError || overlayError)}
               onClick={() => handleSave(false)}
               className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-[#1B2235] hover:bg-[#252E47] border border-[#2F3A56] text-slate-100 disabled:opacity-40 flex items-center gap-1.5 transition"
             >
@@ -1480,7 +1533,7 @@ export const ClipEditorModal: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              disabled={saving || loading || Boolean(retentionError)}
+              disabled={saving || loading || Boolean(retentionError || overlayError)}
               onClick={() => handleSave(true)}
               className="px-4 py-1.5 rounded-lg text-[13px] font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 text-[#09090B] flex items-center gap-1.5 transition"
             >

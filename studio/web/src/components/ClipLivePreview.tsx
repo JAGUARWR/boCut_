@@ -553,7 +553,7 @@ export const ClipLivePreview: React.FC<Props> = ({
         } rounded-2xl overflow-hidden bg-[#09090B] border border-white/[0.1] select-none shrink-0`}
       >
         {/* Основной кадр */}
-        <div className="absolute inset-0 flex flex-col">
+        <div className="absolute inset-0 z-0 flex flex-col">
           {videoUrl && isReadyClipVideo ? (
             <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden">
               <video
@@ -893,7 +893,7 @@ export const ClipLivePreview: React.FC<Props> = ({
         {/* Разделитель */}
         {config.separator && ((isSplitCam && config.webcam_locked) || hasRetention) && (
           <div
-            className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] z-10"
+            className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] z-[5]"
             style={{ backgroundColor: config.sep_color || "#FFFFFF" }}
           />
         )}
@@ -909,7 +909,7 @@ export const ClipLivePreview: React.FC<Props> = ({
               setDraggingBadge(true);
             }}
             title={onChange ? "Перетащите плашку мышкой по кадру" : undefined}
-            className={`absolute z-20 px-2.5 py-0.5 rounded bg-black/80 border border-white/20 text-[13px] font-semibold text-white whitespace-nowrap ${
+            className={`absolute z-30 px-2.5 py-0.5 rounded bg-black/80 border border-white/20 text-[13px] font-semibold text-white whitespace-nowrap ${
               onChange ? (draggingBadge ? "cursor-grabbing ring-1 ring-white/50" : "cursor-grab hover:border-white/50") : ""
             }`}
           >
@@ -977,10 +977,11 @@ export const ClipLivePreview: React.FC<Props> = ({
               left: `${overlayX * 100}%`,
               top: `${overlayY * 100}%`,
               width: `${overlayScale * 100}%`,
+              maxHeight: "100%",
               transform: "translate(-50%, -50%)",
               zIndex: 20,
             }}
-            className={`absolute max-h-[92%] object-contain select-none ${
+            className={`absolute max-h-full object-contain select-none ${
               onOverlayPositionChange
                 ? draggingOverlay
                   ? "cursor-grabbing"
@@ -1008,7 +1009,7 @@ export const ClipLivePreview: React.FC<Props> = ({
               setDraggingBanner(true);
             }}
             title={onChange ? "Перетащите баннер по вертикали" : bannerFileKey}
-            className={`group absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 ${
+            className={`group absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 ${
               onChange ? (draggingBanner ? "cursor-grabbing" : "cursor-grab") : ""
             }`}
           >

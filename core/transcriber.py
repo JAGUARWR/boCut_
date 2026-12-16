@@ -209,6 +209,16 @@ def _hex_to_ass_abgr(hex_color: str, opacity: float = 1.0, fallback: str = "0000
     return f"&H{alpha:02X}" + clean[4:6] + clean[2:4] + clean[0:2]
 
 
+def _sanitize_ass_text(value: object) -> str:
+    """Нормализует пользовательский текст для ASS: без CR/LF, обратных слэшей и {...}."""
+    text = str(value if value is not None else "")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"[ \t]*\n[ \t]*", " ", text)
+    # Полноширинный обратный слэш безопасно нейтрализует \N, \n, \h и теги.
+    text = text.replace("\\", "\uFF3C")
+    return text.replace("{", "(").replace("}", ")")
+
+
 def wrap_hook_text(
     text: str,
     max_width_pct: int = 84,
@@ -216,7 +226,8 @@ def wrap_hook_text(
     uppercase: bool = False,
 ) -> str:
     """Переносит текст хука на 2-3 строки с учётом ширины и размера шрифта."""
-    raw = str(text or "").strip().replace("{", "(").replace("}", ")")
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    raw = raw.replace("\\", "\uFF3C").replace("{", "(").replace("}", ")")
     if uppercase:
         raw = raw.upper()
     if not raw:
@@ -255,7 +266,7 @@ def _hook_style_and_event(
 
     if isinstance(top_badge, dict):
         badge_enabled = bool(top_badge.get("enabled", True))
-        badge_clean = str(top_badge.get("text") or "").strip().replace("{", "(").replace("}", ")")
+        badge_clean = _sanitize_ass_text(top_badge.get("text") or "").strip()
         if badge_enabled and badge_clean:
             styles.append(
                 f"Style: PartBadge,{font},58,&H00FFFFFF,&H00FFFFFF,&H00121212,&HB0000000,"
@@ -277,7 +288,7 @@ def _hook_style_and_event(
                 f"Dialogue: 2,0:00:00.00,{end_ts},PartBadge,,0,0,0,,{{\\an{an}\\pos({badge_x},{badge_y})}}{badge_clean}"
             )
     else:
-        badge_clean = str(top_badge or "").strip().replace("{", "(").replace("}", ")")
+        badge_clean = _sanitize_ass_text(top_badge or "").strip()
         if badge_clean:
             styles.append(
                 f"Style: PartBadge,{font},58,&H00FFFFFF,&H00FFFFFF,&H00121212,&HB0000000,"
@@ -2161,17 +2172,23 @@ def write_ass_events(
                 vis = [w for w in ev["words"] if not w.get("hidden")]
                 if not vis:
                     continue
-                text = " ".join("***" if w.get("censored") else str(w.get("word") or w.get("text") or "") for w in vis)
+                text = " ".join(
+                    "***" if w.get("censored")
+                    else _sanitize_ass_text(w.get("word") or w.get("text") or "").strip()
+                    for w in vis
+                )
             else:
-                text = "***" if ev.get("censored") else str(ev.get("text") or ev.get("word") or "")
+                text = (
+                    "***" if ev.get("censored")
+                    else _sanitize_ass_text(ev.get("text") or ev.get("word") or "")
+                )
         else:
-            start, end, text = ev[0], ev[1], str(ev[2])
+            start, end, text = ev[0], ev[1], _sanitize_ass_text(ev[2])
         if not text.strip():
             continue
         if end > clip_start and start < clip_end:
             shifted_start = max(start, clip_start) - clip_start
             shifted_end = min(end, clip_end) - clip_start
-            text = text.replace("{", "(").replace("}", ")")
             lines.append(
                 f"Dialogue: 0,{_ass_time(shifted_start)},{_ass_time(shifted_end)},"
                 f"Shorts,,0,0,0,,{sub_tag}{text}"
@@ -2371,11 +2388,11 @@ def write_ass_karaoke(
         visible_words = [w for w in cue.get("words", []) if not w.get("hidden")]
         if not visible_words:
             continue
-        tokens = [
-            ("***" if w.get("censored") else (w["word"].upper() if uppercase else w["word"]))
-            .replace("{", "(").replace("}", ")")
-            for w in visible_words
-        ]
+        tokens = []
+        for w in visible_words:
+            raw_token = "***" if w.get("censored") else str(w.get("word") or "")
+            token = _sanitize_ass_text(raw_token).strip()
+            tokens.append(token.upper() if uppercase else token)
         karaoke: list[int] = []
         for wi, w in enumerate(visible_words):
             nxt = visible_words[wi + 1]["start"] if wi + 1 < len(visible_words) else cue["end"]

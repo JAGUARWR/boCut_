@@ -123,7 +123,10 @@ class TestRetentionFeedback(unittest.TestCase):
         from fastapi.testclient import TestClient
 
         client = TestClient(app)
-        with mock.patch("core.runtime.retentions_dir", return_value=ret_dir):
+        with (
+            mock.patch("core.runtime.retentions_dir", return_value=ret_dir),
+            mock.patch.object(studio_app, "_validate_uploaded_content", return_value=None),
+        ):
             resp = client.post(
                 "/api/retentions",
                 headers={"X-API-Token": "tok"},
