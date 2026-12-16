@@ -26,6 +26,23 @@ REMOTE_CROP_CYCLE = [
     "blur",
     "full_retention",
 ]
+REMOTE_CROP_TITLES = {
+    "split": "Игра + вебка",
+    "webcam_retention": "Вебка + залипалка",
+    "webcam_blur": "Вебка на размытом фоне",
+    "center": "Центр 9:16",
+    "blur": "16:9 на размытом фоне",
+    "full_retention": "Только залипалка",
+}
+REMOTE_CROP_DESCRIPTIONS = {
+    "split": "Игра + вебка: сверху вебка, снизу экран или игра",
+    "webcam_retention": "Вебка + залипалка: сверху вебка, снизу ролик-залипалка",
+    "webcam_blur": "Вебка на размытом фоне: вебка по центру, фон мягко размыт",
+    "center": "Центр 9:16: быстрый кроп по центру кадра",
+    "blur": "16:9 на размытом фоне: весь широкий кадр на мягком фоне",
+    "full_retention": "Только залипалка: сверху полный кадр, снизу залипалка",
+}
+REMOTE_PRESET_PAGE_SIZE = 8
 REMOTE_CLIP_CHOICES = [5, 10, 15, 20, 30]
 SUBS_CHOICES = ["Караоке + ИИ", "Караоке", "Фразы", "Выкл"]
 CLIP_CHOICES = [3, 5, 8, 10, 20, 35, 50, 75, 100]
@@ -182,6 +199,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
             [
                 KeyboardButton(text="⚙️ Настройки"),
                 KeyboardButton(text="📊 Статус"),
+                KeyboardButton(text="❓ Памятка"),
             ],
         ],
         resize_keyboard=True,
@@ -244,15 +262,13 @@ def remote_draft_keyboard(d) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     preset_name = str(getattr(d, "preset_name", "") or getattr(d, "preset_id", "") or "не выбран")
     crop_mode = str(getattr(d, "crop_mode", "blur") or "blur")
-    b.button(text=f"📂 Пресет: {preset_name[:28]}", callback_data=cb("rcard", "preset"))
-    b.button(
-        text=f"🖼 Режим кадра: {CROP_LABELS.get(crop_mode, crop_mode)}",
-        callback_data=cb("rcard", "crop"),
-    )
     cur_count = int(getattr(d, "ai_count", 5) or 5)
-    for n in REMOTE_CLIP_CHOICES:
-        mark = "✓ " if cur_count == n else ""
-        b.button(text=f"{mark}{n}", callback_data=cb("rcard", f"count:{n}"))
+    b.button(text=f"📂 Пресет: {preset_name[:32]}", callback_data=cb("rcard", "presets"))
+    b.button(
+        text=f"🖼 Режим кадра: {REMOTE_CROP_TITLES.get(crop_mode, crop_mode)}",
+        callback_data=cb("rcard", "crops"),
+    )
+    b.button(text=f"🎞 Клипов: {cur_count}", callback_data=cb("rcard", "counts"))
     b.button(
         text=f"⏱ Диапазон: {_range_label(d)}",
         callback_data=cb("rcard", "range"),
@@ -276,7 +292,80 @@ def remote_draft_keyboard(d) -> InlineKeyboardMarkup:
     )
     b.button(text="🚀 Запустить нарезку", callback_data=cb("rcard", "go"))
     b.button(text="❌ Отмена", callback_data=cb("rcard", "cancel"))
-    b.adjust(1, 1, 5, 2, 2, 2, 2, 1, 1)
+    b.adjust(1, 1, 1, 2, 2, 2, 1, 1)
+    return b.as_markup()
+
+
+def remote_preset_picker_keyboard(
+    presets: list[dict],
+    current_id: str,
+    page: int,
+    total_pages: int,
+    *,
+    settings_mode: bool = False,
+) -> InlineKeyboardMarkup:
+    """Drill-down список пресетов: по одной кнопке в ряд, текущий с ✅."""
+    prefix = "rset" if settings_mode else "rcard"
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    page_size = REMOTE_PRESET_PAGE_SIZE
+    start = page * page_size
+    for global_idx, preset in enumerate(presets[start:start + page_size], start=start):
+        pid = str(preset.get("id") or "")
+        name = str(preset.get("name") or pid or f"Пресет {global_idx + 1}").strip()
+        mark = "✅ " if current_id and pid == current_id else ""
+        b.button(text=f"{mark}{name}", callback_data=cb(prefix, f"psel:{global_idx}"))
+        rows.append(1)
+    if not presets:
+        b.button(text="Пресеты не найдены", callback_data=cb(prefix, "presets"))
+        rows.append(1)
+    if total_pages > 1:
+        nav = InlineKeyboardBuilder()
+        if page > 0:
+            nav.button(text="⬅️ Назад", callback_data=cb(prefix, f"presets:{page - 1}"))
+        nav.button(
+            text=f"{page + 1}/{total_pages}",
+            callback_data=cb(prefix, f"presets:{page}"),
+        )
+        if page + 1 < total_pages:
+            nav.button(text="Вперёд ➡️", callback_data=cb(prefix, f"presets:{page + 1}"))
+        nav.adjust(3)
+        for row in nav.export():
+            b.row(*row)
+        rows.append(3)
+    back_text = "↩️ Назад в настройки" if settings_mode else "↩️ Назад к настройке нарезки"
+    b.button(text=back_text, callback_data=cb(prefix, "back"))
+    rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+def remote_crop_picker_keyboard(current_mode: str, *, settings_mode: bool = False) -> InlineKeyboardMarkup:
+    prefix = "rset" if settings_mode else "rcard"
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    for mode in REMOTE_CROP_CYCLE:
+        title = REMOTE_CROP_TITLES.get(mode, mode)
+        mark = "✅ " if mode == current_mode else ""
+        b.button(text=f"{mark}{title}", callback_data=cb(prefix, f"csel:{mode}"))
+        rows.append(1)
+    back_text = "↩️ Назад в настройки" if settings_mode else "↩️ Назад к настройке нарезки"
+    b.button(text=back_text, callback_data=cb(prefix, "back"))
+    rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+def remote_count_picker_keyboard(current_count: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    for n in REMOTE_CLIP_CHOICES:
+        mark = "✅ " if int(current_count) == n else ""
+        b.button(text=f"{mark}{n} клипов", callback_data=cb("rcard", f"cset:{n}"))
+        rows.append(1)
+    b.button(text="↩️ Назад к настройке нарезки", callback_data=cb("rcard", "back"))
+    rows.append(1)
+    b.adjust(*rows)
     return b.as_markup()
 
 
@@ -396,18 +485,26 @@ def remote_settings_keyboard(settings: dict, presets: list[dict]) -> InlineKeybo
     b = InlineKeyboardBuilder()
     rows: list[int] = []
     current_preset = str(settings.get("preset_id") or "")
-    preset_buttons = 0
-    for idx, preset in enumerate(presets[:10]):
-        pid = str(preset.get("id") or "")
-        name = str(preset.get("name") or pid or f"Пресет {idx + 1}").strip()
-        short = name if len(name) <= 34 else name[:33] + "…"
-        mark = "✓ " if current_preset and pid == current_preset else ""
-        b.button(text=f"{mark}📂 {short}", callback_data=cb("rset", f"preset:{idx}"))
-        rows.append(1)
-        preset_buttons += 1
-    if preset_buttons == 0:
-        b.button(text="📂 Пресет: по умолчанию", callback_data=cb("rset", "preset:cycle"))
-        rows.append(1)
+    preset_name = ""
+    for preset in presets:
+        if str(preset.get("id") or "") == current_preset:
+            preset_name = str(preset.get("name") or current_preset)
+            break
+    if not preset_name:
+        preset_name = str(settings.get("preset_name") or current_preset or "не выбран")
+    short = preset_name if len(preset_name) <= 34 else preset_name[:33] + "…"
+    b.button(
+        text=f"📂 Пресет по умолчанию: {short}",
+        callback_data=cb("rset", "presets"),
+    )
+    rows.append(1)
+    crop_mode = str(settings.get("remote_crop_mode") or "blur")
+    crop_title = REMOTE_CROP_TITLES.get(crop_mode, crop_mode)
+    b.button(
+        text=f"🖼 Режим кадра по умолчанию: {crop_title}",
+        callback_data=cb("rset", "crops"),
+    )
+    rows.append(1)
     toggle_labels = [
         ("subs_enabled", "Субтитры"),
         ("sub_outline_enabled", "Обводка субтитров"),
