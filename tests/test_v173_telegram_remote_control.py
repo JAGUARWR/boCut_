@@ -33,7 +33,8 @@ def _make_bot():
     bot = mock.MagicMock()
     bot.edit_message_text = mock.AsyncMock()
     bot.send_message = mock.AsyncMock(return_value=SimpleNamespace(message_id=901))
-    bot.send_video = mock.AsyncMock(return_value=SimpleNamespace(message_id=902))
+    bot.send_document = mock.AsyncMock(return_value=SimpleNamespace(message_id=902))
+    bot.send_video = mock.AsyncMock(return_value=SimpleNamespace(message_id=903))
     return bot
 
 
@@ -637,14 +638,18 @@ class TestV173RemoteControl(unittest.TestCase):
             await bot_handlers.on_callback(
                 cb_clip, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
             )
-            self.assertEqual(bot_clip.send_video.await_count, 1)
-            self.assertIn("Клип #1", bot_clip.send_video.await_args.kwargs["caption"])
+            self.assertEqual(bot_clip.send_document.await_count, 1)
+            clip_kwargs = bot_clip.send_document.await_args.kwargs
+            self.assertIn("Клип #1", clip_kwargs["caption"])
+            self.assertIn("document", clip_kwargs)
+            self.assertNotIn("supports_streaming", clip_kwargs)
 
             cb_all, _m, bot_all = _make_callback("rsendall:proj1")
             await bot_handlers.on_callback(
                 cb_all, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
             )
-            self.assertEqual(bot_all.send_video.await_count, 2)
+            self.assertEqual(bot_all.send_document.await_count, 2)
+            self.assertEqual(bot_all.send_video.await_count, 0)
             bot_all.send_message.assert_awaited()
             sent_messages.append(bot_all.send_message.await_args.args[1])
             self.assertIn("Отправлено клипов: 2/2", sent_messages[-1])
@@ -785,7 +790,8 @@ class TestV173RemoteControl(unittest.TestCase):
                 poll_interval=0.0,
             )
             self.assertGreaterEqual(bot.edit_message_text.await_count, 2)
-            self.assertGreaterEqual(bot.send_video.await_count, 2)
+            self.assertGreaterEqual(bot.send_document.await_count, 2)
+            self.assertEqual(bot.send_video.await_count, 0)
             bot.send_message.assert_awaited()
 
             # Отмена активного проекта

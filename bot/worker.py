@@ -180,14 +180,10 @@ class Worker:
                 ig_accounts = []
                 platforms = set()
             caption = f"{social}\n{info}"[:1024]
-            msg = await self.bot.send_video(
+            msg = await self.bot.send_document(
                 chat_id=job.chat_id,
-                video=FSInputFile(send_path),
+                document=FSInputFile(send_path),
                 caption=caption,
-                supports_streaming=True,
-                width=1080,
-                height=1920,
-                duration=int(meta.get("duration") or 0),
                 reply_markup=(kb.clip_keyboard(clip_id, platforms, ig_accounts=ig_accounts)
                               if platforms else None),
             )

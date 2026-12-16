@@ -777,14 +777,10 @@ async def _send_remote_clip_file(
             num = _clip_number(clip)
             title = str(clip.get("title") or clip.get("hook_text") or f"Клип {num}").strip()
             caption = f"🎬 Клип #{num} · {duration:.0f} с\n{title}"[:1024]
-        return await bot.send_video(
+        return await bot.send_document(
             chat_id=int(chat_id),
-            video=FSInputFile(send_path),
+            document=FSInputFile(send_path),
             caption=caption,
-            supports_streaming=True,
-            width=1080,
-            height=1920,
-            duration=int(duration),
             reply_markup=reply_markup,
         )
     finally:
