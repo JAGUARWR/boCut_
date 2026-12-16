@@ -210,14 +210,59 @@ def apply_test_overrides(cfg: dict, req: dict | None) -> dict:
     return cfg
 
 
+def _extract_balanced_json(text: str, start: int) -> str | None:
+    """Извлекает первый сбалансированный {...} или [...] с учётом строк и экранирования."""
+    if start < 0 or start >= len(text) or text[start] not in "{[":
+        return None
+    stack: list[str] = [text[start]]
+    in_string = False
+    escaped = False
+    for idx in range(start + 1, len(text)):
+        ch = text[idx]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if not stack:
+                return None
+            opener = stack.pop()
+            if (opener == "{" and ch != "}") or (opener == "[" and ch != "]"):
+                return None
+            if not stack:
+                return text[start:idx + 1]
+    return None
+
+
 def _parse_json(raw: str) -> dict:
-    """JSON из ответа модели, в том числе обёрнутый в ```json-ограждение."""
-    text = (raw or "").strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1] if "\n" in text else ""
-        if text.rstrip().endswith("```"):
-            text = text.rstrip()[:-3]
-    return json.loads(text.strip())
+    """Достаёт первый валидный JSON-объект/массив из ответа модели.
+
+    Терпим к текстовым префиксам/суффиксам и ```json-блокам в любом месте ответа.
+    Внутри строк корректно учитываются кавычки и экранирование.
+    Всегда выбрасывает ValueError вместо сырого JSONDecodeError.
+    """
+    if isinstance(raw, (dict, list)):
+        return raw  # type: ignore[return-value]
+    text = str(raw or "")
+    for idx, ch in enumerate(text):
+        if ch not in "{[":
+            continue
+        candidate = _extract_balanced_json(text, idx)
+        if candidate is None:
+            continue
+        try:
+            return json.loads(candidate)
+        except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
+            continue
+    raise ValueError("В ответе AI не найден корректный JSON-объект или массив")
 
 
 def _chat(cfg: dict, system: str, user: str) -> str:
@@ -338,7 +383,14 @@ def find_highlights(
         raw = _chat(cfg, system, user)
         if cancel_event is not None and cancel_event.is_set():
             raise CancelledError("Отменено пользователем")
-        data = _parse_json(raw)
+        try:
+            data = _parse_json(raw)
+        except Exception as exc:
+            log(f"AI вернул некорректный JSON: {type(exc).__name__}: {str(exc)[:120]}")
+            raise ValueError("AI вернул некорректный JSON для highlights") from exc
+        if not isinstance(data, dict):
+            log("AI вернул JSON не в формате объекта highlights")
+            raise ValueError("AI вернул JSON не в формате объекта highlights")
         segs = parse_highlights(data, duration, target_n)
         titles: dict[tuple[float, float], str] = {}
         for item in data.get("highlights", []):

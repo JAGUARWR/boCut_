@@ -101,10 +101,20 @@ def _prepare_upload_file(
         encoder=sysinfo.encoder or "libx264",
         audio_bitrate="96k",
         min_bytes=1,
+        max_bytes=MAX_TG_UPLOAD_BYTES,
         timeout=600.0,
         run_fn=run_hidden,
     )
-    return compressed, True
+    compressed_path = Path(compressed)
+    if not compressed_path.is_file():
+        raise RuntimeError("Сжатый файл для Telegram не был создан.")
+    compressed_size = compressed_path.stat().st_size
+    if compressed_size > MAX_TG_UPLOAD_BYTES:
+        raise RuntimeError(
+            f"Файл после сжатия занимает {compressed_size} байт и всё равно "
+            f"превышает лимит Telegram ({MAX_TG_UPLOAD_BYTES} байт)."
+        )
+    return compressed_path, True
 
 
 def _telegram_error_message(status: int, text: str, description: str = "") -> str:
@@ -392,6 +402,12 @@ class TgExporter:
                             float(clip.get("duration_sec") or 0.0),
                             work_dir,
                         )
+                        upload_size = upload_path.stat().st_size
+                        if upload_size > MAX_TG_UPLOAD_BYTES:
+                            raise RuntimeError(
+                                f"Файл перед отправкой занимает {upload_size} байт и "
+                                f"превышает лимит Telegram ({MAX_TG_UPLOAD_BYTES} байт)."
+                            )
                         with upload_path.open("rb") as fh:
                             res = _tg_request_json(
                                 client,

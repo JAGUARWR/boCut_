@@ -18,7 +18,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import CancelledError as FutureCancelledError
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -323,8 +324,15 @@ def preflight_hardware_encoder(
         return False
 
 
-def has_video_stream(ffprobe: str, path: str | Path) -> bool:
+def has_video_stream(
+    ffprobe: str,
+    path: str | Path,
+    *,
+    cancel_event=None,
+) -> bool:
     """Проверяет через ffprobe, содержит ли файл реальный видеопоток."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("Отмена проверки видеопотока")
     p = Path(path)
     if not p.is_file():
         return False
@@ -344,8 +352,12 @@ def has_video_stream(ffprobe: str, path: str | Path) -> bool:
             errors="replace",
             timeout=15.0,
         )
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("Отмена проверки видеопотока")
         if proc.returncode == 0:
             return "video" in (proc.stdout or "").lower()
+    except CancelledError:
+        raise
     except OSError:
         # В юнит-тестах с фиктивным бинарником "ffprobe" опираемся на расширение
         return p.suffix.lower() not in audio_only_exts
@@ -1161,8 +1173,12 @@ def measure_loudness(
     input_path,
     segment: Segment,
     audio_stream_index: int | None = None,
+    *,
+    cancel_event=None,
 ) -> dict | None:
     """Первый проход loudnorm: измеряем громкость фрагмента (-f null)."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("Отмена измерения громкости")
     a_map = f"0:a:{int(audio_stream_index)}?" if audio_stream_index is not None else "0:a:0?"
     try:
         proc = run_hidden(
@@ -1173,6 +1189,8 @@ def measure_loudness(
              "-f", "null", "-"],
             capture_output=True, text=True, errors="replace",
             timeout=max(30.0, segment.duration * 2.5))
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("Отмена измерения громкости")
         text = proc.stderr or ""
         a, b = text.rfind("{"), text.rfind("}")
         if a == -1 or b <= a:
@@ -1187,6 +1205,8 @@ def measure_loudness(
         if not -99.0 <= values[0] <= 0.0:
             return None
         return data
+    except CancelledError:
+        raise
     except Exception:
         return None
 
@@ -1643,6 +1663,26 @@ def resolve_banner_window(
     )
 
 
+_NON_GPU_ERROR_MARKERS = (
+    "no such file", "no such filter", "filter_complex", "complex filter",
+    "filtergraph", "reinitializing filter", "error initializing filter",
+    "cannot find a matching stream", "fontconfig", "font file",
+    "unable to open font", "error opening subtitle", "error opening font",
+    "error opening input", "error opening output", "error opening file",
+    "permission denied", "invalid data found", "moov atom not found",
+    "unable to find a suitable output format",
+)
+_HW_ERROR_MARKERS = (
+    "nvenc", "nvidia", "cuda", "amf", "qsv", "onevpl", "mfx", "vaapi",
+    "vulkan", "dxva", "d3d11", "gpu", "hardware encoder", "hw encoder",
+    "hardware acceleration", "encoder error", "opening encoder",
+    "error while opening encoder", "error initializing output stream",
+    "unsupported pixel format", "device", "driver", "adapter", "init failed",
+    "initialization failed", "failed to initialize", "cannot load",
+    "3221225477", "-1073741819", "0xc0000005",
+)
+
+
 def _is_hw_crash_or_access_violation(exc: BaseException) -> bool:
     """Распознаёт Access Violation (3221225477 / 0xC0000005) и ошибки GPU-энкодера."""
     low = str(exc or "").lower()
@@ -1661,6 +1701,25 @@ def _is_hw_crash_or_access_violation(exc: BaseException) -> bool:
     )
 
 
+def _is_hardware_encoder_error(exc: BaseException, active_encoder: str | None) -> bool:
+    """True только для ошибок аппаратного кодировщика/драйвера GPU.
+
+    Ошибки отсутствующего входа, битого filter_complex, ASS/путей и прочие
+    не-GPU ошибки FFmpeg должны пробрасываться без переключения на CPU.
+    """
+    low = str(exc or "").lower()
+    if not low:
+        return False
+    if any(tok in low for tok in _NON_GPU_ERROR_MARKERS):
+        return False
+    enc = str(active_encoder or "").strip().lower()
+    if enc and enc != "libx264" and enc in low:
+        return True
+    if any(tok in low for tok in _HW_ERROR_MARKERS):
+        return True
+    return _is_hw_crash_or_access_violation(exc)
+
+
 def _attempt_render_with_fallback(
     *,
     attempt_fn: Callable[[str, str | None], None],
@@ -1671,7 +1730,7 @@ def _attempt_render_with_fallback(
     clip_index: int,
     log: Callable[[str], None],
 ) -> None:
-    """Рендерит клип с мгновенным автооткатом на CPU libx264 при сбое драйвера/GPU."""
+    """Рендерит клип с откатом на CPU libx264 только при ошибке GPU-кодировщика."""
     with lock:
         use_cpu_fallback = state["hw_failed"] or active_encoder == "libx264"
     if use_cpu_fallback:
@@ -1682,6 +1741,8 @@ def _attempt_render_with_fallback(
     except CancelledError:
         raise
     except Exception as hw_exc:
+        if not _is_hardware_encoder_error(hw_exc, active_encoder):
+            raise
         with lock:
             state["hw_failed"] = True
         if _is_hw_crash_or_access_violation(hw_exc):
@@ -1877,7 +1938,9 @@ def render_clips(
         ffprobe_bin = str(Path(ffmpeg).with_name("ffprobe.exe"))
         if not Path(ffprobe_bin).is_file():
             ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
-        if run_preflight and not has_video_stream(ffprobe_bin, source):
+        if run_preflight and not has_video_stream(
+            ffprobe_bin, source, cancel_event=cancel_event
+        ):
             raise RuntimeError(
                 f"Входной файл не содержит видеопотока ({source.name}) — требуется скачивание видеосегмента."
             )
@@ -1904,7 +1967,13 @@ def render_clips(
         if cached_m is not None:
             measured = cached_m
         else:
-            measured = measure_loudness(ffmpeg, source, segment, audio_stream_index=audio_stream_index)
+            measured = measure_loudness(
+                ffmpeg, source, segment,
+                audio_stream_index=audio_stream_index,
+                cancel_event=cancel_event,
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Рендер отменён пользователем")
             if on_measured_loudness is not None:
                 on_measured_loudness(index, measured)
         audio_filter = build_audio_filter(measured, segment.duration)
@@ -1924,6 +1993,8 @@ def render_clips(
                 progress(min((done + f) / total, 1.0))
 
         def _attempt_render(enc_name: str, preset_name: str | None) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Рендер отменён пользователем")
             cens_i = censor_intervals_list[index] if censor_intervals_list else None
             raw_sub = subtitle_paths[index] if subtitle_paths else None
             uniq_sub: Path | None = None
@@ -1988,6 +2059,8 @@ def render_clips(
                 clip_index=index,
                 log=log,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Рендер отменён пользователем")
             finalize_clip(staged, out_path)
         except BaseException:
             safe_unlink(staged)
@@ -2002,19 +2075,48 @@ def render_clips(
         if progress:
             progress(done / total)
 
-    with ThreadPoolExecutor(max_workers=max(1, min(eff_workers, total))) as pool:
-        futures = [pool.submit(work, i, s) for i, s in enumerate(segments)]
-        for future in as_completed(futures):
-            try:
-                future.result()
-            except CancelledError:
+    pool = ThreadPoolExecutor(max_workers=max(1, min(eff_workers, total)))
+    futures = [pool.submit(work, i, s) for i, s in enumerate(segments)]
+    pending = set(futures)
+    cancelled = bool(cancel_event is not None and cancel_event.is_set())
+    try:
+        while pending:
+            if cancel_event is not None and cancel_event.is_set():
                 with lock:
                     state["cancelled"] = True
-                renderer.cancel()
-            except Exception as exc:
-                with lock:
-                    errors.append(str(exc))
-                log(f"Клип не удался: {str(exc)[:300]}")
+                cancelled = True
+                break
+            done, pending = wait(
+                pending, timeout=0.1, return_when=FIRST_COMPLETED
+            )
+            for future in done:
+                if future.cancelled():
+                    continue
+                try:
+                    future.result()
+                except CancelledError:
+                    with lock:
+                        state["cancelled"] = True
+                    cancelled = True
+                    renderer.cancel()
+                except FutureCancelledError:
+                    continue
+                except Exception as exc:
+                    with lock:
+                        errors.append(str(exc))
+                    log(f"Клип не удался: {str(exc)[:300]}")
+            if cancelled or state["cancelled"]:
+                break
+    finally:
+        if cancelled or state["cancelled"] or (
+            cancel_event is not None and cancel_event.is_set()
+        ):
+            for future in futures:
+                future.cancel()
+            renderer.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+        else:
+            pool.shutdown(wait=True)
     if state["cancelled"] or (cancel_event is not None and cancel_event.is_set()):
         raise CancelledError("Рендер отменён пользователем")
     if not results:
