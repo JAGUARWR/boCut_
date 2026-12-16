@@ -135,14 +135,20 @@ class Worker:
 
     # ------------------------------------------------------------- отправка
     async def _send_clip(self, job: Job, meta: dict, path: Path) -> None:
-        job.sent += 1
         send_path = path
         compressed = False
+        max_upload_bytes = int(self.cfg.max_upload_mb) * 1024 * 1024
         try:
-            if path.stat().st_size > self.cfg.max_upload_mb * 1024 * 1024:
+            if path.stat().st_size > max_upload_bytes:
                 send_path = await asyncio.to_thread(
                     self._compress, path, float(meta.get("duration") or 30.0))
                 compressed = True
+            final_size = send_path.stat().st_size
+            if final_size > max_upload_bytes:
+                raise RuntimeError(
+                    f"Файл после сжатия занимает {final_size} байт и превышает "
+                    f"лимит отправки ({max_upload_bytes} байт)."
+                )
             parts = [f"Клип {meta['index'] + 1}" + (f"/{job.total}" if job.total else "")]
             if meta.get("title"):
                 parts.append(str(meta["title"]))
@@ -185,6 +191,7 @@ class Worker:
                 reply_markup=(kb.clip_keyboard(clip_id, platforms, ig_accounts=ig_accounts)
                               if platforms else None),
             )
+            job.sent += 1
             clips_store.update_clip(clip_id, tg_chat_id=job.chat_id,
                                     tg_message_id=msg.message_id)
         except Exception as exc:

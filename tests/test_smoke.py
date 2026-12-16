@@ -813,8 +813,9 @@ class TestEconomyDownloader(unittest.TestCase):
         calls = []
         with self._patched_ytdlp(self._fake_module(calls)):
             with tempfile.TemporaryDirectory() as tmp:
-                paths = downloader.download_sections(
-                    "https://youtu.be/x", Path(tmp), Path(tmp), [(10.0, 20.0), (50.0, 60.0)])
+                with mock.patch.object(downloader, "_probe_section_valid", return_value=True):
+                    paths = downloader.download_sections(
+                        "https://youtu.be/x", Path(tmp), Path(tmp), [(10.0, 20.0), (50.0, 60.0)])
         self.assertEqual(len(paths), 2)
         self.assertEqual(len(calls), 2)
         for opts, (start, end) in zip(calls, [(10.0, 20.0), (50.0, 60.0)]):

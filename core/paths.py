@@ -281,6 +281,54 @@ def save_uploaded_retention(original_name: str, data: bytes) -> Path:
     return candidate
 
 
+def save_uploaded_banner_file(tmp_path: Path, original_name: str) -> Path:
+    """Переносит уже проверенный временный файл баннера в папку баннеров с уникальным именем."""
+    src = Path(tmp_path)
+    if not src.is_file() or src.stat().st_size <= 0:
+        raise ValueError("Пустой файл баннера")
+    raw_name = Path((original_name or "").replace("\\", "/")).name
+    suffix = Path(raw_name).suffix.lower()
+    if suffix not in BANNER_EXTENSIONS:
+        allowed = ", ".join(sorted(BANNER_EXTENSIONS))
+        raise ValueError(
+            f"Недопустимый формат баннера '{suffix or '?'}'. Допустимо: {allowed}"
+        )
+    stem = sanitize_windows_name(Path(raw_name).stem, max_len=55, fallback="banner")
+    dest_dir = primary_banners_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    candidate = dest_dir / f"{stem}{suffix}"
+    n = 2
+    while candidate.exists():
+        candidate = dest_dir / f"{stem} ({n}){suffix}"
+        n += 1
+    shutil.move(str(src), str(candidate))
+    return candidate
+
+
+def save_uploaded_retention_file(tmp_path: Path, original_name: str) -> Path:
+    """Переносит уже проверенный временный файл залипалки в retentions_dir."""
+    src = Path(tmp_path)
+    if not src.is_file() or src.stat().st_size <= 0:
+        raise ValueError("Пустой файл залипалки")
+    raw_name = Path((original_name or "").replace("\\", "/")).name
+    suffix = Path(raw_name).suffix.lower()
+    if suffix not in RETENTION_EXTENSIONS:
+        allowed = ", ".join(sorted(RETENTION_EXTENSIONS))
+        raise ValueError(
+            f"Недопустимый формат залипалки '{suffix or '?'}'. Допустимо: {allowed}"
+        )
+    stem = sanitize_windows_name(Path(raw_name).stem, max_len=55, fallback="retention")
+    dest_dir = retentions_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    candidate = dest_dir / f"{stem}{suffix}"
+    n = 2
+    while candidate.exists():
+        candidate = dest_dir / f"{stem} ({n}){suffix}"
+        n += 1
+    shutil.move(str(src), str(candidate))
+    return candidate
+
+
 def delete_retention(filename: str) -> bool:
     """Удаляет загруженную залипалку из retentions_dir."""
     safe_name = Path(str(filename or "").replace("\\", "/")).name

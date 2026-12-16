@@ -8,7 +8,9 @@ on_clip_done; ошибка одного клипа не валит осталь�
 from __future__ import annotations
 
 import json
+import logging
 import math
+import os
 import random
 import re
 import shutil
@@ -17,7 +19,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import CancelledError as FutureCancelledError
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +31,8 @@ from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
+_logger = logging.getLogger("core.processor")
+_OVERLAY_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 # Единый FPS для всех веток filter_complex: рассинхрон FPS/PTS между
 # основной картинкой, вебкой и залипалкой даёт замирание в конце клипа.
 _RENDER_FPS = 30
@@ -322,8 +327,15 @@ def preflight_hardware_encoder(
         return False
 
 
-def has_video_stream(ffprobe: str, path: str | Path) -> bool:
+def has_video_stream(
+    ffprobe: str,
+    path: str | Path,
+    *,
+    cancel_event=None,
+) -> bool:
     """Проверяет через ffprobe, содержит ли файл реальный видеопоток."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("Отмена проверки видеопотока")
     p = Path(path)
     if not p.is_file():
         return False
@@ -343,8 +355,12 @@ def has_video_stream(ffprobe: str, path: str | Path) -> bool:
             errors="replace",
             timeout=15.0,
         )
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("Отмена проверки видеопотока")
         if proc.returncode == 0:
             return "video" in (proc.stdout or "").lower()
+    except CancelledError:
+        raise
     except OSError:
         # В юнит-тестах с фиктивным бинарником "ffprobe" опираемся на расширение
         return p.suffix.lower() not in audio_only_exts
@@ -538,6 +554,167 @@ def full_retention_heights(retention_height_pct: int = 50) -> tuple[int, int]:
     return top_h, bot_h
 
 
+_ASCII_CACHE_LOCK = threading.Lock()
+_WEBCAM_BLUR_FG_HEIGHT = 1200
+_SAFE_ZONE_GAP = 16
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> bool:
+    """Копирует файл в кэш через уникальный temp и атомарный replace."""
+    if not src.is_file():
+        return False
+    try:
+        if dst.is_file() and dst.stat().st_size == src.stat().st_size:
+            return True
+    except OSError:
+        pass
+    tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+        return True
+    except OSError:
+        safe_unlink(tmp)
+        return False
+
+
+def _estimate_text_block_height(font_size: int | float | None, lines: int = 2) -> int:
+    try:
+        size = max(12, int(round(float(font_size or 72))))
+    except (TypeError, ValueError):
+        size = 72
+    return int(round(size * 1.25 * max(1, int(lines))))
+
+
+def retention_is_configured(
+    retention_enabled: bool,
+    preset: str | None,
+    videos: list[str] | tuple[str, ...] | None,
+    video: str | None,
+) -> bool:
+    if not retention_enabled:
+        return False
+    if str(preset or "").strip():
+        return True
+    if any(str(v or "").strip() for v in (videos or [])):
+        return True
+    raw_video = str(video or "").strip()
+    return bool(raw_video and raw_video != "random")
+
+
+def webcam_layout_zones(
+    crop_mode: str | None,
+    split: SplitSettings | None = None,
+    *,
+    retention_video: bool = False,
+) -> dict[str, object]:
+    """Возвращает геометрию вебки и безопасные зоны текста в шкале 1080x1920.
+
+    webcam_blur (и webcam_retention без валидной залипалки) вставляет
+    foreground 1080x1200 по центру кадра: y 360..1560. Для webcam_retention
+    с залипалкой зона вебки sits сверху: 0..h_cam, а залипалка снизу.
+    """
+    mode = str(crop_mode or "")
+    has_retention = bool(retention_video)
+    webcam: tuple[int, int] | None = None
+    if mode == "webcam_retention" and has_retention:
+        if split is not None and split.region_locked:
+            h_cam, _h_bot = split_heights(split.cam_pct)
+            webcam = (0, h_cam)
+    elif mode == "webcam_blur" or (mode == "webcam_retention" and not has_retention):
+        if split is not None and split.region_locked:
+            top = (HEIGHT - _WEBCAM_BLUR_FG_HEIGHT) // 2
+            webcam = (top, top + _WEBCAM_BLUR_FG_HEIGHT)
+    if webcam is None:
+        return {
+            "webcam": None,
+            "subtitle_zone": (0, HEIGHT),
+            "hook_zones": ((0, HEIGHT),),
+        }
+    top, bottom = webcam
+    if top <= 0:
+        zones = ((bottom, HEIGHT),)
+    else:
+        zones = ((0, top), (bottom, HEIGHT))
+    return {
+        "webcam": webcam,
+        "subtitle_zone": (bottom, HEIGHT),
+        "hook_zones": zones,
+    }
+
+
+def safe_subtitle_margin_v(
+    crop_mode: str | None,
+    base_margin_v: int,
+    *,
+    split: SplitSettings | None = None,
+    retention_video: bool = False,
+    font_size: int | float | None = 72,
+    lines: int = 2,
+) -> int:
+    """Не даёт дефолтному MarginV=400 налезть на вебку в webcam-режимах.
+
+    Для webcam_blur текст должен поместиться в нижнюю полосу под вебкой,
+    для webcam_retention с залипалкой — не подниматься выше нижней границы
+    верхней зоны вебки. Возвращает безопасное значение MarginV (>= 40).
+    """
+    try:
+        base = max(40, int(base_margin_v))
+    except (TypeError, ValueError):
+        base = 400
+    zones = webcam_layout_zones(
+        crop_mode, split, retention_video=bool(retention_video)
+    )
+    webcam = zones.get("webcam")
+    if not isinstance(webcam, tuple):
+        return base
+    _top, bottom = int(webcam[0]), int(webcam[1])
+    free_h = HEIGHT - bottom
+    if free_h <= 0:
+        return base
+    block_h = _estimate_text_block_height(font_size, lines=lines)
+    safe_max = max(40, free_h - block_h - _SAFE_ZONE_GAP)
+    return max(40, min(base, safe_max))
+
+
+def safe_hook_y_position(
+    crop_mode: str | None,
+    y_px: int | float | None,
+    *,
+    hook_font_size: int | float | None = 58,
+    split: SplitSettings | None = None,
+    retention_video: bool = False,
+) -> int:
+    """Сдвигает центр хука в свободную зону, если он попадает на вебку."""
+    try:
+        y = float(y_px if y_px is not None else 220.0)
+    except (TypeError, ValueError):
+        y = 220.0
+    zones = webcam_layout_zones(
+        crop_mode, split, retention_video=bool(retention_video)
+    )
+    webcam = zones.get("webcam")
+    if not isinstance(webcam, tuple):
+        return int(round(y))
+    top, bottom = int(webcam[0]), int(webcam[1])
+    half = _estimate_text_block_height(hook_font_size, lines=3) / 2.0
+    gap = _SAFE_ZONE_GAP
+    # Уже не пересекает прямоугольник вебки (с запасом).
+    if y + half <= top - gap or y - half >= bottom + gap:
+        return int(round(max(half, min(HEIGHT - half, y))))
+    above = top - gap - half
+    below = bottom + gap + half
+    candidates: list[float] = []
+    if above - half >= gap:
+        candidates.append(above)
+    if below + half <= HEIGHT - gap:
+        candidates.append(below)
+    if not candidates:
+        return int(round(max(half, min(HEIGHT - half, y))))
+    chosen = min(candidates, key=lambda c: abs(c - y))
+    return int(round(max(half, min(HEIGHT - half, chosen))))
+
+
 def _prepare_ascii_retention(ret_path: Path | str | None) -> Path | str | None:
     """Возвращает ASCII-совместимый путь к видео-залипалке для FFmpeg."""
     if not ret_path:
@@ -556,9 +733,10 @@ def _prepare_ascii_retention(ret_path: Path | str | None) -> Path | str | None:
     import hashlib
     digest = hashlib.md5(key).hexdigest()[:10]
     dst = cache_dir / f"ret_{digest}{p.suffix or '.mp4'}"
-    if not dst.is_file() and p.is_file():
-        shutil.copy2(p, dst)
-    return dst if dst.is_file() else ret_path
+    with _ASCII_CACHE_LOCK:
+        if p.is_file() and not dst.is_file():
+            _atomic_copy_file(p, dst)
+        return dst if dst.is_file() else ret_path
 
 
 def resolve_retention_videos_pool(
@@ -650,6 +828,33 @@ def resolve_retention_settings(
         [str(v).strip() for v in (videos or []) if str(v or "").strip()],
         str(video).strip() if video else "",
     )
+
+
+def _validate_overlay_image_file(path: str | Path) -> Path:
+    """Проверяет наличие/читаемость картинки оверлея; при ошибке пишет warning и бросает ValueError."""
+    p = Path(path)
+    if not p.is_file():
+        _logger.warning("Картинка оверлея не найдена: %s", p)
+        raise ValueError(f"Картинка оверлея не найдена: {p}")
+    if p.suffix.lower() not in _OVERLAY_IMAGE_SUFFIXES:
+        _logger.warning("Неподдерживаемый формат картинки оверлея: %s", p)
+        raise ValueError(
+            f"Неподдерживаемый формат картинки оверлея '{p.suffix.lower()}': "
+            "допустимы PNG, JPG и WEBP."
+        )
+    try:
+        from PIL import Image
+
+        with Image.open(p) as img:
+            img.load()
+            if int(img.width) <= 0 or int(img.height) <= 0:
+                raise ValueError("нулевые размеры изображения")
+    except Exception as exc:
+        _logger.warning("Не удалось прочитать картинку оверлея %s: %s", p, exc)
+        raise ValueError(
+            f"Не удалось прочитать картинку оверлея: {p.name} ({exc})"
+        ) from exc
+    return p
 
 
 def build_filter_complex(
@@ -891,16 +1096,19 @@ def build_filter_complex(
     else:
         last = "[base]"
 
+    if overlay_image_path:
+        _validate_overlay_image_file(overlay_image_path)
     if (
         overlay_image_path
         and overlay_input_idx is not None
-        and Path(overlay_image_path).is_file()
     ):
         scale = max(0.1, min(1.0, float(overlay_scale or 0.65)))
         target_w = max(2, int(round(WIDTH * scale)) // 2 * 2)
+        max_h = HEIGHT
         parts.append(
             f"[{int(overlay_input_idx)}:v]format=rgba,"
-            f"scale={target_w}:-2:force_divisible_by=2,format=rgba[ov_img]"
+            f"scale=w='min({target_w},iw)':h='min({max_h},ih)':"
+            f"force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba[ov_img]"
         )
         cx = int(round(WIDTH * max(0.0, min(1.0, float(overlay_x)))))
         cy = int(round(HEIGHT * max(0.0, min(1.0, float(overlay_y)))))
@@ -973,14 +1181,18 @@ def _safe_ascii_fonts_dir(fonts_dir: Path | str | None) -> Path | str | None:
     cache_fonts.mkdir(parents=True, exist_ok=True)
     src_dir = Path(raw)
     if src_dir.is_dir():
-        for f in src_dir.iterdir():
-            if f.is_file() and f.suffix.lower() in {".ttf", ".otf", ".ttc"}:
+        with _ASCII_CACHE_LOCK:
+            for f in src_dir.iterdir():
+                if not (f.is_file() and f.suffix.lower() in {".ttf", ".otf", ".ttc"}):
+                    continue
                 dst = cache_fonts / f.name
-                if not dst.is_file():
+                if dst.is_file():
                     try:
-                        shutil.copy2(f, dst)
+                        if dst.stat().st_size == f.stat().st_size:
+                            continue
                     except OSError:
                         pass
+                _atomic_copy_file(f, dst)
     return cache_fonts
 
 
@@ -994,8 +1206,12 @@ def measure_loudness(
     input_path,
     segment: Segment,
     audio_stream_index: int | None = None,
+    *,
+    cancel_event=None,
 ) -> dict | None:
     """Первый проход loudnorm: измеряем громкость фрагмента (-f null)."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("Отмена измерения громкости")
     a_map = f"0:a:{int(audio_stream_index)}?" if audio_stream_index is not None else "0:a:0?"
     try:
         proc = run_hidden(
@@ -1006,6 +1222,8 @@ def measure_loudness(
              "-f", "null", "-"],
             capture_output=True, text=True, errors="replace",
             timeout=max(30.0, segment.duration * 2.5))
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("Отмена измерения громкости")
         text = proc.stderr or ""
         a, b = text.rfind("{"), text.rfind("}")
         if a == -1 or b <= a:
@@ -1020,6 +1238,8 @@ def measure_loudness(
         if not -99.0 <= values[0] <= 0.0:
             return None
         return data
+    except CancelledError:
+        raise
     except Exception:
         return None
 
@@ -1157,12 +1377,11 @@ def build_command(
     overlay_idx: int | None = None
     overlay_path: Path | None = None
     if overlay_image_path:
-        candidate = Path(overlay_image_path)
-        if candidate.is_file() and candidate.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-            overlay_idx = next_idx
-            overlay_path = candidate
-            args += ["-i", str(candidate)]
-            next_idx += 1
+        candidate = _validate_overlay_image_file(overlay_image_path)
+        overlay_idx = next_idx
+        overlay_path = candidate
+        args += ["-i", str(candidate)]
+        next_idx += 1
 
     resolved_key_color = None
     if banner is not None and banner_utils.normalize_bg_mode(banner.key_mode) == "green":
@@ -1476,6 +1695,26 @@ def resolve_banner_window(
     )
 
 
+_NON_GPU_ERROR_MARKERS = (
+    "no such file", "no such filter", "filter_complex", "complex filter",
+    "filtergraph", "reinitializing filter", "error initializing filter",
+    "cannot find a matching stream", "fontconfig", "font file",
+    "unable to open font", "error opening subtitle", "error opening font",
+    "error opening input", "error opening output", "error opening file",
+    "permission denied", "invalid data found", "moov atom not found",
+    "unable to find a suitable output format",
+)
+_HW_ERROR_MARKERS = (
+    "nvenc", "nvidia", "cuda", "amf", "qsv", "onevpl", "mfx", "vaapi",
+    "vulkan", "dxva", "d3d11", "gpu", "hardware encoder", "hw encoder",
+    "hardware acceleration", "encoder error", "opening encoder",
+    "error while opening encoder", "error initializing output stream",
+    "unsupported pixel format", "device", "driver", "adapter", "init failed",
+    "initialization failed", "failed to initialize", "cannot load",
+    "3221225477", "-1073741819", "0xc0000005",
+)
+
+
 def _is_hw_crash_or_access_violation(exc: BaseException) -> bool:
     """Распознаёт Access Violation (3221225477 / 0xC0000005) и ошибки GPU-энкодера."""
     low = str(exc or "").lower()
@@ -1494,6 +1733,25 @@ def _is_hw_crash_or_access_violation(exc: BaseException) -> bool:
     )
 
 
+def _is_hardware_encoder_error(exc: BaseException, active_encoder: str | None) -> bool:
+    """True только для ошибок аппаратного кодировщика/драйвера GPU.
+
+    Ошибки отсутствующего входа, битого filter_complex, ASS/путей и прочие
+    не-GPU ошибки FFmpeg должны пробрасываться без переключения на CPU.
+    """
+    low = str(exc or "").lower()
+    if not low:
+        return False
+    if any(tok in low for tok in _NON_GPU_ERROR_MARKERS):
+        return False
+    enc = str(active_encoder or "").strip().lower()
+    if enc and enc != "libx264" and enc in low:
+        return True
+    if any(tok in low for tok in _HW_ERROR_MARKERS):
+        return True
+    return _is_hw_crash_or_access_violation(exc)
+
+
 def _attempt_render_with_fallback(
     *,
     attempt_fn: Callable[[str, str | None], None],
@@ -1504,7 +1762,7 @@ def _attempt_render_with_fallback(
     clip_index: int,
     log: Callable[[str], None],
 ) -> None:
-    """Рендерит клип с мгновенным автооткатом на CPU libx264 при сбое драйвера/GPU."""
+    """Рендерит клип с откатом на CPU libx264 только при ошибке GPU-кодировщика."""
     with lock:
         use_cpu_fallback = state["hw_failed"] or active_encoder == "libx264"
     if use_cpu_fallback:
@@ -1515,6 +1773,8 @@ def _attempt_render_with_fallback(
     except CancelledError:
         raise
     except Exception as hw_exc:
+        if not _is_hardware_encoder_error(hw_exc, active_encoder):
+            raise
         with lock:
             state["hw_failed"] = True
         if _is_hw_crash_or_access_violation(hw_exc):
@@ -1710,7 +1970,9 @@ def render_clips(
         ffprobe_bin = str(Path(ffmpeg).with_name("ffprobe.exe"))
         if not Path(ffprobe_bin).is_file():
             ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
-        if run_preflight and not has_video_stream(ffprobe_bin, source):
+        if run_preflight and not has_video_stream(
+            ffprobe_bin, source, cancel_event=cancel_event
+        ):
             raise RuntimeError(
                 f"Входной файл не содержит видеопотока ({source.name}) — требуется скачивание видеосегмента."
             )
@@ -1737,7 +1999,13 @@ def render_clips(
         if cached_m is not None:
             measured = cached_m
         else:
-            measured = measure_loudness(ffmpeg, source, segment, audio_stream_index=audio_stream_index)
+            measured = measure_loudness(
+                ffmpeg, source, segment,
+                audio_stream_index=audio_stream_index,
+                cancel_event=cancel_event,
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Рендер отменён пользователем")
             if on_measured_loudness is not None:
                 on_measured_loudness(index, measured)
         audio_filter = build_audio_filter(measured, segment.duration)
@@ -1757,6 +2025,8 @@ def render_clips(
                 progress(min((done + f) / total, 1.0))
 
         def _attempt_render(enc_name: str, preset_name: str | None) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Рендер отменён пользователем")
             cens_i = censor_intervals_list[index] if censor_intervals_list else None
             raw_sub = subtitle_paths[index] if subtitle_paths else None
             uniq_sub: Path | None = None
@@ -1821,6 +2091,8 @@ def render_clips(
                 clip_index=index,
                 log=log,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Рендер отменён пользователем")
             finalize_clip(staged, out_path)
         except BaseException:
             safe_unlink(staged)
@@ -1835,19 +2107,48 @@ def render_clips(
         if progress:
             progress(done / total)
 
-    with ThreadPoolExecutor(max_workers=max(1, min(eff_workers, total))) as pool:
-        futures = [pool.submit(work, i, s) for i, s in enumerate(segments)]
-        for future in as_completed(futures):
-            try:
-                future.result()
-            except CancelledError:
+    pool = ThreadPoolExecutor(max_workers=max(1, min(eff_workers, total)))
+    futures = [pool.submit(work, i, s) for i, s in enumerate(segments)]
+    pending = set(futures)
+    cancelled = bool(cancel_event is not None and cancel_event.is_set())
+    try:
+        while pending:
+            if cancel_event is not None and cancel_event.is_set():
                 with lock:
                     state["cancelled"] = True
-                renderer.cancel()
-            except Exception as exc:
-                with lock:
-                    errors.append(str(exc))
-                log(f"Клип не удался: {str(exc)[:300]}")
+                cancelled = True
+                break
+            done, pending = wait(
+                pending, timeout=0.1, return_when=FIRST_COMPLETED
+            )
+            for future in done:
+                if future.cancelled():
+                    continue
+                try:
+                    future.result()
+                except CancelledError:
+                    with lock:
+                        state["cancelled"] = True
+                    cancelled = True
+                    renderer.cancel()
+                except FutureCancelledError:
+                    continue
+                except Exception as exc:
+                    with lock:
+                        errors.append(str(exc))
+                    log(f"Клип не удался: {str(exc)[:300]}")
+            if cancelled or state["cancelled"]:
+                break
+    finally:
+        if cancelled or state["cancelled"] or (
+            cancel_event is not None and cancel_event.is_set()
+        ):
+            for future in futures:
+                future.cancel()
+            renderer.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+        else:
+            pool.shutdown(wait=True)
     if state["cancelled"] or (cancel_event is not None and cancel_event.is_set()):
         raise CancelledError("Рендер отменён пользователем")
     if not results:

@@ -263,6 +263,13 @@ def check_for_update(
         state.status = "error"
         state.error = "В релизе нет установщика boCut Studio."
         return state.as_dict()
+    if not selected["checksums_url"]:
+        state.status = "error"
+        state.error = (
+            "В релизе отсутствует checksums.txt — невозможно проверить "
+            "SHA-256 установщика. Обновление отменено."
+        )
+        return state.as_dict()
 
     state.status = "available"
     state.asset_name = selected["asset_name"]
@@ -286,13 +293,14 @@ def download_update(
     asset_name: str,
     dest_dir: Path,
     *,
+    asset_size: int = 0,
     checksums_url: str = "",
     expected_sha256: str = "",
     on_progress: Callable[[int, int], None] | None = None,
     on_verify: Callable[[], None] | None = None,
     client: httpx.Client | None = None,
 ) -> Path:
-    """Скачивает установщик в .part и проверяет SHA-256, если есть checksums.txt."""
+    """Скачивает установщик в .part, проверяет размер и SHA-256, затем атомарно сохраняет."""
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     safe_name = Path(asset_name).name
@@ -307,12 +315,19 @@ def download_update(
     http = client or _client(DOWNLOAD_TIMEOUT)
     try:
         expected = expected_sha256.strip().lower()
-        if not expected and checksums_url:
+        if not expected:
+            if not checksums_url:
+                raise UpdateError(
+                    "Отсутствует checksums.txt — невозможно проверить SHA-256 "
+                    "установщика. Обновление отменено."
+                )
             checks_resp = http.get(checksums_url)
             checks_resp.raise_for_status()
             expected = parse_checksums(checks_resp.text).get(safe_name, "")
             if not expected:
                 raise UpdateError(f"В {CHECKSUMS_NAME} нет хеша для {safe_name}")
+        if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+            raise UpdateError("Некорректный формат SHA-256 для установщика.")
 
         downloaded = 0
         with http.stream("GET", asset_url) as resp:
@@ -327,12 +342,18 @@ def download_update(
                     if on_progress is not None:
                         on_progress(downloaded, total)
 
-        if expected:
-            if on_verify is not None:
-                on_verify()
-            if _sha256_file(tmp) != expected:
-                tmp.unlink(missing_ok=True)
-                raise UpdateError("Скачанный файл повреждён: SHA-256 не совпадает.")
+        if on_verify is not None:
+            on_verify()
+        actual_size = tmp.stat().st_size if tmp.is_file() else 0
+        if asset_size and int(asset_size) > 0 and actual_size != int(asset_size):
+            tmp.unlink(missing_ok=True)
+            raise UpdateError(
+                f"Размер скачанного файла ({actual_size} байт) не совпадает "
+                f"с заявленным ({int(asset_size)} байт). Обновление отменено."
+            )
+        if _sha256_file(tmp) != expected:
+            tmp.unlink(missing_ok=True)
+            raise UpdateError("Скачанный файл повреждён: SHA-256 не совпадает.")
         tmp.replace(target)
         return target
     except httpx.HTTPStatusError as exc:
@@ -474,6 +495,7 @@ class UpdateManager:
             url = self._state.asset_url
             name = self._state.asset_name
             checksums = self._state.checksums_url
+            asset_size = self._state.asset_size
 
         def _progress(downloaded: int, total: int) -> None:
             with self._lock:
@@ -492,6 +514,7 @@ class UpdateManager:
                 url,
                 name,
                 self.download_folder,
+                asset_size=asset_size,
                 checksums_url=checksums,
                 on_progress=_progress,
                 on_verify=_verifying,

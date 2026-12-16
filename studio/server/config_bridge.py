@@ -1,6 +1,7 @@
 """Мост между JSON-конфигом Studio WYSIWYG, core.pipeline.JobConfig и .env."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
@@ -13,6 +14,8 @@ from utils import env_file
 
 _UNIQUIFY_MODES = ("off", "light", "light_no_zoom")
 _UI_SCALES = (0.8, 0.9, 1.0, 1.1, 1.2)
+OVERLAY_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+log = logging.getLogger("studio.config_bridge")
 
 
 def normalize_uniquify_mode(value: Any) -> str:
@@ -182,25 +185,40 @@ DEFAULT_SUB_MODEL = "small"
 RETENTION_KEYS = ("retention_enabled", "retention_preset", "retention_video", "retention_videos")
 
 
-def _normalize_retention(cfg: dict) -> dict:
+def _normalize_retention(
+    cfg: dict,
+    *,
+    explicit_enabled: bool | None = None,
+) -> dict:
     """Согласует поля залипалки; явное выключение важнее автоподстановки.
 
     Если пользователь выключил залипалку (`retention_enabled: False`), все
-    три поля очищаются и дефолтный стиль НЕ подставляется. Иначе для
-    «Фулл + Залипалка» без выбора оставляем базовый стиль, чтобы низ кадра
-    не был пустым.
+    три поля очищаются и дефолтный стиль НЕ подставляется. Для
+    «Фулл + Залипалка» без явного выбора оставляем базовый стиль, чтобы низ
+    кадра не был пустым. Для webcam_retention без источника валидация позже
+    вернёт понятную ошибку вместо молчаливого blur-фолбэка.
     """
     enabled = _as_bool(cfg.get("retention_enabled"), False)
     crop_mode = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
-    if crop_mode == "webcam_retention":
-        # Режим без залипалки не имеет смысла — включаем её принудительно.
-        enabled = True
-    cfg["retention_enabled"] = bool(enabled)
     raw = cfg.get("retention_videos")
     videos = [str(v).strip() for v in raw if str(v or "").strip()] if isinstance(raw, (list, tuple)) else []
-    preset = str(cfg.get("retention_preset") or "").strip()
-    if preset not in retention_bg.RETENTION_PRESET_IDS:
-        preset = ""
+    preset_raw = str(cfg.get("retention_preset") or "").strip()
+    preset = preset_raw if preset_raw in retention_bg.RETENTION_PRESET_IDS else ""
+    single_raw = cfg.get("retention_video")
+    single = str(single_raw).strip() if single_raw is not None else ""
+    has_explicit_source = bool(videos or preset_raw or (single and single != "random"))
+    if crop_mode == "webcam_retention":
+        # Режим «вебка + залипалка» всегда требует/включает залипалку;
+        # отсутствие источника ловит validate_retention_config.
+        enabled = True
+    elif (
+        crop_mode == "full_retention"
+        and explicit_enabled is None
+        and has_explicit_source
+    ):
+        # Старые проекты могли не хранить retention_enabled, но иметь выбор.
+        enabled = True
+    cfg["retention_enabled"] = bool(enabled)
     if cfg.get("retention_video") is None:
         # None в overrides = «стереть» (снятие одиночного выбора в UI).
         cfg["retention_video"] = ""
@@ -210,14 +228,132 @@ def _normalize_retention(cfg: dict) -> dict:
         cfg["retention_video"] = ""
         return cfg
     if crop_mode in ("full_retention", "webcam_retention") and not videos:
-        preset = preset or DEFAULT_RETENTION_PRESET
-        videos = [preset]
+        if crop_mode == "full_retention" and not preset_raw:
+            preset = DEFAULT_RETENTION_PRESET
+            videos = [preset]
+        elif preset:
+            videos = [preset]
     cfg["retention_preset"] = preset
     cfg["retention_videos"] = videos
     return cfg
 
 
-def _normalize_config_types(cfg: dict) -> dict:
+def validate_retention_config(cfg: dict, *, check_files: bool = True) -> None:
+    """Проверяет, что retention-режим имеет реальный источник залипалки.
+
+    Вызывается из build_job_config и API-эндпоинтов (там ValueError -> HTTP 400).
+    """
+    mode = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
+    if mode not in ("webcam_retention", "full_retention"):
+        return
+    label = "Вебка + залипалка" if mode == "webcam_retention" else "Фулл + залипалка"
+    if not bool(_as_bool(cfg.get("retention_enabled"), False)):
+        raise ValueError(
+            f"Режим «{label}» требует включённой залипалки: выберите встроенный "
+            "стиль или загруженный ролик залипалки."
+        )
+    raw_videos = cfg.get("retention_videos")
+    videos = (
+        [str(v).strip() for v in raw_videos if str(v or "").strip()]
+        if isinstance(raw_videos, (list, tuple))
+        else []
+    )
+    preset = str(cfg.get("retention_preset") or "").strip()
+    single = str(cfg.get("retention_video") or "").strip()
+    valid_count = 0
+    missing: list[str] = []
+    for name in videos:
+        if (
+            name in retention_bg.RETENTION_PRESET_IDS
+            or not check_files
+            or paths.resolve_retention_path(name) is not None
+        ):
+            valid_count += 1
+        else:
+            missing.append(name)
+    if preset:
+        if (
+            preset in retention_bg.RETENTION_PRESET_IDS
+            or not check_files
+            or paths.resolve_retention_path(preset) is not None
+        ):
+            valid_count += 1
+        else:
+            missing.append(preset)
+    if single:
+        if single == "random":
+            if not check_files or paths.scan_retentions():
+                valid_count += 1
+            else:
+                missing.append("random")
+        elif (
+            single in retention_bg.RETENTION_PRESET_IDS
+            or not check_files
+            or paths.resolve_retention_path(single) is not None
+        ):
+            valid_count += 1
+        else:
+            missing.append(single)
+    if valid_count <= 0:
+        detail = ", ".join(dict.fromkeys(missing))
+        raise ValueError(
+            f"Для режима «{label}» выберите встроенный стиль или загруженный "
+            "ролик залипалки"
+            + (f" (не найдено: {detail})" if detail else "")
+            + "."
+        )
+
+
+def validate_overlay_image_file(path: Path) -> None:
+    """Проверяет, что файл оверлей-картинки существует и декодируется Pillow."""
+    if not path.is_file():
+        log.warning("Картинка оверлея не найдена: %s", path)
+        raise ValueError(f"Картинка оверлея не найдена: {path}")
+    if path.suffix.lower() not in OVERLAY_IMAGE_SUFFIXES:
+        log.warning("Неподдерживаемый формат картинки оверлея: %s", path)
+        raise ValueError(
+            f"Неподдерживаемый формат картинки оверлея '{path.suffix.lower()}': "
+            "допустимы PNG, JPG и WEBP."
+        )
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            img.load()
+            if int(img.width) <= 0 or int(img.height) <= 0:
+                raise ValueError("нулевые размеры изображения")
+    except Exception as exc:
+        log.warning("Не удалось прочитать картинку оверлея %s: %s", path, exc)
+        raise ValueError(
+            f"Не удалось прочитать картинку оверлея: {path.name} ({exc})"
+        ) from exc
+
+
+def validate_overlay_config(cfg: dict, *, check_file: bool = True) -> None:
+    """Валидирует интервал показа оверлея и (опционально) его файл."""
+    raw_start = cfg.get("overlay_start")
+    raw_end = cfg.get("overlay_end")
+    start = None if raw_start in (None, "") else _as_float(raw_start, None)
+    end = None if raw_end in (None, "") else _as_float(raw_end, None)
+    if raw_start not in (None, "") and start is None:
+        raise ValueError("Некорректное время начала показа оверлея.")
+    if raw_end not in (None, "") and end is None:
+        raise ValueError("Некорректное время окончания показа оверлея.")
+    if start is not None and start < 0:
+        raise ValueError("Время начала показа оверлея не может быть отрицательным.")
+    if end is not None and end < 0:
+        raise ValueError("Время окончания показа оверлея не может быть отрицательным.")
+    if start is not None and end is not None and start >= end:
+        raise ValueError(
+            f"Время начала показа оверлея ({start:g} с) должно быть меньше "
+            f"времени окончания ({end:g} с)."
+        )
+    raw_path = str(cfg.get("overlay_image_path") or "").strip()
+    if raw_path and check_file:
+        validate_overlay_image_file(Path(raw_path))
+
+
+def _normalize_config_types(cfg: dict, *, explicit_retention_enabled: bool | None = None) -> dict:
     """Мягкая нормализация типов старых пресетов (аудит M-10).
 
     Тип берётся из default_studio_config(): bool -> честный разбор строк,
@@ -253,15 +389,18 @@ def _normalize_config_types(cfg: dict) -> dict:
         parsed = _as_float(raw_sub_y, None)
         cfg["subtitle_y_pct"] = None if parsed is None else max(10.0, min(92.0, parsed))
 
-    return _normalize_retention(cfg)
+    return _normalize_retention(cfg, explicit_enabled=explicit_retention_enabled)
 
 
 def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dict:
     cfg = default_studio_config()
+    explicit_retention_enabled: bool | None = None
     if base:
         for k, v in base.items():
             if v is not None:
                 cfg[k] = v
+        if base.get("retention_enabled") is not None:
+            explicit_retention_enabled = _as_bool(base.get("retention_enabled"), False)
     if overrides:
         for k, v in overrides.items():
             # None для полей залипалки = явная очистка (снятие галочки в UI),
@@ -272,7 +411,9 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
                 or k in RETENTION_KEYS
             ):
                 cfg[k] = v
-    return _normalize_config_types(cfg)
+        if overrides.get("retention_enabled") is not None:
+            explicit_retention_enabled = _as_bool(overrides.get("retention_enabled"), False)
+    return _normalize_config_types(cfg, explicit_retention_enabled=explicit_retention_enabled)
 
 
 def banners_dir() -> Path:
@@ -395,6 +536,11 @@ def build_job_config(
     crop_mode_raw = _normalize_crop_mode(cfg.get("crop_mode"), cfg.get("layout"))
     if is_movies and crop_mode_raw in ("split", "webcam_retention", "webcam_blur"):
         crop_mode_raw = "blur"
+    validate_cfg = dict(cfg)
+    validate_cfg["crop_mode"] = crop_mode_raw
+    validate_cfg["layout"] = None
+    validate_retention_config(validate_cfg)
+    validate_overlay_config(validate_cfg)
     try:
         range_start, range_end = time_range.normalize_time_range(
             cfg.get("range_start"), cfg.get("range_end")

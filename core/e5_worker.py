@@ -264,13 +264,21 @@ class E5WorkerClient:
         if proc is None:
             return
         try:
-            self._send({"cmd": "exit"})
+            if proc.poll() is None and proc.stdin is not None:
+                proc.stdin.write(_json_lines({"cmd": "exit"}) + "\n")
+                proc.stdin.flush()
         except Exception:
             pass
         try:
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             self._terminate(proc)
+        for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+            if stream is not None and hasattr(stream, "close"):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
     def _terminate(self, proc: subprocess.Popen[str]) -> None:
         try:
@@ -328,15 +336,18 @@ class E5WorkerClient:
             except queue.Empty:
                 proc = self._proc
                 if proc is not None and proc.poll() is not None:
+                    self._abort()
                     raise E5WorkerError(self._error_text("E5-воркер завершился"))
                 continue
             if item is None:
+                self._abort()
                 raise E5WorkerError(self._error_text("E5-воркер закрыл stdout"))
             try:
                 msg = json.loads(item)
             except json.JSONDecodeError:
                 continue
             if msg.get("event") == "error":
+                self._abort()
                 raise E5WorkerError(str(msg.get("message") or "ошибка E5-воркера"))
             return msg
 

@@ -21,7 +21,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -115,6 +117,27 @@ def export_files() -> list[Path]:
     return files
 
 
+def export_files_from_dir(directory: Path) -> list[Path]:
+    """Обходит каталог экспорта целиком (включая .gitignore-файлы), не следуя по symlink."""
+    root = Path(directory).expanduser().resolve()
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        kept_dirs: list[str] = []
+        for dirname in dirnames:
+            if dirname == ".git":
+                continue
+            candidate = base / dirname
+            if candidate.is_symlink():
+                files.append(candidate)
+            else:
+                kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
+        for filename in filenames:
+            files.append(base / filename)
+    return sorted(files)
+
+
 def _is_allowed_abs_path(raw_match: str) -> bool:
     # В исходниках пути записаны с экранированным слэшем (D:\\clips_data):
     # схлопываем повторы, чтобы сравнение с allowlist было честным.
@@ -161,16 +184,42 @@ def check_personal_paths(rel: str, text: str, violations: list[str]) -> None:
             violations.append(f"АБСОЛЮТНЫЙ ПУТЬ WINDOWS в {rel}:{line_no}: {m.group(0)[:70]}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--list", action="store_true", help="Print full export file list")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--dir",
+        dest="directory",
+        default="",
+        help="Проверить указанный каталог экспорта целиком (включая ignored-файлы)",
+    )
+    args = parser.parse_args(argv)
 
-    files = export_files()
+    if args.directory:
+        base_root = Path(args.directory).expanduser().resolve()
+        files = export_files_from_dir(base_root)
+    else:
+        base_root = REPO_ROOT
+        files = export_files()
     violations: list[str] = []
     scanned = 0
     for path in files:
-        rel = path.relative_to(REPO_ROOT).as_posix()
+        try:
+            rel = path.relative_to(base_root).as_posix()
+        except ValueError:
+            rel = path.name
+        try:
+            lst = path.lstat()
+        except OSError as exc:
+            violations.append(f"НЕДОСТУПНЫЙ ФАЙЛ: {rel} ({exc})")
+            continue
+        if stat.S_ISLNK(lst.st_mode):
+            try:
+                target = os.readlink(path)
+            except OSError:
+                target = "?"
+            violations.append(f"ЗАПРЕЩЁННЫЙ СИМЛИНК (symlink): {rel} -> {target[:160]}")
+            continue
         name = path.name.lower()
         if name in FORBIDDEN_NAMES:
             violations.append(f"ЗАПРЕЩЁННЫЙ ФАЙЛ: {rel}")
@@ -214,8 +263,8 @@ def main() -> int:
     print(f"Файлов в экспорте: {len(files)}  (просканировано текстовых: {scanned})")
     if args.list:
         print("\n--- Список файлов на публикацию ---")
-        for path in sorted(files, key=lambda p: p.relative_to(REPO_ROOT).as_posix()):
-            print("  " + path.relative_to(REPO_ROOT).as_posix())
+        for path in sorted(files, key=lambda p: p.relative_to(base_root).as_posix()):
+            print("  " + path.relative_to(base_root).as_posix())
     if violations:
         print(f"\nНАРУШЕНИЯ ({len(violations)}):")
         for v in violations:
