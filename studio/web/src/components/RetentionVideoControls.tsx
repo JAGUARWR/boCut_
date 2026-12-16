@@ -1,8 +1,9 @@
 import React, { useRef, useState } from "react";
-import { Eye, Trash2, Upload } from "lucide-react";
+import { Eye, Sparkles, Trash2, Upload } from "lucide-react";
 import { api } from "../api";
 import type { RetentionPreset, RetentionVideoItem, StudioConfig } from "../types";
 import { EMPTY_RETENTION, safeNum } from "../utils/configNorm";
+import { RetentionGeneratorModal } from "./RetentionGeneratorModal";
 
 interface Props {
   retentionVideo: string;
@@ -48,6 +49,7 @@ export function RetentionVideoControls({
   const [uploadStatus, setUploadStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [generatorOpen, setGeneratorOpen] = useState(false);
 
   const safeRetentions = Array.isArray(retentions) ? retentions : [];
   const safePresets = Array.isArray(presets) ? presets : [];
@@ -107,6 +109,25 @@ export function RetentionVideoControls({
     onPreviewChange?.("");
   };
 
+  const useGeneratedRetention = (item: RetentionVideoItem) => {
+    const next = Array.from(new Set([...effectiveSelected, item.name]));
+    applySelection(next);
+    onPreviewChange?.(item.name);
+  };
+
+  const generatorModal = (
+    <RetentionGeneratorModal
+      open={generatorOpen}
+      onClose={() => setGeneratorOpen(false)}
+      onGenerated={(_item, all) => {
+        onRetentionsUpdated?.(all);
+      }}
+      onUse={(item) => {
+        useGeneratedRetention(item);
+      }}
+    />
+  );
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
@@ -158,15 +179,27 @@ export function RetentionVideoControls({
 
   if (!isOn) {
     return (
-      <div className={`${compact ? "p-3" : "p-4"} rounded-xl bg-[#09090B] border border-white/[0.08]`}>
-        <div className="text-[13px] text-[#9CA3AF] leading-relaxed">
-          Залипалка выключена. Нижняя часть кадра остаётся чистой, пока вы не включите её снова.
+      <>
+        <div className={`${compact ? "p-3" : "p-4"} rounded-xl bg-[#09090B] border border-white/[0.08] space-y-2.5`}>
+          <div className="text-[13px] text-[#9CA3AF] leading-relaxed">
+            Залипалка выключена. Нижняя часть кадра остаётся чистой, пока вы не включите её снова.
+          </div>
+          <button
+            type="button"
+            onClick={() => setGeneratorOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Сгенерировать залипалку
+          </button>
         </div>
-      </div>
+        {generatorModal}
+      </>
     );
   }
 
   return (
+    <>
     <div
       className={`${compact ? "p-3" : "p-4"} rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3`}
     >
@@ -186,6 +219,15 @@ export function RetentionVideoControls({
               Сбросить
             </button>
           )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setGeneratorOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#F4F4F5] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Сгенерировать залипалку
+          </button>
           <button
             type="button"
             disabled={busy}
@@ -313,5 +355,7 @@ export function RetentionVideoControls({
         </div>
       )}
     </div>
+    {generatorModal}
+    </>
   );
 }

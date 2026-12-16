@@ -35,6 +35,7 @@ from core import (
     paths,
     publisher,
     retention_bg,
+    retention_generator,
     runtime,
     runtime_rules,
     source_cache,
@@ -75,6 +76,71 @@ MAX_RETENTION_UPLOAD_BYTES = 500 * 1024 * 1024
 OVERLAY_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 IMAGE_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 VIDEO_UPLOAD_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
+
+AI_ACTION_LABELS: dict[str, str] = {
+    "switch_whisper_small": "Переключить Whisper на small",
+    "switch_cpu_render": "Переключить рендер на CPU",
+    "clear_cache": "Очистить временный кэш",
+    "disable_retention": "Выключить залипалку",
+    "change_storage_dir": "Сменить папку хранения (вручную в настройках)",
+    "retry_job": "Перезапустить задачу",
+}
+AI_SAFE_ACTIONS = frozenset({
+    "switch_whisper_small",
+    "switch_cpu_render",
+    "clear_cache",
+    "disable_retention",
+    "retry_job",
+})
+_YTDLP_UPDATE_LOCK = threading.Lock()
+
+
+def _ai_action_items(actions: list[str] | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for raw in actions or []:
+        action_id = str(raw or "").strip()
+        if not action_id:
+            continue
+        out.append({
+            "id": action_id,
+            "label": AI_ACTION_LABELS.get(action_id, action_id),
+            "safe": action_id in AI_SAFE_ACTIONS,
+        })
+    return out
+
+
+def _clean_temp_dir(root: Path) -> dict[str, Any]:
+    """Удаляет файлы/пустые папки внутри temp-каталога; возвращает статистику."""
+    removed_files = 0
+    freed_bytes = 0
+    root = Path(root)
+    if root.is_dir():
+        try:
+            entries = sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True)
+        except OSError:
+            entries = []
+        for path in entries:
+            try:
+                if path.is_file() or path.is_symlink():
+                    size = path.stat().st_size
+                    path.unlink(missing_ok=True)
+                    removed_files += 1
+                    freed_bytes += max(0, int(size))
+                elif path.is_dir():
+                    try:
+                        path.rmdir()
+                    except OSError:
+                        pass
+            except OSError:
+                continue
+    freed_mb = round(freed_bytes / (1024 * 1024), 2)
+    return {
+        "ok": True,
+        "freed_bytes": freed_bytes,
+        "freed_mb": freed_mb,
+        "removed_files": removed_files,
+        "message": f"Временные файлы очищены: освобождено {freed_mb:.1f} МБ",
+    }
 
 
 async def _stream_upload_to_temp(
@@ -254,6 +320,13 @@ class AiActionReq(BaseModel):
     job_id: str | None = None
 
 
+class AiRepairStartReq(BaseModel):
+    project_id: str | None = None
+    job_id: str | None = None
+    error: str | None = None
+    logs: list[str] | None = None
+
+
 class AiClipCopyReq(BaseModel):
     transcript: str | None = None
     style: str | None = None
@@ -331,6 +404,19 @@ class DownloaderStartReq(BaseModel):
 
 class DownloaderOpenFolderReq(BaseModel):
     path: str | None = None
+
+
+class RetentionGeneratorReq(BaseModel):
+    scene: Any = "ring_escape"
+    palette: Any = "cyberpunk"
+    duration_sec: Any = 30.0
+    fps: Any = 30
+    speed: Any = "normal"
+    aspect: Any = "half"
+    sound_enabled: Any = True
+    sound_volume: Any = 0.35
+    seed: Any = None
+    name: Any = None
 
 
 def _tail_text_file(path: Path, max_lines: int = 120) -> str:
@@ -493,6 +579,190 @@ def create_app(
         if raw_port.isdigit() and int(raw_port) > 0:
             eff_port = int(raw_port)
 
+    # Фоновые генераторы залипалок (Retention Generator 2.0)
+    ret_gen_lock = threading.Lock()
+    ret_gen_jobs: dict[str, dict[str, Any]] = {}
+    ret_gen_preview_cache: dict[str, bytes] = {}
+
+    # Фоновые задачи «Починки с ИИ» (удалённая диагностика из Telegram-бота)
+    ai_repair_lock = threading.Lock()
+    ai_repair_jobs: dict[str, dict[str, Any]] = {}
+
+    def _ai_repair_public(job: dict[str, Any]) -> dict[str, Any]:
+        result = {
+            "title": str(job.get("title") or ""),
+            "explanation": str(job.get("explanation") or ""),
+            "actions": list(job.get("actions") or []),
+            "action_items": list(job.get("action_items") or []),
+            "remaining": job.get("remaining"),
+            "limit": job.get("limit"),
+        }
+        return {
+            "job_id": str(job.get("job_id") or ""),
+            "status": str(job.get("status") or "running"),
+            "running": str(job.get("status") or "running") == "running",
+            "project_id": str(job.get("project_id") or ""),
+            "project_title": str(job.get("project_title") or ""),
+            "error_text": str(job.get("error_text") or ""),
+            "title": result["title"],
+            "explanation": result["explanation"],
+            "actions": result["actions"],
+            "action_items": result["action_items"],
+            "remaining": result["remaining"],
+            "limit": result["limit"],
+            "error": str(job.get("error") or ""),
+            "created_at": job.get("created_at"),
+            "finished_at": job.get("finished_at"),
+            "result": result,
+        }
+
+    def _ai_repair_worker(job_id: str) -> None:
+        with ai_repair_lock:
+            job = ai_repair_jobs.get(job_id)
+            if job is None:
+                return
+            job_copy = dict(job)
+        try:
+            res = ai_assistant.diagnose_error(
+                str(job_copy.get("error_text") or ""),
+                list(job_copy.get("logs") or []),
+                json.dumps(_ai_system_info(), ensure_ascii=False),
+                app_version=runtime.APP_VERSION,
+                proxy_url=_ai_proxy_url(),
+            )
+            actions = [str(a).strip() for a in (res.get("actions") or []) if str(a).strip()]
+            action_items = _ai_action_items(actions)
+            with ai_repair_lock:
+                cur = ai_repair_jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "done"
+                    cur["title"] = str(res.get("title") or "Не удалось определить причину").strip()
+                    cur["explanation"] = str(res.get("explanation") or "").strip()
+                    cur["actions"] = actions
+                    cur["action_items"] = action_items
+                    cur["remaining"] = res.get("remaining")
+                    cur["limit"] = res.get("limit")
+                    cur["error"] = ""
+                    cur["finished_at"] = time.time()
+        except Exception as exc:
+            with ai_repair_lock:
+                cur = ai_repair_jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "error"
+                    cur["error"] = str(exc)[:400] or exc.__class__.__name__
+                    cur["finished_at"] = time.time()
+
+    def _retgen_has_active() -> bool:
+        with ret_gen_lock:
+            return any(j.get("status") == "running" for j in ret_gen_jobs.values())
+
+    def _retgen_cancel_all(timeout: float = 3.0) -> None:
+        with ret_gen_lock:
+            active = [j for j in ret_gen_jobs.values() if j.get("status") == "running"]
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        for job in active:
+            ev = job.get("cancel_event")
+            if ev is not None:
+                try:
+                    ev.set()
+                except Exception:
+                    pass
+        for job in active:
+            thread = job.get("thread")
+            if thread is not None and thread.is_alive():
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining > 0.0:
+                    thread.join(timeout=remaining)
+
+    def _retgen_public_job(job: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "job_id": str(job.get("job_id") or ""),
+            "status": str(job.get("status") or "running"),
+            "progress": int(max(0.0, min(100.0, float(job.get("progress") or 0.0)))),
+            "scene": str(job.get("scene") or ""),
+            "palette": str(job.get("palette") or ""),
+            "duration_sec": float(job.get("duration_sec") or 0.0),
+            "fps": int(job.get("fps") or 30),
+            "speed": str(job.get("speed") or "normal"),
+            "aspect": str(job.get("aspect") or "half"),
+            "sound_enabled": bool(job.get("sound_enabled", True)),
+            "sound_volume": float(job.get("sound_volume") or 0.0),
+            "seed": job.get("seed"),
+            "name": str(job.get("name") or ""),
+            "path": str(job.get("path") or ""),
+            "url": str(job.get("url") or ""),
+            "error": str(job.get("error") or ""),
+            "created_at": job.get("created_at"),
+            "finished_at": job.get("finished_at"),
+            "retentions": job.get("retentions") or [],
+        }
+
+    def _retgen_worker(job_id: str) -> None:
+        with ret_gen_lock:
+            job = ret_gen_jobs.get(job_id)
+            if job is None:
+                return
+            job_copy = dict(job)
+        target = Path(str(job_copy["target_path"]))
+        try:
+            try:
+                sysinfo = check_system()
+                ffmpeg_bin = str(sysinfo.ffmpeg)
+            except Exception as exc:
+                raise RuntimeError(f"FFmpeg не найден: {exc}") from exc
+
+            def _on_progress(value: float) -> None:
+                with ret_gen_lock:
+                    cur = ret_gen_jobs.get(job_id)
+                    if cur is not None and cur.get("status") == "running":
+                        cur["progress"] = max(float(cur.get("progress") or 0.0), float(value))
+
+            retention_generator.render_scene_video(
+                str(job_copy["scene"]),
+                str(job_copy["palette"]),
+                target,
+                duration_sec=float(job_copy["duration_sec"]),
+                fps=int(job_copy["fps"]),
+                speed=str(job_copy["speed"]),
+                aspect=str(job_copy["aspect"]),
+                sound_enabled=bool(job_copy["sound_enabled"]),
+                sound_volume=float(job_copy["sound_volume"]),
+                seed=job_copy.get("seed"),
+                ffmpeg=ffmpeg_bin,
+                cancel_event=job_copy.get("cancel_event"),
+                progress_cb=_on_progress,
+            )
+            items = paths.scan_retentions()
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "done"
+                    cur["progress"] = 100.0
+                    cur["name"] = target.name
+                    cur["path"] = str(target)
+                    cur["url"] = f"/api/retentions/{target.name}"
+                    cur["error"] = ""
+                    cur["retentions"] = items
+                    cur["finished_at"] = time.time()
+        except retention_generator.RetentionGenerationCancelled:
+            retention_generator.cleanup_partial_outputs(target)
+            paths.cleanup_retention_parts(target)
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "cancelled"
+                    cur["error"] = "Генерация отменена"
+                    cur["finished_at"] = time.time()
+        except Exception as exc:
+            retention_generator.cleanup_partial_outputs(target)
+            paths.cleanup_retention_parts(target)
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "error"
+                    cur["error"] = str(exc)
+                    cur["finished_at"] = time.time()
+
     def _shutdown_services() -> None:
         """Штатно гасит фоновые сервисы, worker, экспортёр и чекпоинтит SQLite WAL."""
         try:
@@ -510,6 +780,10 @@ def create_app(
             media_loader.stop_all_downloads(wait_timeout=3.0)
         except Exception:
             log.exception("shutdown: ошибка остановки media_loader")
+        try:
+            _retgen_cancel_all(timeout=3.0)
+        except Exception:
+            log.exception("shutdown: ошибка остановки генераторов залипалок")
         try:
             if hasattr(manager, "stop_all_active_processes"):
                 manager.stop_all_active_processes()
@@ -895,6 +1169,8 @@ def create_app(
 
     @app.post("/api/jobs/{project_id}/resume")
     @app.post("/api/projects/{project_id}/resume")
+    @app.post("/api/jobs/{project_id}/restart")
+    @app.post("/api/projects/{project_id}/restart")
     def resume_project(project_id: str, req: ResumeReq | None = Body(default=None)) -> dict:
         proj = studio_db.get_project(project_id)
         if not proj:
@@ -905,7 +1181,7 @@ def create_app(
         updated = manager.resume_project(project_id, restart=restart)
         snap = _queue_snapshot()
         enriched = _enrich_proj(updated or proj, snap)
-        return {"resumed": True, "restart": restart, "project": enriched}
+        return {"ok": True, "resumed": True, "restart": restart, "project": enriched}
 
     @app.get("/api/jobs/{project_id}")
     @app.get("/api/projects/{project_id}")
@@ -2091,6 +2367,162 @@ def create_app(
         webbrowser.open(target)
         return {"ok": True}
 
+    @app.get("/api/retentions/generator/meta")
+    def retention_generator_meta() -> dict:
+        return retention_generator.generator_meta()
+
+    @app.get("/api/retentions/generator/preview")
+    def retention_generator_preview(
+        scene: str = "ring_escape",
+        palette: str = "cyberpunk",
+        seed: str = "42",
+        aspect: str = "half",
+    ):
+        from fastapi.responses import Response
+
+        raw_seed = str(seed if seed is not None else "").strip()
+        seed_value: int = 42
+        if raw_seed:
+            try:
+                seed_value = int(raw_seed)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="Seed должен быть целым числом") from exc
+        try:
+            params = retention_generator.validate_generation_params(
+                scene=scene,
+                palette=palette,
+                duration_sec=retention_generator.DEFAULT_DURATION_SEC,
+                fps=retention_generator.DEFAULT_FPS,
+                speed=retention_generator.DEFAULT_SPEED,
+                aspect=aspect,
+                seed=seed_value,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cache_key = (
+            f"{params['scene']}:{params['palette']}:{seed_value}:{params['aspect']}:"
+            f"v{retention_generator.GENERATOR_VERSION}"
+        )
+        with ret_gen_lock:
+            cached = ret_gen_preview_cache.get(cache_key)
+        if cached is None:
+            try:
+                cached = retention_generator.render_preview_png_bytes(
+                    params["scene"], params["palette"], seed=seed_value, aspect=params["aspect"],
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Ошибка генерации превью: {exc}") from exc
+            with ret_gen_lock:
+                ret_gen_preview_cache[cache_key] = cached
+        return Response(
+            content=cached,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.post("/api/retentions/generator/start")
+    def retention_generator_start(req: RetentionGeneratorReq) -> dict:
+        try:
+            params = retention_generator.validate_generation_params(**req.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        effective_seed = (
+            int(params["seed"])
+            if params["seed"] is not None
+            else int(time.time_ns() & 0x7FFFFFFF)
+        )
+        base_name = str(params["name"] or "").strip() or f"{params['scene']}_{params['palette']}"
+        try:
+            target = paths.unique_retention_output_path(base_name, fallback="retention")
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Не удалось подготовить папку залипалок: {exc}") from exc
+        job_id = secrets.token_hex(8)
+        cancel_event = threading.Event()
+        job: dict[str, Any] = {
+            "job_id": job_id,
+            "status": "running",
+            "progress": 0.0,
+            "scene": params["scene"],
+            "palette": params["palette"],
+            "duration_sec": params["duration_sec"],
+            "fps": params["fps"],
+            "speed": params["speed"],
+            "aspect": params["aspect"],
+            "sound_enabled": params["sound_enabled"],
+            "sound_volume": params["sound_volume"],
+            "seed": effective_seed,
+            "name": target.name,
+            "target_path": str(target),
+            "path": "",
+            "url": "",
+            "error": "",
+            "created_at": time.time(),
+            "finished_at": None,
+            "cancel_event": cancel_event,
+            "thread": None,
+            "retentions": [],
+        }
+        worker = threading.Thread(target=_retgen_worker, args=(job_id,), daemon=True, name=f"retgen-{job_id}")
+        job["thread"] = worker
+        with ret_gen_lock:
+            ret_gen_jobs[job_id] = job
+            if len(ret_gen_jobs) > 80:
+                done_ids = [
+                    jid for jid, j in ret_gen_jobs.items()
+                    if j.get("status") != "running" and jid != job_id
+                ]
+                for jid in done_ids[: max(0, len(ret_gen_jobs) - 80)]:
+                    ret_gen_jobs.pop(jid, None)
+        worker.start()
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "status": "running",
+            "seed": effective_seed,
+            "name": target.name,
+        }
+
+    @app.get("/api/retentions/generator/status/{job_id}")
+    def retention_generator_status(job_id: str) -> dict:
+        with ret_gen_lock:
+            job = ret_gen_jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="Задача генерации не найдена")
+            return _retgen_public_job(job)
+
+    @app.post("/api/retentions/generator/cancel/{job_id}")
+    def retention_generator_cancel(job_id: str) -> dict:
+        with ret_gen_lock:
+            job = ret_gen_jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="Задача генерации не найдена")
+            cancel_event = job.get("cancel_event")
+            thread = job.get("thread")
+            target = Path(str(job.get("target_path") or ""))
+            status_now = str(job.get("status") or "running")
+        if cancel_event is not None:
+            try:
+                cancel_event.set()
+            except Exception:
+                pass
+        if status_now == "running" and thread is not None and thread.is_alive():
+            thread.join(timeout=15.0)
+        if target != Path("."):
+            retention_generator.cleanup_partial_outputs(target)
+            paths.cleanup_retention_parts(target)
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is not None and cur.get("status") == "running":
+                    cur["status"] = "cancelled"
+                    cur["error"] = "Генерация отменена"
+                    cur["finished_at"] = time.time()
+        with ret_gen_lock:
+            cur = ret_gen_jobs.get(job_id)
+            if cur is None:
+                raise HTTPException(status_code=404, detail="Задача генерации не найдена")
+            payload = _retgen_public_job(cur)
+        return {"ok": True, **payload}
+
     @app.get("/api/retentions")
     def list_retentions() -> dict:
         return {
@@ -2287,6 +2719,8 @@ def create_app(
                     busy = bool(media_loader.has_active_downloads())
                 except Exception:
                     busy = False
+            if not busy:
+                busy = _retgen_has_active()
             return busy
         except Exception:
             return False
@@ -2375,6 +2809,125 @@ def create_app(
             "proxy_url": _ai_proxy_url(),
         }
 
+    @app.post("/api/ai/repair/start")
+    def ai_repair_start(req: AiRepairStartReq | None = Body(default=None)) -> dict:
+        _require_ai()
+        payload = req or AiRepairStartReq()
+        project_id = str(payload.project_id or payload.job_id or "").strip()
+        error_text = str(payload.error or "").strip()
+        logs: list[str] = [str(x) for x in (payload.logs or [])]
+        proj: dict[str, Any] | None = None
+        if project_id:
+            proj = studio_db.get_project(project_id)
+            if not proj:
+                raise HTTPException(status_code=404, detail="Задача не найдена")
+        if proj is not None:
+            if hasattr(manager, "get_logs"):
+                try:
+                    job_logs = manager.get_logs(project_id)
+                    if isinstance(job_logs, list) and job_logs:
+                        logs = [str(x) for x in job_logs]
+                except Exception:
+                    pass
+            if not error_text:
+                error_text = str(proj.get("error_text") or proj.get("stage") or "").strip()
+            if not error_text and not logs:
+                error_text = f"Ошибка проекта «{proj.get('title') or project_id}»: статус {proj.get('status') or 'error'}"
+        elif not error_text and not logs:
+            # Плановая диагностика из главного меню: ищем последний упавший проект.
+            projects = studio_db.list_projects()
+            failed = next(
+                (
+                    p for p in projects
+                    if str(p.get("status") or "") in ("error", "failed", "interrupted")
+                ),
+                None,
+            )
+            if failed is not None:
+                proj = failed
+                project_id = str(failed.get("id") or "")
+                error_text = str(failed.get("error_text") or failed.get("stage") or "").strip()
+                if not error_text:
+                    error_text = f"Проект «{failed.get('title') or project_id}» завершился ошибкой"
+                if hasattr(manager, "get_logs"):
+                    try:
+                        job_logs = manager.get_logs(project_id)
+                        if isinstance(job_logs, list) and job_logs:
+                            logs = [str(x) for x in job_logs]
+                    except Exception:
+                        pass
+            else:
+                error_text = str(payload.error or "").strip() or "Плановая диагностика: явных ошибок в очереди нет"
+        if proj is None and not project_id:
+            # Если ошибка передана без project_id — всё равно пробуем привязать
+            # последний упавший проект, чтобы бот мог предложить перезапуск.
+            projects = studio_db.list_projects()
+            failed = next(
+                (
+                    p for p in projects
+                    if str(p.get("status") or "") in ("error", "failed", "interrupted")
+                ),
+                None,
+            )
+            if failed is not None:
+                proj = failed
+                project_id = str(failed.get("id") or "")
+        if not error_text and not logs:
+            raise HTTPException(status_code=400, detail="Нет текста ошибки для разбора")
+        job_id = secrets.token_hex(8)
+        job: dict[str, Any] = {
+            "job_id": job_id,
+            "status": "running",
+            "project_id": project_id,
+            "project_title": str((proj or {}).get("title") or ""),
+            "error_text": error_text[:2000],
+            "logs": logs[-100:],
+            "title": "",
+            "explanation": "",
+            "actions": [],
+            "action_items": [],
+            "remaining": None,
+            "limit": None,
+            "error": "",
+            "created_at": time.time(),
+            "finished_at": None,
+        }
+        with ai_repair_lock:
+            ai_repair_jobs[job_id] = job
+            if len(ai_repair_jobs) > 80:
+                done_ids = [
+                    jid for jid, j in ai_repair_jobs.items()
+                    if j.get("status") != "running" and jid != job_id
+                ]
+                for jid in done_ids[: max(0, len(ai_repair_jobs) - 80)]:
+                    ai_repair_jobs.pop(jid, None)
+        threading.Thread(
+            target=_ai_repair_worker, args=(job_id,), daemon=True, name=f"ai-repair-{job_id}"
+        ).start()
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "status": "running",
+            "project_id": project_id,
+            "project_title": str((proj or {}).get("title") or ""),
+        }
+
+    @app.get("/api/ai/repair/status")
+    def ai_repair_latest_status() -> dict:
+        with ai_repair_lock:
+            if not ai_repair_jobs:
+                raise HTTPException(status_code=404, detail="Задач починки с ИИ ещё нет")
+            latest = max(ai_repair_jobs.values(), key=lambda j: float(j.get("created_at") or 0.0))
+            return _ai_repair_public(latest)
+
+    @app.get("/api/ai/repair/status/{job_id}")
+    def ai_repair_status(job_id: str) -> dict:
+        with ai_repair_lock:
+            job = ai_repair_jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="Задача починки с ИИ не найдена")
+            return _ai_repair_public(job)
+
     @app.post("/api/ai/diagnose")
     def ai_diagnose(req: AiDiagnoseReq) -> dict:
         _require_ai()
@@ -2413,11 +2966,17 @@ def create_app(
 
         if action == "switch_whisper_small":
             save_settings_payload({"WHISPER_MODEL": "small"})
-            return {"ok": True, "action_id": action, "message": "Модель Whisper переключена на small"}
+            return {
+                "ok": True, "action_id": action, "safe": True,
+                "message": "Модель Whisper переключена на small",
+            }
 
         if action == "switch_cpu_render":
             save_settings_payload({"FORCE_CPU_RENDER": "1"})
-            return {"ok": True, "action_id": action, "message": "Рендер переключён на CPU (libx264)"}
+            return {
+                "ok": True, "action_id": action, "safe": True,
+                "message": "Рендер переключён на CPU (libx264)",
+            }
 
         if action == "clear_cache":
             active = manager.active_source_cache_keys() if hasattr(manager, "active_source_cache_keys") else set()
@@ -2426,6 +2985,7 @@ def create_app(
             return {
                 "ok": True,
                 "action_id": action,
+                "safe": True,
                 "message": f"Временный кэш очищен ({freed_mb} МБ)",
                 "stats": stats,
             }
@@ -2435,6 +2995,7 @@ def create_app(
                 return {
                     "ok": True,
                     "action_id": action,
+                    "safe": True,
                     "message": "Залипалка будет выключена в настройках нового проекта",
                 }
             proj = studio_db.get_project(job_id)
@@ -2450,12 +3011,16 @@ def create_app(
                 }
             )
             studio_db.update_project(job_id, config=cfg)
-            return {"ok": True, "action_id": action, "message": "Залипалка выключена в конфиге задачи"}
+            return {
+                "ok": True, "action_id": action, "safe": True,
+                "message": "Залипалка выключена в конфиге задачи",
+            }
 
         if action == "change_storage_dir":
             return {
                 "ok": True,
                 "action_id": action,
+                "safe": False,
                 "open_settings_storage": True,
                 "message": "Откройте настройки и выберите папку хранения",
             }
@@ -2473,6 +3038,7 @@ def create_app(
             return {
                 "ok": True,
                 "action_id": action,
+                "safe": True,
                 "can_retry": True,
                 "retried": retried,
                 "message": "Задача перезапущена" if retried else "Задачу можно перезапустить",
@@ -2555,6 +3121,20 @@ def create_app(
     @app.get("/api/system/repair/status")
     def get_repair_system_status() -> dict:
         return server_repair.get_repair_status()
+
+    @app.post("/api/system/clean-temp")
+    @app.post("/api/temp-files/clear")
+    @app.post("/api/system/temp-files/clear")
+    def clean_temp_files() -> dict:
+        if _jobs_busy():
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Сейчас выполняется активная задача или рендер — очистка временных файлов "
+                    "недоступна. Дождитесь завершения и повторите."
+                ),
+            )
+        return _clean_temp_dir(paths.TEMP_DIR)
 
     @app.get("/api/runtime-rules")
     def get_runtime_rules() -> dict:
@@ -2745,14 +3325,69 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc))
         return {"ok": True, "removed": removed, "model": models_manager.get_model_status(model_key)}
 
+    def _acquire_ytdlp_update() -> None:
+        if not _YTDLP_UPDATE_LOCK.acquire(blocking=False):
+            raise HTTPException(
+                status_code=409,
+                detail="Обновление yt-dlp уже выполняется. Дождитесь завершения.",
+            )
+
     @app.post("/api/tools/update-ytdlp")
-    @app.post("/api/ytdlp/update")
     def update_ytdlp() -> dict:
+        """Совместимый эндпоинт: точный старый ответ {ok, version}, но под защитой от параллельного запуска."""
+        _acquire_ytdlp_update()
         try:
-            ver = downloader.update_ytdlp_binary()
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)[-400:])
-        return {"ok": True, "version": ver}
+            try:
+                ver = downloader.update_ytdlp_binary()
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Не удалось обновить yt-dlp: {str(exc)[-300:]}",
+                ) from exc
+            return {"ok": True, "version": ver}
+        finally:
+            _YTDLP_UPDATE_LOCK.release()
+
+    @app.post("/api/ytdlp/update")
+    def update_ytdlp_structured() -> dict:
+        """Структурированное обновление yt-dlp для пульта/бота: обновлён / уже актуален."""
+        _acquire_ytdlp_update()
+        try:
+            try:
+                prev = str(downloader.get_ytdlp_version() or "").strip()
+            except Exception:
+                prev = ""
+            try:
+                ver = downloader.update_ytdlp_binary()
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Не удалось обновить yt-dlp: {str(exc)[-300:]}",
+                ) from exc
+            new_ver = str(ver or "").strip()
+            if not new_ver:
+                try:
+                    new_ver = str(downloader.get_ytdlp_version() or "").strip()
+                except Exception:
+                    new_ver = ""
+            already_latest = bool(prev and new_ver and prev == new_ver)
+            updated = bool(new_ver and not already_latest)
+            if already_latest:
+                message = f"yt-dlp уже актуален: {new_ver}"
+            elif new_ver:
+                message = f"yt-dlp обновлён до версии {new_ver}"
+            else:
+                message = "yt-dlp обновлён"
+            return {
+                "ok": True,
+                "updated": updated,
+                "already_latest": already_latest,
+                "version": new_ver,
+                "previous_version": prev,
+                "message": message,
+            }
+        finally:
+            _YTDLP_UPDATE_LOCK.release()
 
     @app.post("/api/youtube/login")
     def youtube_login() -> dict:
