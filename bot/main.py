@@ -39,10 +39,12 @@ async def _amain() -> None:
 
     from bot.handlers import router
     from bot.middlewares import AccessMiddleware
+    from bot.studio_client import StudioClient
     from bot.worker import Worker
 
     cfg = load_bot_config()
     sysinfo = check_system()
+    studio = StudioClient.from_env()
     # Длинный таймаут сессии: отправка видео до 48 МБ на мобильном аплинке.
     # Прокси обязателен: прямой TLS к api.telegram.org из РФ висит/обрывается,
     # как и у YouTube; aiohttp сам системный прокси Windows не читает.
@@ -62,9 +64,14 @@ async def _amain() -> None:
     dp["worker"] = worker
     dp["bot_cfg"] = cfg
     dp["sysinfo"] = sysinfo
+    dp["studio"] = studio
     logging.getLogger("bot").info(
-        "Бот запущен: разрешённых пользователей %d, баннеры %s, лимит %d МБ",
-        len(cfg.allowed_ids), cfg.banners_dir, cfg.max_upload_mb)
+        "Бот запущен: разрешённых пользователей %d, баннеры %s, лимит %d МБ, Studio API: %s",
+        len(cfg.allowed_ids),
+        cfg.banners_dir,
+        cfg.max_upload_mb,
+        studio.base_url if studio.configured else "автономно",
+    )
     worker_task = asyncio.create_task(worker.run())
     try:
         await dp.start_polling(bot)

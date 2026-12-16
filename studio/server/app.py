@@ -2777,7 +2777,7 @@ def create_app(
         return {"ok": True, "youtube_auth_ok": False}
 
     @app.post("/api/bot/start")
-    def start_bot() -> dict:
+    def start_bot(request: Request) -> dict:
         proc = app.state.bot_proc
         if proc is not None and proc.poll() is None:
             return {"running": True, "pid": proc.pid}
@@ -2825,10 +2825,17 @@ def create_app(
         except OSError:
             log_offset = 0
         bot_log = open(log_path, "a", encoding="utf-8", errors="replace")
+        # Пробрасываем боту адрес и токен именно этого запущенного Studio API:
+        # так Telegram-бот работает с той же БД/очередью/пресетами, без дублей.
+        bot_port = eff_port or request.url.port or 8000
+        bot_env = os.environ.copy()
+        bot_env["BOCUT_STUDIO_URL"] = f"http://127.0.0.1:{int(bot_port)}"
+        bot_env["BOCUT_STUDIO_TOKEN"] = str(resolved_token)
         try:
             proc = subprocess.Popen(
                 cmd,
                 cwd=cwd,
+                env=bot_env,
                 stdout=subprocess.DEVNULL,
                 stderr=bot_log,
                 **runtime.subprocess_hidden_kwargs(),

@@ -32,7 +32,42 @@ DEFAULT_SETTINGS = {
     "banner_scale": 60,
     "clips": 5,
     "subs": "Караоке",             # Караоке + ИИ | Караоке | Фразы | Выкл
+    # Настройки пульта управления Studio через Telegram-бота.
+    "preset_id": "",
+    "preset_name": "",
+    "subs_enabled": True,
+    "sub_outline_enabled": True,
+    "sub_highlight_enabled": True,
+    "hook_enabled": False,
+    "ai_search": False,
+    "randomize_style_per_clip": False,
+    "retention_random_start": False,
+    "auto_send_clips": False,
 }
+
+REMOTE_SETTING_KEYS = (
+    "preset_id",
+    "preset_name",
+    "subs_enabled",
+    "sub_outline_enabled",
+    "sub_highlight_enabled",
+    "hook_enabled",
+    "ai_search",
+    "randomize_style_per_clip",
+    "retention_random_start",
+    "auto_send_clips",
+)
+
+REMOTE_BOOL_KEYS = frozenset({
+    "subs_enabled",
+    "sub_outline_enabled",
+    "sub_highlight_enabled",
+    "hook_enabled",
+    "ai_search",
+    "randomize_style_per_clip",
+    "retention_random_start",
+    "auto_send_clips",
+})
 
 
 BOT_ID_ERROR = (
@@ -118,6 +153,26 @@ def save_last_settings(settings: dict) -> None:
     payload = {key: settings.get(key, default) for key, default in DEFAULT_SETTINGS.items()}
     LAST_SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
                                   encoding="utf-8")
+
+
+def load_remote_settings() -> dict:
+    """Настройки пульта бота для новых запусков из Telegram."""
+    all_settings = load_last_settings()
+    return {key: all_settings.get(key, DEFAULT_SETTINGS[key]) for key in REMOTE_SETTING_KEYS}
+
+
+def save_remote_settings(settings: dict) -> dict:
+    """Обновляет только remote-ключи, не затирая старые локальные настройки."""
+    merged = load_last_settings()
+    for key in REMOTE_SETTING_KEYS:
+        if key not in settings:
+            continue
+        value = settings[key]
+        if key in REMOTE_BOOL_KEYS:
+            value = bool(value)
+        merged[key] = str(value or "") if key in ("preset_id", "preset_name") else value
+    save_last_settings(merged)
+    return {key: merged.get(key, DEFAULT_SETTINGS[key]) for key in REMOTE_SETTING_KEYS}
 
 
 def fix_missing_banner(settings: dict, banners_dir: Path, available: list[str]) -> None:
