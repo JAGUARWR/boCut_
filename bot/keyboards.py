@@ -47,6 +47,38 @@ REMOTE_CLIP_CHOICES = [5, 10, 15, 20, 30]
 SUBS_CHOICES = ["Караоке + ИИ", "Караоке", "Фразы", "Выкл"]
 CLIP_CHOICES = [3, 5, 8, 10, 20, 35, 50, 75, 100]
 
+# Встроенные стили залипалок (совпадают с core/retention_bg.RETENTION_PRESETS).
+BUILTIN_RETENTION_PRESETS = (
+    {"id": "ring_escape", "name": "Побег из колец"},
+    {"id": "duplicator_traps", "name": "Ловушки-размножители"},
+    {"id": "spike_shaft", "name": "Шахта с шипами"},
+    {"id": "spiral_pipe", "name": "Множители (спираль)"},
+    {"id": "breaker_cluster", "name": "Разбивалка"},
+    {"id": "laser_battle", "name": "Лазерные битвы"},
+    {"id": "core_rings", "name": "Кольца с мишенью"},
+    {"id": "neon_rings", "name": "Неоновые кольца"},
+)
+BUILTIN_RETENTION_LABELS = {p["id"]: p["name"] for p in BUILTIN_RETENTION_PRESETS}
+DEFAULT_RETENTION_SELECTED = "ring_escape"
+DEFAULT_RETENTION_SELECTED_NAME = "Побег из колец"
+REMOTE_RETENTION_MODES = ("full_retention", "webcam_retention")
+
+
+def builtin_retention_presets() -> list[dict[str, str]]:
+    return [dict(p) for p in BUILTIN_RETENTION_PRESETS]
+
+
+def retention_label(key: str, fallback: str = "") -> str:
+    raw = str(key or "").strip()
+    if raw in BUILTIN_RETENTION_LABELS:
+        return BUILTIN_RETENTION_LABELS[raw]
+    return str(fallback or raw or DEFAULT_RETENTION_SELECTED_NAME)
+
+
+def _short_text(text: str, limit: int) -> str:
+    value = str(text or "").strip()
+    return value if len(value) <= limit else value[: max(1, limit - 1)] + "…"
+
 
 def cb(key: str, idx: int | str | None = None) -> str:
     data = key if idx is None else f"{key}:{idx}"
@@ -201,6 +233,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
                 KeyboardButton(text="📊 Статус"),
                 KeyboardButton(text="❓ Памятка"),
             ],
+            [KeyboardButton(text="🛠 Починить с ИИ")],
         ],
         resize_keyboard=True,
     )
@@ -260,20 +293,35 @@ def _range_label(d) -> str:
 
 def remote_draft_keyboard(d) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
+    rows: list[int] = []
     preset_name = str(getattr(d, "preset_name", "") or getattr(d, "preset_id", "") or "не выбран")
     crop_mode = str(getattr(d, "crop_mode", "blur") or "blur")
     cur_count = int(getattr(d, "ai_count", 5) or 5)
     b.button(text=f"📂 Пресет: {preset_name[:32]}", callback_data=cb("rcard", "presets"))
+    rows.append(1)
     b.button(
         text=f"🖼 Режим кадра: {REMOTE_CROP_TITLES.get(crop_mode, crop_mode)}",
         callback_data=cb("rcard", "crops"),
     )
+    rows.append(1)
+    if crop_mode in REMOTE_RETENTION_MODES:
+        ret_name = retention_label(
+            str(getattr(d, "retention_selected", "") or ""),
+            str(getattr(d, "retention_selected_name", "") or ""),
+        )
+        b.button(
+            text=f"🎮 Залипалка: {_short_text(ret_name, 32)}",
+            callback_data=cb("rcard", "retention"),
+        )
+        rows.append(1)
     b.button(text=f"🎞 Клипов: {cur_count}", callback_data=cb("rcard", "counts"))
+    rows.append(1)
     b.button(
         text=f"⏱ Диапазон: {_range_label(d)}",
         callback_data=cb("rcard", "range"),
     )
     b.button(text="🧹 Сбросить диапазон", callback_data=cb("rcard", "range_reset"))
+    rows.append(2)
     b.button(
         text=f"💬 Субтитры: {_onoff(getattr(d, 'subs_enabled', True))}",
         callback_data=cb("rcard", "t:subs_enabled"),
@@ -282,6 +330,7 @@ def remote_draft_keyboard(d) -> InlineKeyboardMarkup:
         text=f"🔥 Хук: {_onoff(getattr(d, 'hook_enabled', False))}",
         callback_data=cb("rcard", "t:hook_enabled"),
     )
+    rows.append(2)
     b.button(
         text=f"🤖 ИИ-отбор: {_onoff(getattr(d, 'ai_search', False))}",
         callback_data=cb("rcard", "t:ai_search"),
@@ -290,9 +339,12 @@ def remote_draft_keyboard(d) -> InlineKeyboardMarkup:
         text=f"🎲 Разный стиль на клип: {_onoff(getattr(d, 'randomize_style_per_clip', False))}",
         callback_data=cb("rcard", "t:randomize_style_per_clip"),
     )
+    rows.append(2)
     b.button(text="🚀 Запустить нарезку", callback_data=cb("rcard", "go"))
+    rows.append(1)
     b.button(text="❌ Отмена", callback_data=cb("rcard", "cancel"))
-    b.adjust(1, 1, 1, 2, 2, 2, 1, 1)
+    rows.append(1)
+    b.adjust(*rows)
     return b.as_markup()
 
 
@@ -369,6 +421,32 @@ def remote_count_picker_keyboard(current_count: int) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
+def remote_retention_picker_keyboard(
+    choices: list[dict],
+    current_key: str,
+    *,
+    settings_mode: bool = False,
+) -> InlineKeyboardMarkup:
+    """Drill-down выбор залипалки: свои/сгенерированные и встроенные стили."""
+    prefix = "rset" if settings_mode else "rcard"
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    for idx, item in enumerate(choices):
+        key = str(item.get("key") or "")
+        label = _short_text(str(item.get("label") or key or f"Залипалка {idx + 1}"), 42)
+        mark = "✅ " if current_key and key == current_key else ""
+        b.button(text=f"{mark}{label}", callback_data=cb(prefix, f"rsel:{idx}"))
+        rows.append(1)
+    if not choices:
+        b.button(text="Нет доступных залипалок", callback_data=cb(prefix, "retention"))
+        rows.append(1)
+    back_text = "↩️ Назад в настройки" if settings_mode else "↩️ Назад к настройке нарезки"
+    b.button(text=back_text, callback_data=cb(prefix, "back"))
+    rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
 def remote_job_keyboard(project_id: str) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="⏹ Остановить", callback_data=cb("rjob", f"cancel:{project_id}"))
@@ -426,15 +504,27 @@ def remote_projects_keyboard(
     return b.as_markup()
 
 
-def remote_project_keyboard(project_id: str, page: int = 0) -> InlineKeyboardMarkup:
+def remote_project_keyboard(project_id: str, page: int = 0, *, failed: bool = False) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    if failed:
+        ctx = _rep_ctx(project_id, page)
+        b.button(text="🛠 Починить с ИИ", callback_data=_rep_cb("open", ctx))
+        rows.append(1)
+        b.button(text="🔁 Перезапустить проект", callback_data=_rep_cb("restart", ctx))
+        rows.append(1)
     b.button(text="📤 Отправить все клипы", callback_data=cb("rsendall", project_id))
+    rows.append(1)
     b.button(text="🎬 Клипы", callback_data=cb("rclips", f"{project_id}:0"))
+    rows.append(1)
     b.button(text="🎲 Случайный стиль всем + перерендер", callback_data=cb("rrand", project_id))
+    rows.append(1)
     b.button(text="🔄 Обновить", callback_data=cb("rproj", f"open:{project_id}:{page}"))
     b.button(text="📋 К списку проектов", callback_data=cb("rplist", page))
+    rows.append(2)
     b.button(text="🗑 Удалить проект", callback_data=cb("rdel", f"{project_id}:{page}"))
-    b.adjust(1, 1, 1, 2, 1, 1)
+    rows.append(1)
+    b.adjust(*rows)
     return b.as_markup()
 
 
@@ -505,6 +595,15 @@ def remote_settings_keyboard(settings: dict, presets: list[dict]) -> InlineKeybo
         callback_data=cb("rset", "crops"),
     )
     rows.append(1)
+    ret_name = retention_label(
+        str(settings.get("retention_selected") or ""),
+        str(settings.get("retention_selected_name") or ""),
+    )
+    b.button(
+        text=f"🎮 Залипалка: {_short_text(ret_name, 34)}",
+        callback_data=cb("rset", "retention"),
+    )
+    rows.append(1)
     toggle_labels = [
         ("subs_enabled", "Субтитры"),
         ("sub_outline_enabled", "Обводка субтитров"),
@@ -529,5 +628,107 @@ def remote_batch_keyboard(project_id: str) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="📋 Проекты и очередь", callback_data=cb("rproj", f"open:{project_id}:0"))
     b.button(text="⏹ Остановить перерендер", callback_data=cb("rbatch", f"cancel:{project_id}"))
+    b.adjust(2)
+    return b.as_markup()
+
+
+# --------------------------------------------------- починка и обслуживание
+def _rep_cb(action: str, ctx: str, extra: str | None = None) -> str:
+    tail = f"{action}:{ctx}" if extra is None else f"{action}:{ctx}:{extra}"
+    return cb("rep", tail)
+
+
+def _rep_ctx(project_id: str, page: int = 0) -> str:
+    return f"p.{project_id}.{int(page)}"
+
+
+def status_inline_keyboard() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="🛠 Починить с ИИ", callback_data=_rep_cb("open", "status"))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def failed_project_keyboard(project_id: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    ctx = _rep_ctx(project_id, 0)
+    b.button(text="🛠 Починить с ИИ", callback_data=_rep_cb("open", ctx))
+    b.button(text="🔁 Перезапустить проект", callback_data=_rep_cb("restart", ctx))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def repair_menu_keyboard(ctx: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="🤖 Запустить диагностику с ИИ", callback_data=_rep_cb("ai", ctx))
+    b.button(text="🔄 Обновить yt-dlp", callback_data=_rep_cb("ytdlp", ctx))
+    b.button(text="🧹 Очистить временные файлы", callback_data=_rep_cb("clean", ctx))
+    b.button(text="📋 Подробная диагностика ПК", callback_data=_rep_cb("info", ctx))
+    b.button(text="↩️ Назад", callback_data=_rep_cb("back", ctx))
+    b.adjust(1, 1, 1, 1, 1)
+    return b.as_markup()
+
+
+def repair_back_keyboard(ctx: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="↩️ Назад", callback_data=_rep_cb("back", ctx))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def service_result_keyboard(ctx: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="🛠 К починке", callback_data=_rep_cb("open", ctx))
+    b.button(text="↩️ Назад", callback_data=_rep_cb("back", ctx))
+    b.adjust(2)
+    return b.as_markup()
+
+
+def repair_summary_keyboard(
+    ctx: str,
+    action_items: list[dict],
+    *,
+    project_id: str = "",
+) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    for item in action_items or []:
+        if not isinstance(item, dict) or not item.get("safe"):
+            continue
+        action_id = str(item.get("id") or "").strip()
+        if not action_id:
+            continue
+        label = _short_text(str(item.get("label") or action_id), 26)
+        b.button(
+            text=f"⚡ Применить фикс ИИ: {label}",
+            callback_data=_rep_cb("apply", ctx, action_id),
+        )
+        rows.append(1)
+    if project_id:
+        b.button(
+            text="🔁 Перезапустить проект после починки",
+            callback_data=_rep_cb("restart", ctx),
+        )
+        rows.append(1)
+    b.button(text="↩️ Назад", callback_data=_rep_cb("back", ctx))
+    rows.append(1)
+    b.button(text="🛠 К починке", callback_data=_rep_cb("open", ctx))
+    rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+def ai_fix_confirm_keyboard(ctx: str, action_id: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="✅ Да, применить", callback_data=_rep_cb("applyyes", ctx, action_id))
+    b.button(text="↩️ Отмена", callback_data=_rep_cb("open", ctx))
+    b.adjust(2)
+    return b.as_markup()
+
+
+def clean_confirm_keyboard(ctx: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="✅ Да, очистить", callback_data=_rep_cb("cleanyes", ctx))
+    b.button(text="↩️ Отмена", callback_data=_rep_cb("open", ctx))
     b.adjust(2)
     return b.as_markup()

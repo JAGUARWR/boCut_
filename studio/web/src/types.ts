@@ -13,6 +13,77 @@ export interface RetentionVideoItem {
   url: string;
 }
 
+export interface RetentionGeneratorScene {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface RetentionGeneratorPalette {
+  id: string;
+  name: string;
+  description: string;
+  preview_colors: string[];
+}
+
+export interface RetentionGeneratorMeta {
+  version: string;
+  scenes: RetentionGeneratorScene[];
+  palettes: RetentionGeneratorPalette[];
+  params: {
+    duration_sec: { min: number; max: number; default: number };
+    fps: { options: number[]; default: number };
+    speed: {
+      options: { id: string; label: string }[];
+      default: string;
+    };
+    aspect: {
+      options: { id: string; label: string; width: number; height: number }[];
+      default: string;
+    };
+    sound_enabled: { default: boolean };
+    sound_volume: { min: number; max: number; default: number };
+    seed: { optional: boolean };
+    name: { optional: boolean; max_len: number };
+  };
+}
+
+export interface RetentionGeneratorStartPayload {
+  scene: string;
+  palette: string;
+  duration_sec: number;
+  fps: number;
+  speed: string;
+  aspect: string;
+  sound_enabled: boolean;
+  sound_volume: number;
+  seed?: number | null;
+  name?: string | null;
+}
+
+export interface RetentionGeneratorStatus {
+  ok?: boolean;
+  job_id: string;
+  status: "running" | "done" | "error" | "cancelled";
+  progress: number;
+  scene: string;
+  palette: string;
+  duration_sec: number;
+  fps: number;
+  speed: string;
+  aspect: string;
+  sound_enabled: boolean;
+  sound_volume: number;
+  seed: number | null;
+  name: string;
+  path: string;
+  url: string;
+  error: string;
+  created_at?: number;
+  finished_at?: number | null;
+  retentions?: RetentionVideoItem[];
+}
+
 export interface AudioTrackInfo {
   audio_index: number;
   stream_index: number;

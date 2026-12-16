@@ -99,6 +99,8 @@ class RemoteDraft:
     ai_search: bool = False
     randomize_style_per_clip: bool = False
     retention_random_start: bool = False
+    retention_selected: str = kb.DEFAULT_RETENTION_SELECTED
+    retention_selected_name: str = kb.DEFAULT_RETENTION_SELECTED_NAME
     sub_outline_enabled: bool = True
     sub_highlight_enabled: bool = True
     presets: list[dict] = field(default_factory=list)
@@ -110,6 +112,25 @@ class RemoteDraft:
 REMOTE_DRAFTS: dict[int, RemoteDraft] = {}
 _REMOTE_TRACK_TASKS: dict[tuple[str, int, str], asyncio.Task] = {}
 _REMOTE_CLIP_CACHE: dict[str, dict] = {}
+_REMOTE_RETENTION_CHOICES: dict[tuple[int, str], list[dict]] = {}
+REPAIR_POLL_INTERVAL = 0.4
+REPAIR_MAX_POLLS = 150
+_REPAIR_STATES: dict[tuple[int, str], dict] = {}
+_AI_SAFE_ACTIONS = frozenset({
+    "switch_whisper_small",
+    "switch_cpu_render",
+    "clear_cache",
+    "disable_retention",
+    "retry_job",
+})
+_AI_ACTION_LABELS = {
+    "switch_whisper_small": "Переключить Whisper на small",
+    "switch_cpu_render": "Переключить рендер на CPU",
+    "clear_cache": "Очистить временный кэш",
+    "disable_retention": "Выключить залипалку",
+    "change_storage_dir": "Сменить папку хранения (вручную в настройках)",
+    "retry_job": "Перезапустить задачу",
+}
 _RANGE_RE = re.compile(r"^\s*([0-9][0-9:.,]*?)\s*[-–—]\s*([0-9][0-9:.,]*)\s*$")
 
 
@@ -219,6 +240,123 @@ async def _fetch_project_payload(studio, project_id: str) -> dict:
         return {}
     res = await fn(str(project_id))
     return _extract_payload(res, "project")
+
+
+async def _fetch_studio_retentions(studio) -> list[dict]:
+    for name in ("list_retentions", "retentions", "get_retentions"):
+        fn = getattr(studio, name, None)
+        if not callable(fn):
+            continue
+        res = await fn()
+        payload = _extract_payload(res, "retentions")
+        items = payload.get("retentions") if isinstance(payload, dict) else res
+        if not isinstance(items, list):
+            items = []
+        return [dict(item) for item in items if isinstance(item, dict)]
+    return []
+
+
+async def _fetch_builtin_retention_presets(studio) -> list[dict]:
+    for name in ("list_retention_presets", "retention_presets"):
+        fn = getattr(studio, name, None)
+        if not callable(fn):
+            continue
+        res = await fn()
+        payload = _extract_payload(res, "presets")
+        items = payload.get("presets") if isinstance(payload, dict) else res
+        if isinstance(items, list) and items:
+            return [dict(item) for item in items if isinstance(item, dict)]
+    return kb.builtin_retention_presets()
+
+
+async def _load_retention_choices(studio) -> tuple[list[dict], str]:
+    choices: list[dict] = []
+    seen: set[str] = set()
+    note = ""
+    try:
+        items = await _fetch_studio_retentions(studio)
+    except Exception as exc:
+        items = []
+        note = _friendly_studio_error(exc)
+    for item in items:
+        key = str(item.get("name") or "").strip()
+        if not key or key in seen:
+            continue
+        choices.append({"key": key, "label": key, "kind": "custom"})
+        seen.add(key)
+    try:
+        presets = await _fetch_builtin_retention_presets(studio)
+    except Exception:
+        presets = kb.builtin_retention_presets()
+    for preset in presets:
+        pid = str(preset.get("id") or "").strip()
+        if not pid or pid in seen:
+            continue
+        name = str(preset.get("name") or pid).strip() or pid
+        choices.append({"key": pid, "label": name, "kind": "builtin"})
+        seen.add(pid)
+    return choices, note
+
+
+def _render_retention_picker(
+    choices: list[dict],
+    current_key: str,
+    current_name: str,
+    *,
+    title: str,
+    back_hint: str,
+    settings_mode: bool = False,
+    note: str = "",
+) -> tuple[str, object]:
+    current_label = kb.retention_label(current_key, current_name)
+    lines = [title, f"Текущая: {current_label}", ""]
+    custom = [c for c in choices if c.get("kind") == "custom"]
+    builtin = [c for c in choices if c.get("kind") != "custom"]
+    if custom:
+        lines.append("🎬 Свои и сгенерированные:")
+        for item in custom:
+            mark = "✅ " if current_key and item.get("key") == current_key else "• "
+            lines.append(f"{mark}{item.get('label')}")
+    else:
+        lines.append("🎬 Свои и сгенерированные: пока пусто")
+    lines.append("")
+    lines.append("✨ Встроенные стили:")
+    for item in builtin:
+        mark = "✅ " if current_key and item.get("key") == current_key else "• "
+        lines.append(f"{mark}{item.get('label')}")
+    lines.append("")
+    lines.append(back_hint)
+    if note:
+        lines.append("")
+        lines.append(f"⚠️ {note}")
+    markup = kb.remote_retention_picker_keyboard(
+        choices, current_key, settings_mode=settings_mode
+    )
+    return "\n".join(lines), markup
+
+
+async def _retention_picker_screen(
+    studio,
+    user_id: int,
+    scope: str,
+    current_key: str,
+    current_name: str,
+    *,
+    title: str,
+    back_hint: str,
+) -> tuple[str, object]:
+    choices, note = await _load_retention_choices(studio)
+    _REMOTE_RETENTION_CHOICES[(user_id, scope)] = choices
+    text, markup = _render_retention_picker(
+        choices,
+        current_key,
+        current_name,
+        title=title,
+        back_hint=back_hint,
+        settings_mode=(scope == "settings"),
+        note=note,
+    )
+    return text, markup
 
 
 def _source_bot(source):
@@ -377,6 +515,12 @@ def remote_card_text(d: RemoteDraft) -> str:
         f"🎲 Разный стиль на клип: {'вкл' if d.randomize_style_per_clip else 'выкл'}",
         "🚀 Запускает нарезку в Studio на ПК.",
     ]
+    if d.crop_mode in kb.REMOTE_RETENTION_MODES:
+        ret_label = kb.retention_label(d.retention_selected, d.retention_selected_name)
+        lines.insert(
+            4,
+            f"🎮 Залипалка: {ret_label}",
+        )
     if d.awaiting_range:
         lines.append("✍️ Пришлите диапазон сообщением: 01:00:00-02:00:00 или 10:00-20:00")
     return "\n".join(lines)
@@ -409,6 +553,18 @@ def _apply_remote_preset(d: RemoteDraft, preset: dict | None) -> None:
         d.sub_outline_enabled = bool(cfg.get("sub_outline_enabled"))
     if "sub_highlight_enabled" in cfg:
         d.sub_highlight_enabled = bool(cfg.get("sub_highlight_enabled"))
+    if "retention_preset" in cfg:
+        ret = str(cfg.get("retention_preset") or "").strip()
+        if ret in kb.BUILTIN_RETENTION_LABELS:
+            d.retention_selected = ret
+            d.retention_selected_name = kb.retention_label(ret)
+    elif "retention_video" in cfg or "retention_videos" in cfg:
+        ret = str(cfg.get("retention_video") or "").strip()
+        if not ret and isinstance(cfg.get("retention_videos"), list):
+            ret = next((str(x).strip() for x in cfg["retention_videos"] if str(x or "").strip()), "")
+        if ret and ret != "random":
+            d.retention_selected = ret
+            d.retention_selected_name = kb.retention_label(ret)
 
 
 def build_remote_job_config(d: RemoteDraft) -> dict:
@@ -447,20 +603,32 @@ def build_remote_job_config(d: RemoteDraft) -> dict:
         }
     )
     crop = str(config.get("crop_mode") or "")
-    if crop in ("full_retention", "webcam_retention"):
-        videos = config.get("retention_videos")
-        has_source = bool(
-            (isinstance(videos, list) and any(str(v or "").strip() for v in videos))
-            or str(config.get("retention_preset") or "").strip()
-            or (str(config.get("retention_video") or "").strip()
-                and str(config.get("retention_video") or "").strip() != "random")
-        )
-        if crop == "webcam_retention" or not has_source or config.get("retention_enabled") is False:
-            config["retention_enabled"] = True
-            if not has_source:
-                config["retention_preset"] = "ring_escape"
-                config["retention_videos"] = ["ring_escape"]
-                config["retention_video"] = ""
+    if crop in kb.REMOTE_RETENTION_MODES:
+        selected = str(getattr(d, "retention_selected", "") or "").strip()
+        if not selected:
+            preset_ret = str(config.get("retention_preset") or "").strip()
+            if preset_ret in kb.BUILTIN_RETENTION_LABELS:
+                selected = preset_ret
+            else:
+                selected = str(config.get("retention_video") or "").strip()
+                if not selected and isinstance(config.get("retention_videos"), list):
+                    selected = next(
+                        (str(x).strip() for x in config["retention_videos"] if str(x or "").strip()),
+                        "",
+                    )
+                if selected == "random":
+                    selected = ""
+        if not selected:
+            selected = kb.DEFAULT_RETENTION_SELECTED
+        config["retention_enabled"] = True
+        if selected in kb.BUILTIN_RETENTION_LABELS:
+            config["retention_preset"] = selected
+            config["retention_videos"] = [selected]
+            config["retention_video"] = ""
+        else:
+            config["retention_preset"] = ""
+            config["retention_videos"] = [selected]
+            config["retention_video"] = selected
     return config
 
 
@@ -497,6 +665,13 @@ async def _open_remote_draft(message: Message, studio) -> None:
         sub_style = "Караоке"
     user_id = int(message.from_user.id)
     chat_id = int(message.chat.id)
+    retention_selected = str(
+        remote_defaults.get("retention_selected") or kb.DEFAULT_RETENTION_SELECTED
+    )
+    retention_selected_name = kb.retention_label(
+        retention_selected,
+        str(remote_defaults.get("retention_selected_name") or ""),
+    )
     d = RemoteDraft(
         src=str(message.text or "").strip(),
         user_id=user_id,
@@ -511,6 +686,8 @@ async def _open_remote_draft(message: Message, studio) -> None:
         ai_search=bool(remote_defaults.get("ai_search", False)),
         randomize_style_per_clip=bool(remote_defaults.get("randomize_style_per_clip", False)),
         retention_random_start=bool(remote_defaults.get("retention_random_start", False)),
+        retention_selected=retention_selected,
+        retention_selected_name=retention_selected_name,
         sub_outline_enabled=bool(remote_defaults.get("sub_outline_enabled", True)),
         sub_highlight_enabled=bool(remote_defaults.get("sub_highlight_enabled", True)),
         presets=presets,
@@ -786,7 +963,8 @@ def _render_remote_project(payload: dict, page: int) -> tuple[str, object]:
     batch = payload.get("batch_rerender")
     if isinstance(batch, dict) and batch.get("status") in ("queued", "running", "restoring"):
         lines.append(f"Перерендер: {batch.get('stage') or batch.get('status')}")
-    return "\n".join(lines), kb.remote_project_keyboard(pid, page)
+    failed = str(proj.get("status") or "") in ("error", "failed")
+    return "\n".join(lines), kb.remote_project_keyboard(pid, page, failed=failed)
 
 
 async def _show_remote_project(source, studio, project_id: str, page: int = 0, *, edit: bool = False) -> bool:
@@ -963,14 +1141,13 @@ async def _send_all_project_clips(bot, bot_cfg, sysinfo, chat_id: int, studio, p
     return sent, len(clips)
 
 
-async def _show_remote_status(
-    message: Message,
+async def _render_remote_status_screen(
     studio,
     *,
     worker: Worker | None = None,
     bot_cfg: BotConfig | None = None,
     sysinfo=None,
-) -> None:
+) -> tuple[str, object]:
     try:
         health = await studio.health()
         payload = await _fetch_projects_payload(studio)
@@ -984,8 +1161,7 @@ async def _show_remote_status(
             current = worker.current
             lines.append(f"Локальная задача бота: {current.config.src if current else 'нет'}")
             lines.append(f"Локальная очередь: {worker.queue.qsize()}")
-        await message.answer("\n".join(lines))
-        return
+        return "\n".join(lines), kb.status_inline_keyboard()
     if not isinstance(health, dict):
         health = {}
     projects = [p for p in (payload.get("projects") or []) if isinstance(p, dict)]
@@ -1017,7 +1193,21 @@ async def _show_remote_status(
         lines.append(f"Свободно на диске (проекты/вывод): {float(free_gb):.1f} ГБ")
     if isinstance(health, dict) and health.get("ffmpeg_ok") is not None:
         lines.append(f"FFmpeg: {'OK' if health.get('ffmpeg_ok') else 'нет'} | NVENC: {'да' if health.get('nvenc') else 'нет'}")
-    await message.answer("\n".join(lines))
+    return "\n".join(lines), kb.status_inline_keyboard()
+
+
+async def _show_remote_status(
+    message: Message,
+    studio,
+    *,
+    worker: Worker | None = None,
+    bot_cfg: BotConfig | None = None,
+    sysinfo=None,
+) -> None:
+    text, markup = await _render_remote_status_screen(
+        studio, worker=worker, bot_cfg=bot_cfg, sysinfo=sysinfo
+    )
+    await message.answer(text, reply_markup=markup)
 
 
 async def _show_remote_settings(source, studio, *, edit: bool = False) -> None:
@@ -1040,6 +1230,10 @@ async def _show_remote_settings(source, studio, *, edit: bool = False) -> None:
             preset_name = str(settings.get("preset_name") or pid)
     crop_mode = str(settings.get("remote_crop_mode") or "blur")
     crop_title = kb.REMOTE_CROP_TITLES.get(crop_mode, crop_mode)
+    ret_label = kb.retention_label(
+        str(settings.get("retention_selected") or ""),
+        str(settings.get("retention_selected_name") or ""),
+    )
     toggle_names = [
         ("subs_enabled", "Субтитры"),
         ("sub_outline_enabled", "Обводка субтитров"),
@@ -1054,6 +1248,7 @@ async def _show_remote_settings(source, studio, *, edit: bool = False) -> None:
         "⚙️ Настройки пульта Studio",
         f"📂 Пресет по умолчанию: {preset_name}",
         f"🖼 Режим кадра по умолчанию: {crop_title}",
+        f"🎮 Залипалка: {ret_label}",
         "",
         "Тумблеры для новых запусков из бота:",
     ]
@@ -1065,6 +1260,626 @@ async def _show_remote_settings(source, studio, *, edit: bool = False) -> None:
         await _edit_or_reply(source, text, markup)
     else:
         await _reply_to_source(source, text, markup)
+
+
+def _service_ctx(origin: str, project_id: str | None = None, page: int = 0) -> str:
+    if origin == "project" and project_id:
+        return f"p.{project_id}.{int(page)}"
+    if origin == "status":
+        return "status"
+    return "main"
+
+
+def _parse_service_ctx(ctx: str) -> tuple[str, str | None, int]:
+    raw = str(ctx or "main")
+    if raw.startswith("p."):
+        rest = raw[2:]
+        pid, sep, page_s = rest.rpartition(".")
+        if not sep:
+            return "project", rest, 0
+        page = int(page_s) if page_s.isdigit() else 0
+        return "project", pid, page
+    if raw == "status":
+        return "status", None, 0
+    return "main", None, 0
+
+
+def _service_state_key(source, ctx: str) -> tuple[int, str]:
+    chat_id = _source_chat_id(source)
+    if chat_id is None:
+        chat_id = int(getattr(getattr(source, "from_user", None), "id", 0) or 0)
+    return int(chat_id), str(ctx or "main")
+
+
+def _service_error_text(exc: BaseException) -> str:
+    if isinstance(exc, (AttributeError, NotImplementedError)):
+        return STUDIO_UNAVAILABLE_MESSAGE
+    if isinstance(exc, StudioApiError) and getattr(exc, "status_code", None) == 409:
+        raw = str(exc)
+        return raw.split(": ", 1)[1] if ": " in raw else "Сейчас выполняется активная задача — повторите позже."
+    return _friendly_studio_error(exc)
+
+
+async def _call_studio(studio, names: tuple[str, ...], *args, **kwargs):
+    fn = None
+    for name in names:
+        candidate = getattr(studio, name, None)
+        if callable(candidate):
+            fn = candidate
+            break
+    if fn is None:
+        raise StudioApiUnavailable(STUDIO_UNAVAILABLE_MESSAGE)
+    try:
+        return await fn(*args, **kwargs)
+    except TypeError:
+        if kwargs:
+            return await fn(*args)
+        raise
+
+
+def _latest_error_from_projects(projects: list[dict]) -> tuple[str, str]:
+    for proj in projects:
+        if not isinstance(proj, dict):
+            continue
+        status = str(proj.get("status") or "")
+        err = str(proj.get("error_text") or "").strip()
+        if status in ("error", "failed", "interrupted") or err:
+            title = str(proj.get("title") or proj.get("id") or "Проект")
+            return title, err or str(proj.get("stage") or _project_status_label(status))
+    return "", ""
+
+
+async def _render_service_screen(studio, ctx: str) -> tuple[str, object]:
+    origin, project_id, _page = _parse_service_ctx(ctx)
+    lines = ["🛠 Починка и обслуживание", ""]
+    online = True
+    health: dict = {}
+    try:
+        raw_health = await _call_studio(studio, ("health", "get_health", "get_status"))
+        health = raw_health if isinstance(raw_health, dict) else {}
+    except Exception as exc:
+        online = False
+        lines.append("Статус API: offline")
+        lines.append(_service_error_text(exc))
+    if online:
+        lines.append("Статус API: online")
+        lines.append(f"Версия Studio: {health.get('app_version') or '—'}")
+        encoder = (
+            health.get("encoder_badge")
+            or health.get("encoder")
+            or ("NVENC" if health.get("nvenc") else "CPU")
+        )
+        ffmpeg = "OK" if health.get("ffmpeg_ok") else "нет"
+        lines.append(f"FFmpeg/GPU: {ffmpeg} · {encoder}")
+        lines.append(f"yt-dlp: {health.get('ytdlp_version') or '—'}")
+        free_gb = health.get("free_storage_gb")
+        if free_gb is not None:
+            lines.append(f"Свободно на диске: {float(free_gb):.1f} ГБ")
+
+    project_error = ""
+    project_title = ""
+    last_error = ""
+    try:
+        payload = await _fetch_projects_payload(studio)
+        projects = [p for p in (payload.get("projects") or []) if isinstance(p, dict)]
+        if origin == "project" and project_id:
+            proj = next((p for p in projects if str(p.get("id")) == str(project_id)), None)
+            if proj is None:
+                pp = await _fetch_project_payload(studio, project_id)
+                proj = pp.get("project") if isinstance(pp.get("project"), dict) else None
+            if isinstance(proj, dict):
+                project_title = str(proj.get("title") or project_id)
+                status_label = _project_status_label(str(proj.get("status") or ""))
+                lines.append(f"Проект: {project_title} ({status_label})")
+                project_error = str(proj.get("error_text") or proj.get("stage") or "").strip()
+                if project_error:
+                    lines.append(f"Ошибка проекта: {project_error[:300]}")
+        if not project_error:
+            failed_title, failed_err = _latest_error_from_projects(projects)
+            if failed_title:
+                last_error = failed_err
+                lines.append(f"Последняя ошибка: {failed_title} — {failed_err[:260]}")
+    except Exception as exc:
+        if online:
+            lines.append(f"Последняя ошибка: данные проектов недоступны ({_service_error_text(exc)})")
+    if not last_error and not project_error:
+        lines.append("Последняя ошибка: нет")
+    lines.append("")
+    if project_id:
+        lines.append("Выберите действие: диагностика ИИ знает контекст этого проекта.")
+    else:
+        lines.append("Выберите действие: диагностика, обновление yt-dlp или очистка temp.")
+    return "\n".join(lines), kb.repair_menu_keyboard(ctx)
+
+
+async def _show_service_screen(source, studio, ctx: str = "main", *, edit: bool = False) -> None:
+    try:
+        text, markup = await _render_service_screen(studio, ctx)
+    except Exception as exc:
+        await _notify_remote_error(source, exc, is_callback=edit)
+        return
+    if edit:
+        await _edit_or_reply(source, text, markup)
+    else:
+        await _reply_to_source(source, text, markup)
+
+
+def _normalize_ai_action_items(status: dict) -> list[dict]:
+    items: list[dict] = []
+    raw_items = status.get("action_items") if isinstance(status.get("action_items"), list) else []
+    if raw_items:
+        for raw in raw_items:
+            if not isinstance(raw, dict):
+                continue
+            action_id = str(raw.get("id") or "").strip()
+            if not action_id or any(x["id"] == action_id for x in items):
+                continue
+            safe = raw.get("safe")
+            if not isinstance(safe, bool):
+                safe = action_id in _AI_SAFE_ACTIONS
+            items.append({
+                "id": action_id,
+                "label": str(raw.get("label") or _AI_ACTION_LABELS.get(action_id, action_id)),
+                "safe": safe,
+            })
+        return items
+    raw_actions = status.get("actions") if isinstance(status.get("actions"), list) else []
+    for raw in raw_actions:
+        action_id = str(raw or "").strip()
+        if not action_id or any(x["id"] == action_id for x in items):
+            continue
+        items.append({
+            "id": action_id,
+            "label": _AI_ACTION_LABELS.get(action_id, action_id),
+            "safe": action_id in _AI_SAFE_ACTIONS,
+        })
+    return items
+
+
+def _render_ai_summary(ctx: str, state: dict, status: dict) -> tuple[str, object]:
+    title = str(state.get("title") or status.get("title") or "Причина не определена").strip()
+    explanation = str(state.get("explanation") or status.get("explanation") or "").strip()
+    actions = list(state.get("actions") or [])
+    project_id = str(state.get("project_id") or status.get("project_id") or "")
+    project_title = str(state.get("project_title") or status.get("project_title") or "")
+    lines = ["🛠 Починка с ИИ — результат"]
+    if project_title:
+        lines.append(f"Проект: {project_title}")
+    lines.extend(["", "Что именно сломалось:", title or "Причина не определена"])
+    if explanation:
+        lines.extend(["", explanation[:1600]])
+    if actions:
+        lines.extend(["", "Предлагаемые шаги и автофиксы ИИ:"])
+        for item in actions:
+            if item.get("safe"):
+                lines.append(f"• {item.get('label')} — безопасный автофикс")
+            else:
+                lines.append(f"• {item.get('label')} — требует ручного действия")
+    else:
+        lines.extend(["", "ИИ не предложил автоматических действий — проверьте подробную диагностику ПК."])
+    remaining = status.get("remaining")
+    if remaining is not None:
+        limit = status.get("limit") or 12
+        lines.extend(["", f"Осталось запросов ИИ: {remaining} из {limit}"])
+    markup = kb.repair_summary_keyboard(ctx, actions, project_id=project_id)
+    return "\n".join(lines), markup
+
+
+async def _service_ai_run(callback: CallbackQuery, studio, ctx: str) -> None:
+    _origin, pid_from_ctx, _page = _parse_service_ctx(ctx)
+    key = _service_state_key(callback, ctx)
+    await _answer_cb(callback, "🤖 Запускаю диагностику ИИ…")
+    await _edit_or_reply(
+        callback,
+        "🤖 Анализирую логи и причину сбоя...\n⏳ Диагностика ИИ выполняется…",
+        kb.repair_back_keyboard(ctx),
+    )
+    try:
+        if pid_from_ctx:
+            start_res = await _call_studio(
+                studio, ("start_ai_repair", "ai_repair_start", "start_repair_ai"),
+                project_id=pid_from_ctx,
+            )
+        else:
+            start_res = await _call_studio(
+                studio, ("start_ai_repair", "ai_repair_start", "start_repair_ai")
+            )
+    except Exception as exc:
+        await _edit_or_reply(
+            callback,
+            f"❌ Не удалось запустить диагностику ИИ:\n{_service_error_text(exc)}",
+            kb.repair_back_keyboard(ctx),
+        )
+        return
+    start_res = start_res if isinstance(start_res, dict) else {}
+    job_id = str(start_res.get("job_id") or start_res.get("id") or "").strip()
+    status: dict = {}
+    if job_id and start_res.get("status") in ("done", "error", "cancelled") and (
+        start_res.get("title") or start_res.get("explanation") or start_res.get("error")
+    ):
+        status = start_res
+    elif job_id:
+        final_status: dict | None = None
+        for attempt in range(REPAIR_MAX_POLLS):
+            try:
+                raw_status = await _call_studio(
+                    studio,
+                    ("get_ai_repair_status", "ai_repair_status", "get_repair_ai_status"),
+                    job_id,
+                )
+            except Exception as exc:
+                await _edit_or_reply(
+                    callback,
+                    f"❌ Диагностика ИИ прервалась:\n{_service_error_text(exc)}",
+                    kb.repair_back_keyboard(ctx),
+                )
+                return
+            status = raw_status if isinstance(raw_status, dict) else {}
+            st = str(status.get("status") or "running")
+            if st in ("done", "error", "cancelled"):
+                final_status = status
+                break
+            if attempt + 1 < REPAIR_MAX_POLLS:
+                await asyncio.sleep(REPAIR_POLL_INTERVAL)
+        if final_status is None:
+            await _edit_or_reply(
+                callback,
+                "⏳ Диагностика ИИ всё ещё выполняется. Откройте экран починки чуть позже.",
+                kb.repair_back_keyboard(ctx),
+            )
+            return
+        status = final_status
+    else:
+        status = start_res
+
+    st = str(status.get("status") or ("done" if (status.get("title") or status.get("explanation") or status.get("actions")) else ""))
+    if st in ("error", "cancelled"):
+        err = str(status.get("error") or "Диагностика ИИ завершилась ошибкой")
+        await _edit_or_reply(
+            callback,
+            f"❌ Не удалось выполнить диагностику ИИ:\n{err}",
+            kb.repair_back_keyboard(ctx),
+        )
+        return
+    if st != "done":
+        err = str(status.get("error") or "Studio не вернул результат диагностики ИИ")
+        await _edit_or_reply(
+            callback,
+            f"❌ Не удалось выполнить диагностику ИИ:\n{err}",
+            kb.repair_back_keyboard(ctx),
+        )
+        return
+    actions = _normalize_ai_action_items(status)
+    project_id = str(status.get("project_id") or pid_from_ctx or "")
+    project_title = str(status.get("project_title") or "")
+    state = {
+        "job_id": job_id,
+        "project_id": project_id,
+        "project_title": project_title,
+        "title": str(status.get("title") or "").strip(),
+        "explanation": str(status.get("explanation") or "").strip(),
+        "actions": actions,
+    }
+    _REPAIR_STATES[key] = state
+    text, markup = _render_ai_summary(ctx, state, status)
+    await _edit_or_reply(callback, text, markup)
+
+
+async def _service_ytdlp_run(callback: CallbackQuery, studio, ctx: str) -> None:
+    await _answer_cb(callback, "🔄 Обновляю yt-dlp…")
+    await _edit_or_reply(
+        callback,
+        "🔄 Обновляю yt-dlp на ПК…\n⏳ Это может занять до минуты.",
+        kb.repair_back_keyboard(ctx),
+    )
+    try:
+        res = await _call_studio(studio, ("update_ytdlp", "update_ytdlp_binary"))
+    except Exception as exc:
+        await _edit_or_reply(
+            callback,
+            f"❌ Не удалось обновить yt-dlp:\n{_service_error_text(exc)}",
+            kb.service_result_keyboard(ctx),
+        )
+        return
+    res = res if isinstance(res, dict) else {}
+    version = str(res.get("version") or "").strip()
+    updated = bool(res.get("updated"))
+    already_latest = bool(res.get("already_latest"))
+    if already_latest or (not updated and res.get("updated") is False and version):
+        text = f"✅ yt-dlp уже актуальной версии: {version}"
+    elif updated or version:
+        text = f"✅ yt-dlp обновлён до версии {version or '?'}"
+    else:
+        text = f"✅ {res.get('message') or 'yt-dlp обновлён'}"
+    await _edit_or_reply(callback, text, kb.service_result_keyboard(ctx))
+
+
+async def _service_clean_prompt(callback: CallbackQuery, ctx: str) -> None:
+    await _answer_cb(callback, "")
+    await _edit_or_reply(
+        callback,
+        "🧹 Очистить временные файлы на ПК?\n\n"
+        "Будут удалены только временные файлы Studio. Очистка недоступна во время активного рендера.",
+        kb.clean_confirm_keyboard(ctx),
+    )
+
+
+async def _service_clean_yes(callback: CallbackQuery, studio, ctx: str) -> None:
+    await _answer_cb(callback, "🧹 Очищаю временные файлы…")
+    try:
+        res = await _call_studio(
+            studio, ("clean_temp_files", "clean_temp", "clear_temp_files")
+        )
+    except Exception as exc:
+        detail = _service_error_text(exc)
+        text = f"❌ Не удалось очистить временные файлы:\n{detail}"
+        if "активная задача" not in detail.lower() and "рендер" not in detail.lower():
+            text = f"❌ Не удалось очистить временные файлы:\n{detail}"
+        await _edit_or_reply(callback, text, kb.service_result_keyboard(ctx))
+        return
+    res = res if isinstance(res, dict) else {}
+    freed_mb = res.get("freed_mb")
+    if freed_mb is None and res.get("freed_bytes") is not None:
+        try:
+            freed_mb = float(res.get("freed_bytes") or 0) / (1024 * 1024)
+        except (TypeError, ValueError):
+            freed_mb = None
+    if freed_mb is not None:
+        text = f"🧹 Временные файлы очищены: освобождено {float(freed_mb):.1f} МБ."
+        removed = res.get("removed_files")
+        if isinstance(removed, int):
+            text += f"\nУдалено файлов: {removed}."
+    else:
+        text = f"🧹 {res.get('message') or 'Временные файлы очищены.'}"
+    await _edit_or_reply(callback, text, kb.service_result_keyboard(ctx))
+
+
+async def _service_info_run(callback: CallbackQuery, studio, ctx: str) -> None:
+    await _answer_cb(callback, "📋 Собираю диагностику…")
+    lines = ["📋 Подробная диагностика ПК", ""]
+    online = True
+    health: dict = {}
+    try:
+        raw_health = await _call_studio(studio, ("health", "get_health", "get_status"))
+        health = raw_health if isinstance(raw_health, dict) else {}
+    except Exception as exc:
+        online = False
+        lines.append("Статус API: offline")
+        lines.append(_service_error_text(exc))
+    if online:
+        encoder = (
+            health.get("encoder_badge")
+            or health.get("encoder")
+            or ("NVENC" if health.get("nvenc") else "CPU")
+        )
+        lines.extend([
+            f"Версия Studio: {health.get('app_version') or '—'}",
+            f"Энкодер: {encoder}",
+            f"FFmpeg: {'OK' if health.get('ffmpeg_ok') else 'нет'}",
+            f"yt-dlp: {health.get('ytdlp_version') or '—'}",
+        ])
+        if health.get("free_storage_gb") is not None:
+            lines.append(f"Свободно на диске (хранение): {float(health.get('free_storage_gb')):.1f} ГБ")
+        if health.get("free_system_gb") is not None:
+            lines.append(f"Свободно на системном диске: {float(health.get('free_system_gb')):.1f} ГБ")
+    errors: list[str] = []
+    projects: list[dict] = []
+    try:
+        payload = await _fetch_projects_payload(studio)
+        projects = [p for p in (payload.get("projects") or []) if isinstance(p, dict)]
+    except Exception:
+        if online:
+            projects = []
+    for proj in projects:
+        status = str(proj.get("status") or "")
+        err = str(proj.get("error_text") or "").strip()
+        if status in ("error", "failed", "interrupted") or err:
+            title = str(proj.get("title") or proj.get("id") or "Проект")
+            errors.append(f"• {title}: {(err or _stage_text(proj) or 'ошибка')[:180]}")
+        if len(errors) >= 3:
+            break
+    lines.append("")
+    if errors:
+        lines.append("Последние ошибки:")
+        lines.extend(errors)
+    else:
+        lines.append("Последние ошибки: нет")
+    await _edit_or_reply(callback, "\n".join(lines), kb.service_result_keyboard(ctx))
+
+
+def _stage_text(proj: dict) -> str:
+    return str(proj.get("stage") or _project_status_label(str(proj.get("status") or ""))).strip()
+
+
+async def _service_apply_prompt(callback: CallbackQuery, ctx: str, action_id: str) -> None:
+    key = _service_state_key(callback, ctx)
+    state = _REPAIR_STATES.get(key)
+    if not state:
+        await _answer_cb(callback, "Диагностика устарела — запустите ИИ-диагностику заново.", show_alert=True)
+        return
+    actions = state.get("actions") or []
+    item = next((a for a in actions if a.get("id") == action_id), None)
+    if item is None:
+        await _answer_cb(callback, "Действие не найдено в результате диагностики.", show_alert=True)
+        return
+    if not item.get("safe"):
+        await _answer_cb(callback, "Опасное действие нельзя применить автоматически.", show_alert=True)
+        return
+    await _answer_cb(callback, "")
+    text = (
+        "⚡ Применить фикс ИИ?\n\n"
+        f"Действие: {item.get('label') or action_id}\n"
+        "Это безопасный автофикс — он будет выполнен на ПК. Продолжить?"
+    )
+    await _edit_or_reply(callback, text, kb.ai_fix_confirm_keyboard(ctx, action_id))
+
+
+async def _service_apply_yes(callback: CallbackQuery, studio, ctx: str, action_id: str) -> None:
+    key = _service_state_key(callback, ctx)
+    state = _REPAIR_STATES.get(key)
+    if not state:
+        await _answer_cb(callback, "Диагностика устарела — запустите ИИ-диагностику заново.", show_alert=True)
+        return
+    actions = state.get("actions") or []
+    item = next((a for a in actions if a.get("id") == action_id), None)
+    if item is None or not item.get("safe") or action_id not in _AI_SAFE_ACTIONS:
+        await _answer_cb(callback, "Опасное или неизвестное действие не выполнено.", show_alert=True)
+        return
+    await _answer_cb(callback, "⚡ Применяю фикс ИИ…")
+    project_id = str(state.get("project_id") or "")
+    try:
+        res = await _call_studio(
+            studio, ("apply_ai_action", "ai_action", "run_ai_action"),
+            action_id, project_id or None,
+        )
+    except Exception as exc:
+        await _edit_or_reply(
+            callback,
+            f"❌ Не удалось применить фикс ИИ:\n{_service_error_text(exc)}",
+            kb.repair_summary_keyboard(ctx, actions, project_id=project_id),
+        )
+        return
+    res = res if isinstance(res, dict) else {}
+    message = str(res.get("message") or "Готово").strip()
+    lines = [
+        "✅ Фикс ИИ применён",
+        f"Действие: {item.get('label') or action_id}",
+        message,
+    ]
+    if project_id:
+        lines.append("")
+        lines.append("Если проект упал — нажмите «🔁 Перезапустить проект после починки».")
+    await _edit_or_reply(
+        callback,
+        "\n".join(lines),
+        kb.repair_summary_keyboard(ctx, [], project_id=project_id),
+    )
+
+
+async def _service_restart(callback: CallbackQuery, studio, ctx: str) -> None:
+    key = _service_state_key(callback, ctx)
+    state = _REPAIR_STATES.get(key) or {}
+    origin, pid_from_ctx, _page = _parse_service_ctx(ctx)
+    project_id = str(state.get("project_id") or pid_from_ctx or "").strip()
+    if not project_id:
+        await _answer_cb(callback, "Проект не выбран — откройте починку из карточки упавшего проекта.", show_alert=True)
+        return
+    fn = getattr(studio, "resume_project", None) or getattr(studio, "restart_project", None)
+    if not callable(fn):
+        await _answer_cb(callback, STUDIO_UNAVAILABLE_MESSAGE, show_alert=True)
+        return
+    await _answer_cb(callback, "🔁 Перезапускаю проект…")
+    try:
+        res = await fn(project_id, restart=False)
+    except TypeError:
+        try:
+            res = await fn(project_id)
+        except Exception as exc:
+            await _edit_or_reply(
+                callback,
+                f"❌ Не удалось перезапустить проект:\n{_service_error_text(exc)}",
+                kb.service_result_keyboard(ctx),
+            )
+            return
+    except Exception as exc:
+        await _edit_or_reply(
+            callback,
+            f"❌ Не удалось перезапустить проект:\n{_service_error_text(exc)}",
+            kb.service_result_keyboard(ctx),
+        )
+        return
+    res = res if isinstance(res, dict) else {}
+    proj = res.get("project") if isinstance(res.get("project"), dict) else {}
+    title = str(proj.get("title") or state.get("project_title") or project_id)
+    status_label = _project_status_label(str(proj.get("status") or "queued"))
+    await _edit_or_reply(
+        callback,
+        f"🔁 Проект перезапущен: {title}\nСтатус: {status_label}",
+        kb.service_result_keyboard(ctx),
+    )
+
+
+async def _service_back(
+    callback: CallbackQuery,
+    studio,
+    ctx: str,
+    *,
+    worker: Worker | None = None,
+    bot_cfg: BotConfig | None = None,
+    sysinfo=None,
+) -> None:
+    origin, project_id, page = _parse_service_ctx(ctx)
+    if origin == "project" and project_id:
+        ok = await _show_remote_project(callback, studio, project_id, page, edit=True)
+        if ok:
+            await _answer_cb(callback, "")
+        return
+    if origin == "status":
+        text, markup = await _render_remote_status_screen(
+            studio, worker=worker, bot_cfg=bot_cfg, sysinfo=sysinfo
+        )
+        await _edit_or_reply(callback, text, markup)
+        await _answer_cb(callback, "")
+        return
+    await _answer_cb(callback, "")
+    await _send_message(
+        callback,
+        "🏠 Главное меню\nВыберите действие на клавиатуре ниже.",
+        kb.main_menu_keyboard(),
+    )
+
+
+async def _service_callback(
+    callback: CallbackQuery,
+    data: str,
+    *,
+    studio: StudioClient | None = None,
+    worker: Worker | None = None,
+    bot_cfg: BotConfig | None = None,
+    sysinfo=None,
+) -> bool:
+    parts = str(data or "").split(":")
+    if not parts or parts[0] != "rep":
+        return False
+    action = parts[1] if len(parts) > 1 else ""
+    ctx = parts[2] if len(parts) > 2 and parts[2] else "main"
+    extra = parts[3] if len(parts) > 3 else ""
+    client = _resolve_studio(studio)
+    if action in ("open", "menu"):
+        await _show_service_screen(callback, client, ctx, edit=True)
+        await _answer_cb(callback, "")
+        return True
+    if action == "ai":
+        await _service_ai_run(callback, client, ctx)
+        return True
+    if action == "ytdlp":
+        await _service_ytdlp_run(callback, client, ctx)
+        return True
+    if action == "clean":
+        await _service_clean_prompt(callback, ctx)
+        return True
+    if action == "cleanyes":
+        await _service_clean_yes(callback, client, ctx)
+        return True
+    if action == "info":
+        await _service_info_run(callback, client, ctx)
+        return True
+    if action == "apply":
+        await _service_apply_prompt(callback, ctx, extra)
+        return True
+    if action == "applyyes":
+        await _service_apply_yes(callback, client, ctx, extra)
+        return True
+    if action == "restart":
+        await _service_restart(callback, client, ctx)
+        return True
+    if action == "back":
+        await _service_back(
+            callback, client, ctx, worker=worker, bot_cfg=bot_cfg, sysinfo=sysinfo
+        )
+        return True
+    await _answer_cb(callback, "Неизвестное действие починки")
+    return True
 
 
 async def track_remote_project(
@@ -1128,7 +1943,12 @@ async def track_remote_project(
             }.get(status, "❌ Ошибка")
             err = str(proj.get("error_text") or stage or "").strip()
             text = f"{label}: {title}" + (f"\n{err}" if err else "")
-            markup = kb.remote_result_keyboard(project_id) if status == "interrupted" else None
+            if status in ("error", "failed"):
+                markup = kb.failed_project_keyboard(project_id)
+            elif status == "interrupted":
+                markup = kb.remote_result_keyboard(project_id)
+            else:
+                markup = None
             if text != last_text:
                 await _safe_edit_text(bot, chat_id, status_message_id, text, markup)
                 last_text = text
@@ -1467,6 +2287,46 @@ async def _remote_callback(
             await _edit_or_reply(callback, text, markup)
             await _answer_cb(callback, "")
             return True
+        if action == "retention":
+            current_key = str(d.retention_selected or kb.DEFAULT_RETENTION_SELECTED)
+            current_name = str(d.retention_selected_name or "")
+            try:
+                text, markup = await _retention_picker_screen(
+                    client,
+                    user_id,
+                    "draft",
+                    current_key,
+                    current_name,
+                    title="🎮 Выбор залипалки",
+                    back_hint="Выберите ролик или встроенный стиль — он применится к черновику.",
+                )
+            except Exception as exc:
+                await _notify_remote_error(callback, exc, is_callback=True)
+                return True
+            await _edit_or_reply(callback, text, markup)
+            await _answer_cb(callback, "")
+            return True
+        if action == "rsel" and len(parts) > 2 and parts[2].isdigit():
+            idx = int(parts[2])
+            choices = _REMOTE_RETENTION_CHOICES.get((user_id, "draft"))
+            if choices is None:
+                try:
+                    choices, _note = await _load_retention_choices(client)
+                except Exception as exc:
+                    await _notify_remote_error(callback, exc, is_callback=True)
+                    return True
+                _REMOTE_RETENTION_CHOICES[(user_id, "draft")] = choices
+            if 0 <= idx < len(choices):
+                item = choices[idx]
+                d.retention_selected = str(item.get("key") or kb.DEFAULT_RETENTION_SELECTED)
+                d.retention_selected_name = str(
+                    item.get("label") or kb.retention_label(d.retention_selected)
+                )
+                await _answer_cb(callback, f"Залипалка: {d.retention_selected_name}")
+                await _refresh_remote_draft(callback, d)
+            else:
+                await _answer_cb(callback, "Залипалка не найдена", show_alert=True)
+            return True
         if action == "csel" and len(parts) > 2:
             mode = parts[2]
             if mode in kb.REMOTE_CROP_CYCLE:
@@ -1708,6 +2568,50 @@ async def _remote_callback(
             text, markup = _render_settings_crops(settings)
             await _edit_or_reply(callback, text, markup)
             await _answer_cb(callback, "")
+            return True
+        if action == "retention":
+            current_key = str(
+                settings.get("retention_selected") or kb.DEFAULT_RETENTION_SELECTED
+            )
+            current_name = str(settings.get("retention_selected_name") or "")
+            try:
+                text, markup = await _retention_picker_screen(
+                    client,
+                    user_id,
+                    "settings",
+                    current_key,
+                    current_name,
+                    title="🎮 Залипалка по умолчанию",
+                    back_hint="Выберите залипалку для новых запусков из бота.",
+                )
+            except Exception as exc:
+                await _notify_remote_error(callback, exc, is_callback=True)
+                return True
+            await _edit_or_reply(callback, text, markup)
+            await _answer_cb(callback, "")
+            return True
+        if action == "rsel" and len(parts) > 2 and parts[2].isdigit():
+            idx = int(parts[2])
+            choices = _REMOTE_RETENTION_CHOICES.get((user_id, "settings"))
+            if choices is None:
+                try:
+                    choices, _note = await _load_retention_choices(client)
+                except Exception as exc:
+                    await _notify_remote_error(callback, exc, is_callback=True)
+                    return True
+                _REMOTE_RETENTION_CHOICES[(user_id, "settings")] = choices
+            if 0 <= idx < len(choices):
+                item = choices[idx]
+                key = str(item.get("key") or kb.DEFAULT_RETENTION_SELECTED)
+                settings["retention_selected"] = key
+                settings["retention_selected_name"] = str(
+                    item.get("label") or kb.retention_label(key)
+                )
+                save_remote_settings(settings)
+                await _answer_cb(callback, f"Залипалка: {settings['retention_selected_name']}")
+                await _show_remote_settings(callback, client, edit=True)
+            else:
+                await _answer_cb(callback, "Залипалка не найдена", show_alert=True)
             return True
         if action == "csel" and len(parts) > 2:
             mode = parts[2]
@@ -2032,7 +2936,9 @@ WELCOME_TIPS_TEXT = (
     "прямо в этот чат, выберите пресет и режим кадра из списка и нажмите "
     "«🚀 Запустить нарезку».\n"
     "4. 🎞 Качество без сжатия: готовые клипы отправляются файлом (документом), "
-    "чтобы Telegram не портил битрейт."
+    "чтобы Telegram не портил битрейт.\n"
+    "5. 🛠 Если нарезка упала или YouTube перестал качать вдали от дома — нажмите "
+    "«🛠 Починить с ИИ» для удалённой диагностики, обновления yt-dlp и перезапуска."
 )
 
 
@@ -2050,8 +2956,8 @@ async def cmd_start(
         f"Режим: {mode}. Кодировщик: {encoder}.\n\n"
         f"{WELCOME_TIPS_TEXT}\n\n"
         "Главное меню: ➕ Новая нарезка · 📋 Проекты и очередь · ⚙️ Настройки · "
-        "📊 Статус · ❓ Памятка.\n"
-        "Команды: /projects, /settings, /status, /tips, /cancel, /accounts, /clean.",
+        "📊 Статус · 🛠 Починить с ИИ · ❓ Памятка.\n"
+        "Команды: /projects, /settings, /status, /repair, /tips, /cancel, /accounts, /clean.",
         reply_markup=kb.main_menu_keyboard(),
     )
 
@@ -2161,7 +3067,7 @@ async def cmd_status(
         f"Лимит отправки: {getattr(bot_cfg, 'max_upload_mb', 48)} МБ | автоочистка: "
         f"{'вкл' if getattr(bot_cfg, 'auto_clean', True) else 'выкл'}",
     ]
-    await message.answer("\n".join(lines))
+    await message.answer("\n".join(lines), reply_markup=kb.status_inline_keyboard())
 
 
 @router.message(Command("cancel"))
@@ -2211,6 +3117,19 @@ async def cmd_clean(message: Message, worker: Worker) -> None:
         await message.answer(f"🚫 {exc}")
         return
     await message.answer(f"🧹 temp очищен: освобождено {freed:.1f} МБ.")
+
+
+@router.message(Command("repair"))
+@router.message(F.text == "🛠 Починить с ИИ")
+async def cmd_repair(
+    message: Message,
+    studio: StudioClient | None = None,
+    worker: Worker | None = None,
+    bot_cfg: BotConfig | None = None,
+    sysinfo=None,
+) -> None:
+    client = _resolve_studio(studio)
+    await _show_service_screen(message, client, _service_ctx("main"), edit=False)
 
 
 # ------------------------------------------------------------------ ссылка
@@ -2440,6 +3359,15 @@ async def on_callback(
     data = callback.data or ""
     try:
         if await _remote_callback(
+            callback,
+            data,
+            studio=studio,
+            worker=worker,
+            bot_cfg=bot_cfg,
+            sysinfo=sysinfo,
+        ):
+            return
+        if await _service_callback(
             callback,
             data,
             studio=studio,

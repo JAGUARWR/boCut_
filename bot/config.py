@@ -42,6 +42,8 @@ DEFAULT_SETTINGS = {
     "ai_search": False,
     "randomize_style_per_clip": False,
     "retention_random_start": False,
+    "retention_selected": "ring_escape",
+    "retention_selected_name": "Побег из колец",
     "auto_send_clips": False,
     "remote_crop_mode": "blur",
 }
@@ -56,6 +58,8 @@ REMOTE_SETTING_KEYS = (
     "ai_search",
     "randomize_style_per_clip",
     "retention_random_start",
+    "retention_selected",
+    "retention_selected_name",
     "auto_send_clips",
     "remote_crop_mode",
 )
@@ -172,7 +176,13 @@ def save_remote_settings(settings: dict) -> dict:
         value = settings[key]
         if key in REMOTE_BOOL_KEYS:
             value = bool(value)
-        elif key in ("preset_id", "preset_name", "remote_crop_mode"):
+        elif key in (
+            "preset_id",
+            "preset_name",
+            "remote_crop_mode",
+            "retention_selected",
+            "retention_selected_name",
+        ):
             value = str(value or "")
         merged[key] = value
     save_last_settings(merged)

@@ -104,9 +104,9 @@ class StudioClient:
             "User-Agent": "boCut-Telegram-Bot/1.7",
         }
 
-    def _client_kwargs(self) -> dict[str, Any]:
+    def _client_kwargs(self, timeout: float | None = None) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
-            "timeout": self.timeout,
+            "timeout": self.timeout if timeout is None else float(timeout),
             "trust_env": False,
             "follow_redirects": True,
         }
@@ -121,12 +121,13 @@ class StudioClient:
         *,
         json_body: Any = None,
         params: Mapping[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         if not self.configured:
             raise StudioApiUnavailable(STUDIO_UNAVAILABLE_MESSAGE)
         url = f"{self.base_url}{path}"
         try:
-            with httpx.Client(**self._client_kwargs()) as client:
+            with httpx.Client(**self._client_kwargs(timeout=timeout)) as client:
                 resp = client.request(
                     method,
                     url,
@@ -156,9 +157,15 @@ class StudioClient:
         *,
         json_body: Any = None,
         params: Mapping[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         return await asyncio.to_thread(
-            self._sync_request, method, path, json_body=json_body, params=params
+            self._sync_request,
+            method,
+            path,
+            json_body=json_body,
+            params=params,
+            timeout=timeout,
         )
 
     # ------------------------------------------------------------ health/status
@@ -276,6 +283,116 @@ class StudioClient:
 
     async def list_assets(self) -> dict[str, Any]:
         return _as_dict(await self._request("GET", "/api/assets"))
+
+    # ---------------------------------------------------- залипалки и сервис
+    async def list_retentions(self) -> EnvelopeList:
+        payload = _as_dict(await self._request("GET", "/api/retentions"))
+        items = payload.get("retentions") or []
+        return EnvelopeList(list(items) if isinstance(items, list) else [], payload)
+
+    async def retentions(self) -> EnvelopeList:
+        return await self.list_retentions()
+
+    async def get_retentions(self) -> EnvelopeList:
+        return await self.list_retentions()
+
+    async def list_retention_presets(self) -> EnvelopeList:
+        payload = _as_dict(await self._request("GET", "/api/retention/presets"))
+        items = payload.get("presets") or []
+        return EnvelopeList(list(items) if isinstance(items, list) else [], payload)
+
+    async def retention_presets(self) -> EnvelopeList:
+        return await self.list_retention_presets()
+
+    async def get_retention_presets(self) -> EnvelopeList:
+        return await self.list_retention_presets()
+
+    # ---------------------------------------------- починка с ИИ и обслуживание
+    async def start_ai_repair(
+        self,
+        project_id: str | None = None,
+        error: str | None = None,
+        logs: list[str] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if project_id:
+            payload["project_id"] = str(project_id)
+        if error:
+            payload["error"] = str(error)
+        if logs:
+            payload["logs"] = [str(x) for x in logs]
+        return _as_dict(
+            await self._request("POST", "/api/ai/repair/start", json_body=payload)
+        )
+
+    async def ai_repair_start(
+        self,
+        project_id: str | None = None,
+        error: str | None = None,
+        logs: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return await self.start_ai_repair(project_id=project_id, error=error, logs=logs)
+
+    async def get_ai_repair_status(self, job_id: str) -> dict[str, Any]:
+        jid = quote(str(job_id), safe="")
+        return _as_dict(await self._request("GET", f"/api/ai/repair/status/{jid}"))
+
+    async def ai_repair_status(self, job_id: str) -> dict[str, Any]:
+        return await self.get_ai_repair_status(job_id)
+
+    async def apply_ai_action(
+        self, action_id: str, job_id: str | None = None
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"action_id": str(action_id)}
+        if job_id:
+            payload["job_id"] = str(job_id)
+        return _as_dict(
+            await self._request("POST", "/api/ai/action", json_body=payload)
+        )
+
+    async def ai_action(self, action_id: str, job_id: str | None = None) -> dict[str, Any]:
+        return await self.apply_ai_action(action_id, job_id)
+
+    async def update_ytdlp(self) -> dict[str, Any]:
+        return _as_dict(
+            await self._request(
+                "POST",
+                "/api/ytdlp/update",
+                timeout=max(float(self.timeout), 180.0),
+            )
+        )
+
+    async def clean_temp_files(self) -> dict[str, Any]:
+        return _as_dict(await self._request("POST", "/api/system/clean-temp"))
+
+    async def clean_temp(self) -> dict[str, Any]:
+        return await self.clean_temp_files()
+
+    async def clear_temp_files(self) -> dict[str, Any]:
+        return await self.clean_temp_files()
+
+    async def resume_project(self, project_id: str, restart: bool = False) -> dict[str, Any]:
+        pid = quote(str(project_id), safe="")
+        return _as_dict(
+            await self._request(
+                "POST",
+                f"/api/projects/{pid}/resume",
+                json_body={"restart": bool(restart)},
+            )
+        )
+
+    async def restart_project(self, project_id: str, restart: bool = False) -> dict[str, Any]:
+        return await self.resume_project(project_id, restart=restart)
+
+    async def get_pc_diagnostics(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"health": await self.health()}
+        try:
+            projects_state = await self.get_projects_state()
+            result["projects"] = projects_state.get("projects") or projects_state.get("jobs") or []
+            result["queue_total"] = projects_state.get("queue_total")
+        except Exception:
+            result["projects"] = []
+        return result
 
     # ----------------------------------------------------------------- clips
     async def get_clip_editor(self, clip_id: str) -> dict[str, Any]:

@@ -24,7 +24,7 @@ DEFAULT_WIDTH = 1080
 DEFAULT_HEIGHT = 960
 DEFAULT_FPS = 30
 SUBSTEPS = 6
-RETENTION_PREVIEW_VERSION = "2"
+RETENTION_PREVIEW_VERSION = "3"
 
 # BGR палитра (OpenCV использует порядок B, G, R)
 _BG_COLOR = (16, 11, 10)
@@ -1393,11 +1393,18 @@ def create_simulation(
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     seed: int = 42,
-) -> _BaseSim:
-    cls = _SIM_MAP.get((preset_id or "").strip())
-    if cls is None:
+):
+    """Возвращает симуляцию встроенного пресета (новый дизайн Retention Generator 2.0).
+
+    Старые id сохранены как алиасы на пять новых сцен и шесть палитр
+    (см. core.retention_generator.LEGACY_PRESET_MAP); неизвестный id — ValueError.
+    """
+    key = (preset_id or "").strip()
+    if key not in RETENTION_PRESET_IDS:
         raise ValueError(f"Неизвестный пресет залипалки: '{preset_id}'")
-    return cls(width=width, height=height, seed=seed)
+    from core import retention_generator
+
+    return retention_generator.create_legacy_preset_simulation(key, width=width, height=height, seed=seed)
 
 
 def generate_frames(
@@ -1415,18 +1422,14 @@ def generate_frames(
 
 
 def render_preview_png(preset_id: str, size_mode: str = "hd") -> bytes:
-    """Рендерит PNG-превью: 'thumb' (480x360 -> 240x180 INTER_AREA) или 'hd' (720x640)."""
-    mode = (size_mode or "hd").strip().lower()
-    if mode == "thumb":
-        frames = generate_frames(preset_id, count=36, width=480, height=360, fps=30)
-        img = cv2.resize(frames[-1], (240, 180), interpolation=cv2.INTER_AREA)
-    else:
-        frames = generate_frames(preset_id, count=45, width=720, height=640, fps=30)
-        img = frames[-1]
-    ok, buf = cv2.imencode(".png", img)
-    if not ok:
-        raise RuntimeError(f"Не удалось закодировать PNG превью для {preset_id}")
-    return buf.tobytes()
+    """Рендерит PNG-превью встроенного пресета в новом неоновом дизайне.
+
+    Размеры сохранены для обратной совместимости: 'thumb' -> 240x180,
+    'hd' -> 720x640 (см. core.retention_generator.render_legacy_preview_png).
+    """
+    from core import retention_generator
+
+    return retention_generator.render_legacy_preview_png(preset_id, size_mode=size_mode)
 
 
 def _retention_encoder_args(encoder: str) -> list[str]:
