@@ -415,6 +415,12 @@ class RetentionGeneratorReq(BaseModel):
     aspect: Any = "half"
     sound_enabled: Any = True
     sound_volume: Any = 0.35
+    speed_mult: Any = None
+    gravity: Any = 1.0
+    object_scale: Any = 1.0
+    density: Any = 1.0
+    trail_length: Any = 0.65
+    glow_intensity: Any = 1.0
     seed: Any = None
     name: Any = None
 
@@ -687,6 +693,12 @@ def create_app(
             "aspect": str(job.get("aspect") or "half"),
             "sound_enabled": bool(job.get("sound_enabled", True)),
             "sound_volume": float(job.get("sound_volume") or 0.0),
+            "speed_mult": float(job.get("speed_mult") or 1.0),
+            "gravity": float(job.get("gravity") or 1.0),
+            "object_scale": float(job.get("object_scale") or 1.0),
+            "density": float(job.get("density") or 1.0),
+            "trail_length": float(job.get("trail_length") if job.get("trail_length") is not None else 0.65),
+            "glow_intensity": float(job.get("glow_intensity") if job.get("glow_intensity") is not None else 1.0),
             "seed": job.get("seed"),
             "name": str(job.get("name") or ""),
             "path": str(job.get("path") or ""),
@@ -728,6 +740,18 @@ def create_app(
                 sound_enabled=bool(job_copy["sound_enabled"]),
                 sound_volume=float(job_copy["sound_volume"]),
                 seed=job_copy.get("seed"),
+                speed_mult=job_copy.get("speed_mult"),
+                gravity=float(job_copy.get("gravity") if job_copy.get("gravity") is not None else 1.0),
+                object_scale=float(
+                    job_copy.get("object_scale") if job_copy.get("object_scale") is not None else 1.0
+                ),
+                density=float(job_copy.get("density") if job_copy.get("density") is not None else 1.0),
+                trail_length=float(
+                    job_copy.get("trail_length") if job_copy.get("trail_length") is not None else 0.65
+                ),
+                glow_intensity=float(
+                    job_copy.get("glow_intensity") if job_copy.get("glow_intensity") is not None else 1.0
+                ),
                 ffmpeg=ffmpeg_bin,
                 cancel_event=job_copy.get("cancel_event"),
                 progress_cb=_on_progress,
@@ -2450,6 +2474,12 @@ def create_app(
             "aspect": params["aspect"],
             "sound_enabled": params["sound_enabled"],
             "sound_volume": params["sound_volume"],
+            "speed_mult": params["speed_mult"],
+            "gravity": params["gravity"],
+            "object_scale": params["object_scale"],
+            "density": params["density"],
+            "trail_length": params["trail_length"],
+            "glow_intensity": params["glow_intensity"],
             "seed": effective_seed,
             "name": target.name,
             "target_path": str(target),
