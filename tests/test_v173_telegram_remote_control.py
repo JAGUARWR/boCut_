@@ -512,19 +512,20 @@ class TestV173RemoteControl(unittest.TestCase):
         broken_bot.set_my_short_description.assert_awaited_once()
 
     def test_draft_card_drilldown_preset_crop_count_toggles_and_launch(self) -> None:
-        msg, _bot = _make_message("https://youtu.be/demo123")
+        msg, bot = _make_message("https://youtu.be/demo123")
         asyncio.run(
             bot_handlers.on_url(
                 msg, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=self.studio
             )
         )
         self.assertTrue(msg.answer.await_count >= 1)
-        card_text = msg.answer.await_args.args[0]
+        self.assertIn("⏳ Открываю карточку нарезки...", msg.answer.await_args_list[0].args[0])
+        card_text = bot.edit_message_text.await_args.args[0]
         self.assertIn("Черновик нарезки", card_text)
         self.assertIn("https://youtu.be/demo123", card_text)
         self.assertIn("Пресет", card_text)
         self.assertIn("Режим кадра", card_text)
-        keyboard = msg.answer.await_args.kwargs["reply_markup"]
+        keyboard = bot.edit_message_text.await_args.kwargs["reply_markup"]
         callbacks = {
             btn.callback_data for row in keyboard.inline_keyboard for btn in row
         }
@@ -879,13 +880,14 @@ class TestV173RemoteControl(unittest.TestCase):
         self.assertIn("Studio API: offline", down_text)
         self.assertIn(STUDIO_UNAVAILABLE_MESSAGE, down_text)
 
-        url_msg, _ = _make_message("https://youtu.be/down")
+        url_msg, url_bot = _make_message("https://youtu.be/down")
         asyncio.run(
             bot_handlers.on_url(
                 url_msg, worker=None, bot_cfg=self.bot_cfg, sysinfo=self.sysinfo, studio=down
             )
         )
-        self.assertIn(STUDIO_UNAVAILABLE_MESSAGE, url_msg.answer.await_args.args[0])
+        self.assertIn("⏳ Открываю карточку нарезки...", url_msg.answer.await_args.args[0])
+        self.assertIn(STUDIO_UNAVAILABLE_MESSAGE, url_bot.edit_message_text.await_args.args[0])
 
         proj_msg, _ = _make_message("/projects")
         asyncio.run(bot_handlers.cmd_projects(proj_msg, studio=down, worker=None))

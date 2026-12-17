@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import shutil
@@ -46,7 +47,13 @@ from utils.system_check import PROJECT_ROOT, run_hidden
 log = logging.getLogger("bot.handlers")
 router = Router()
 
-URL_RE = re.compile(r"https?://\S+")
+URL_RE = re.compile(
+    r"https?://[^\s<>\"'`]+"
+    r"|(?<![A-Za-z0-9_.-])(?:www\.)?(?:youtube\.com|youtu\.be|twitch\.tv)/[^\s<>\"'`]+",
+    re.IGNORECASE,
+)
+_URL_TRAILING_PUNCT = ".,;:!?»…\"'"
+_URL_BRACKET_PAIRS = {")": "(", "]": "[", "}": "{"}
 # user_id -> clip_id: ждём следующим сообщением свой текст подписи
 CAPTION_EDIT: dict[int, str] = {}
 PLATFORM_NAMES = {"instagram": "Instagram Reels"}
@@ -54,6 +61,29 @@ REELS_ONLY_NOTE = (
     "ℹ️ Автопостинг работает только для Instagram Reels. "
     "В YouTube Shorts и TikTok загружайте готовые файлы вручную для максимальных охватов."
 )
+
+
+def extract_url(text: str) -> str:
+    """Достаёт первую http(s)-ссылку из текста, включая youtu.be с ?si= и текст вокруг."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    match = URL_RE.search(raw)
+    if match is None:
+        return ""
+    url = match.group(0)
+    if not url.lower().startswith(("http://", "https://")):
+        url = "https://" + url
+    while url and url[-1] in _URL_TRAILING_PUNCT:
+        url = url[:-1]
+    while url and url[-1] in _URL_BRACKET_PAIRS:
+        closer = url[-1]
+        opener = _URL_BRACKET_PAIRS[closer]
+        if url.count(opener) < url.count(closer):
+            url = url[:-1]
+        else:
+            break
+    return url.strip()
 
 
 @dataclass
@@ -79,6 +109,9 @@ DRAFTS: dict[int, Draft] = {}
 REMOTE_POLL_INTERVAL = 3.5
 REMOTE_PROJECTS_PAGE_SIZE = 8
 REMOTE_CLIPS_PAGE_SIZE = 8
+# Карточка нарезки должна открываться быстро даже при зависшем/упавшем Studio API.
+REMOTE_CARD_FETCH_TIMEOUT = 4.0
+REMOTE_CARD_PROGRESS_TEXT = "⏳ Открываю карточку нарезки..."
 
 
 @dataclass
@@ -105,6 +138,8 @@ class RemoteDraft:
     sub_highlight_enabled: bool = True
     presets: list[dict] = field(default_factory=list)
     default_config: dict = field(default_factory=dict)
+    retentions: list[dict] = field(default_factory=list)
+    note: str = ""
     awaiting_range: bool = False
     busy: bool = False
 
@@ -189,12 +224,29 @@ def _extract_payload(obj, key: str) -> dict:
     return {}
 
 
-async def _fetch_studio_presets(studio) -> list[dict]:
+async def _call_studio_method(fn, timeout: float | None = None):
+    """Вызывает метод StudioClient, передавая короткий timeout, если он поддерживается."""
+    if timeout is None:
+        return await fn()
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        signature = None
+    if signature is not None:
+        parameters = signature.parameters
+        if "timeout" in parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+        ):
+            return await fn(timeout=float(timeout))
+    return await fn()
+
+
+async def _fetch_studio_presets(studio, *, timeout: float | None = None) -> list[dict]:
     for name in ("list_presets", "presets", "get_presets"):
         fn = getattr(studio, name, None)
         if not callable(fn):
             continue
-        res = await fn()
+        res = await _call_studio_method(fn, timeout)
         payload = _extract_payload(res, "presets")
         if "presets" in payload or isinstance(res, list):
             items = payload.get("presets") if isinstance(payload, dict) else res
@@ -204,17 +256,19 @@ async def _fetch_studio_presets(studio) -> list[dict]:
     return []
 
 
-async def _fetch_studio_assets(studio) -> dict:
+async def _fetch_studio_assets(studio, *, timeout: float | None = None) -> dict:
     fn = getattr(studio, "list_assets", None)
     if not callable(fn):
         return {}
     try:
-        res = await fn()
+        res = await _call_studio_method(fn, timeout)
     except (StudioApiUnavailable, StudioApiError):
         raise
     except AttributeError:
         return {}
     payload = _extract_payload(res, "assets")
+    if isinstance(payload.get("assets"), dict):
+        return dict(payload["assets"])
     return payload
 
 
@@ -242,12 +296,12 @@ async def _fetch_project_payload(studio, project_id: str) -> dict:
     return _extract_payload(res, "project")
 
 
-async def _fetch_studio_retentions(studio) -> list[dict]:
+async def _fetch_studio_retentions(studio, *, timeout: float | None = None) -> list[dict]:
     for name in ("list_retentions", "retentions", "get_retentions"):
         fn = getattr(studio, name, None)
         if not callable(fn):
             continue
-        res = await fn()
+        res = await _call_studio_method(fn, timeout)
         payload = _extract_payload(res, "retentions")
         items = payload.get("retentions") if isinstance(payload, dict) else res
         if not isinstance(items, list):
@@ -256,12 +310,12 @@ async def _fetch_studio_retentions(studio) -> list[dict]:
     return []
 
 
-async def _fetch_builtin_retention_presets(studio) -> list[dict]:
+async def _fetch_builtin_retention_presets(studio, *, timeout: float | None = None) -> list[dict]:
     for name in ("list_retention_presets", "retention_presets"):
         fn = getattr(studio, name, None)
         if not callable(fn):
             continue
-        res = await fn()
+        res = await _call_studio_method(fn, timeout)
         payload = _extract_payload(res, "presets")
         items = payload.get("presets") if isinstance(payload, dict) else res
         if isinstance(items, list) and items:
@@ -269,15 +323,24 @@ async def _fetch_builtin_retention_presets(studio) -> list[dict]:
     return kb.builtin_retention_presets()
 
 
-async def _load_retention_choices(studio) -> tuple[list[dict], str]:
+async def _load_retention_choices(
+    studio,
+    prefetched_retentions: list[dict] | None = None,
+) -> tuple[list[dict], str]:
     choices: list[dict] = []
     seen: set[str] = set()
     note = ""
-    try:
-        items = await _fetch_studio_retentions(studio)
-    except Exception as exc:
-        items = []
-        note = _friendly_studio_error(exc)
+    if prefetched_retentions is not None:
+        items = [dict(item) for item in prefetched_retentions if isinstance(item, dict)]
+    else:
+        try:
+            items = await asyncio.wait_for(
+                _fetch_studio_retentions(studio, timeout=REMOTE_CARD_FETCH_TIMEOUT),
+                timeout=REMOTE_CARD_FETCH_TIMEOUT + 0.25,
+            )
+        except Exception as exc:
+            items = []
+            note = _friendly_studio_error(exc).lstrip("⚠️ ").strip()
     for item in items:
         key = str(item.get("name") or "").strip()
         if not key or key in seen:
@@ -285,7 +348,10 @@ async def _load_retention_choices(studio) -> tuple[list[dict], str]:
         choices.append({"key": key, "label": key, "kind": "custom"})
         seen.add(key)
     try:
-        presets = await _fetch_builtin_retention_presets(studio)
+        presets = await asyncio.wait_for(
+            _fetch_builtin_retention_presets(studio, timeout=REMOTE_CARD_FETCH_TIMEOUT),
+            timeout=REMOTE_CARD_FETCH_TIMEOUT + 0.25,
+        )
     except Exception:
         presets = kb.builtin_retention_presets()
     for preset in presets:
@@ -344,8 +410,11 @@ async def _retention_picker_screen(
     *,
     title: str,
     back_hint: str,
+    prefetched_retentions: list[dict] | None = None,
 ) -> tuple[str, object]:
-    choices, note = await _load_retention_choices(studio)
+    choices, note = await _load_retention_choices(
+        studio, prefetched_retentions=prefetched_retentions
+    )
     _REMOTE_RETENTION_CHOICES[(user_id, scope)] = choices
     text, markup = _render_retention_picker(
         choices,
@@ -435,9 +504,9 @@ async def _send_message(source, text: str, reply_markup=None):
 
 
 async def _safe_edit_text(bot, chat_id: int | None, message_id: int | None,
-                          text: str, reply_markup=None) -> None:
+                          text: str, reply_markup=None) -> bool:
     if bot is None or chat_id is None or message_id is None:
-        return
+        return False
     try:
         await bot.edit_message_text(
             text,
@@ -445,13 +514,68 @@ async def _safe_edit_text(bot, chat_id: int | None, message_id: int | None,
             message_id=int(message_id),
             reply_markup=reply_markup,
         )
+        return True
     except TelegramBadRequest as exc:
-        if "message is not modified" not in str(exc).lower():
-            log.warning("карточка бота не обновлена: %s", exc)
+        if "message is not modified" in str(exc).lower():
+            return True
+        log.warning("карточка бота не обновлена: %s", exc)
+        return False
     except TelegramRetryAfter as exc:
         log.warning("Telegram flood wait: пропускаю правку (%s c)", exc.retry_after)
+        return False
     except Exception as exc:
         log.warning("Не удалось обновить сообщение бота: %s", exc)
+        return False
+
+
+def _safe_reason(exc: BaseException) -> str:
+    text = " ".join(str(exc or "").split())
+    return (text or type(exc).__name__)[:180]
+
+
+async def _send_progress_message(message: Message):
+    """Мгновенный ответ до любых обращений к Studio API/сети."""
+    try:
+        return await message.answer(REMOTE_CARD_PROGRESS_TEXT)
+    except Exception as exc:
+        log.warning("Не удалось отправить сообщение ожидания: %s", exc)
+        return None
+
+
+async def _show_card_in_message(message, status_message, text: str, reply_markup=None):
+    """Редактирует ранее отправленное сообщение прогресса в карточку; при сбое шлёт новое."""
+    bot = getattr(message, "bot", None) or getattr(status_message, "bot", None)
+    chat = getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    if chat_id is None:
+        chat_id = getattr(getattr(status_message, "chat", None), "id", None)
+    message_id = getattr(status_message, "message_id", None)
+    if bot is not None and chat_id is not None and message_id is not None:
+        if await _safe_edit_text(bot, int(chat_id), int(message_id), text, reply_markup):
+            return int(message_id)
+    edit_fn = getattr(status_message, "edit_text", None)
+    if callable(edit_fn):
+        try:
+            await edit_fn(text, reply_markup=reply_markup)
+            return int(message_id) if message_id is not None else None
+        except Exception as exc:
+            log.warning("Не удалось отредактировать сообщение прогресса: %s", exc)
+    try:
+        sent = await message.answer(text, reply_markup=reply_markup)
+        return getattr(sent, "message_id", None)
+    except Exception as exc:
+        log.warning("Не удалось отправить карточку нарезки: %s", exc)
+        return None
+
+
+async def _show_url_error(message, status_message, exc: BaseException) -> None:
+    text = f"❌ Не удалось открыть карточку: {_safe_reason(exc)}"
+    delivered = await _show_card_in_message(message, status_message, text, None)
+    if delivered is None:
+        try:
+            await message.answer(text)
+        except Exception:
+            log.exception("Не удалось сообщить пользователю об ошибке карточки нарезки")
 
 
 async def _edit_or_reply(source, text: str, reply_markup=None) -> None:
@@ -521,6 +645,9 @@ def remote_card_text(d: RemoteDraft) -> str:
             4,
             f"🎮 Залипалка: {ret_label}",
         )
+    if d.note:
+        lines.append("")
+        lines.append(d.note)
     if d.awaiting_range:
         lines.append("✍️ Пришлите диапазон сообщением: 01:00:00-02:00:00 или 10:00-20:00")
     return "\n".join(lines)
@@ -632,16 +759,90 @@ def build_remote_job_config(d: RemoteDraft) -> dict:
     return config
 
 
-async def _open_remote_draft(message: Message, studio) -> None:
+async def _guarded_remote_fetch(label: str, factory, timeout: float):
     try:
-        presets = await _fetch_studio_presets(studio)
-        assets = await _fetch_studio_assets(studio)
+        result = await asyncio.wait_for(factory(), timeout=timeout + 0.25)
+        return result, None
     except Exception as exc:
-        await message.answer(_friendly_studio_error(exc))
-        return
+        log.warning("Карточка нарезки: не удалось загрузить %s: %s", label, exc)
+        return None, exc
+
+
+def _note_from_remote_error(exc: BaseException) -> str:
+    if isinstance(exc, (StudioApiUnavailable, StudioApiError, TimeoutError, ConnectionError, OSError)):
+        text = _friendly_studio_error(exc).lstrip("⚠️ ").strip()
+    else:
+        text = f"Ошибка загрузки настроек Studio: {_safe_reason(exc)}"
+    return " ".join(str(text).split())[:180]
+
+
+async def _fetch_remote_card_data(studio, timeout: float):
+    (presets_raw, presets_err), (assets_raw, assets_err), (retentions_raw, retentions_err) = (
+        await asyncio.gather(
+            _guarded_remote_fetch(
+                "пресеты",
+                lambda: _fetch_studio_presets(studio, timeout=timeout),
+                timeout,
+            ),
+            _guarded_remote_fetch(
+                "ассеты",
+                lambda: _fetch_studio_assets(studio, timeout=timeout),
+                timeout,
+            ),
+            _guarded_remote_fetch(
+                "залипалки",
+                lambda: _fetch_studio_retentions(studio, timeout=timeout),
+                timeout,
+            ),
+        )
+    )
+    presets = (
+        [dict(p) for p in presets_raw if isinstance(p, dict)]
+        if isinstance(presets_raw, list)
+        else []
+    )
+    assets = dict(assets_raw) if isinstance(assets_raw, dict) else {}
+    retentions = (
+        [dict(r) for r in retentions_raw if isinstance(r, dict)]
+        if isinstance(retentions_raw, list)
+        else []
+    )
+    notes: list[str] = []
+    for exc in (presets_err, assets_err, retentions_err):
+        if exc is None:
+            continue
+        note = _note_from_remote_error(exc)
+        if note and note not in notes:
+            notes.append(note)
+    return presets, assets, retentions, notes
+
+
+async def _open_remote_draft(
+    message: Message,
+    studio,
+    *,
+    src: str | None = None,
+    status_message=None,
+    fetch_timeout: float | None = None,
+) -> None:
+    progress = status_message
+    if progress is None:
+        progress = await _send_progress_message(message)
+    url = str(src or extract_url(str(message.text or "")) or str(message.text or "")).strip()
+    timeout = float(
+        REMOTE_CARD_FETCH_TIMEOUT if fetch_timeout is None else fetch_timeout
+    )
+    presets, assets, retentions, notes = await _fetch_remote_card_data(studio, timeout)
     if not presets:
         presets = _effective_remote_presets([])
-    remote_defaults = load_remote_settings()
+    try:
+        remote_defaults = load_remote_settings()
+    except Exception as exc:
+        log.warning("Не удалось прочитать настройки пульта бота: %s", exc)
+        remote_defaults = {}
+        note = _note_from_remote_error(exc)
+        if note and note not in notes:
+            notes.append(note)
     default_config = assets.get("default_config") if isinstance(assets, dict) else {}
     if not isinstance(default_config, dict):
         default_config = {}
@@ -672,8 +873,13 @@ async def _open_remote_draft(message: Message, studio) -> None:
         retention_selected,
         str(remote_defaults.get("retention_selected_name") or ""),
     )
+    note_text = ""
+    if notes:
+        note_text = (
+            "⚠️ " + "; ".join(notes[:3]) + ". Использую настройки по умолчанию."
+        )
     d = RemoteDraft(
-        src=str(message.text or "").strip(),
+        src=url,
         user_id=user_id,
         chat_id=chat_id,
         preset_id=preset_id,
@@ -692,19 +898,17 @@ async def _open_remote_draft(message: Message, studio) -> None:
         sub_highlight_enabled=bool(remote_defaults.get("sub_highlight_enabled", True)),
         presets=presets,
         default_config=default_config,
+        retentions=retentions,
+        note=note_text,
     )
-    prev = REMOTE_DRAFTS.get(user_id)
-    REMOTE_DRAFTS[user_id] = d
     text = remote_card_text(d)
     markup = kb.remote_draft_keyboard(d)
-    if prev is not None and prev.message_id is not None:
-        d.message_id = prev.message_id
-        bot = getattr(message, "bot", None)
-        if bot is not None:
-            await _safe_edit_text(bot, d.chat_id, d.message_id, text, markup)
-            return
-    sent = await message.answer(text, reply_markup=markup)
-    d.message_id = getattr(sent, "message_id", None)
+    REMOTE_DRAFTS[user_id] = d
+    message_id = await _show_card_in_message(message, progress, text, markup)
+    if message_id is not None:
+        d.message_id = message_id
+    elif progress is not None:
+        d.message_id = getattr(progress, "message_id", None)
 
 
 async def _refresh_remote_draft(source, d: RemoteDraft) -> None:
@@ -2072,6 +2276,8 @@ async def _remote_launch_draft(callback: CallbackQuery, d: RemoteDraft, studio, 
         await _answer_cb(callback, "Запуск уже выполняется…")
         return
     d.busy = True
+    # Отвечаем на callback сразу, не дожидаясь POST /api/projects.
+    await _answer_cb(callback, "🚀 Запускаю нарезку…")
     try:
         config = build_remote_job_config(d)
         preset = next(
@@ -2095,7 +2301,6 @@ async def _remote_launch_draft(callback: CallbackQuery, d: RemoteDraft, studio, 
         return
     project_title = str(proj.get("title") or title or "Нарезка")
     REMOTE_DRAFTS.pop(d.user_id, None)
-    await _answer_cb(callback, "🚀 Запущено")
     await _edit_or_reply(callback, f"🚀 Запущено: {project_title}\nОтслеживаю прогресс…")
     try:
         status_msg = await _send_message(
@@ -2126,6 +2331,7 @@ async def _remote_randomize_callback(callback: CallbackQuery, studio, project_id
     if not project_id:
         await _answer_cb(callback, "Не указан проект", show_alert=True)
         return
+    await _answer_cb(callback, "🎲 Назначаю случайные стили…")
     try:
         res = await studio.randomize_styles(project_id, rerender=True)
     except Exception as exc:
@@ -2146,7 +2352,6 @@ async def _remote_randomize_callback(callback: CallbackQuery, studio, project_id
             text += "\nПеререндер запущен."
     else:
         text += "\nПеререндер запущен."
-    await _answer_cb(callback, "🎲 Готово")
     markup = kb.remote_batch_keyboard(project_id) if batch and str(batch.get("status") or "") in (
         "queued", "running", "restoring"
     ) else kb.remote_result_keyboard(project_id)
@@ -2165,12 +2370,12 @@ async def _remote_cancel_callback(callback: CallbackQuery, studio, project_id: s
     if not project_id:
         await _answer_cb(callback, "Не указан проект", show_alert=True)
         return
+    await _answer_cb(callback, "⏹ Останавливаю…")
     try:
         await studio.cancel_project(project_id)
     except Exception as exc:
         await _notify_remote_error(callback, exc, is_callback=True)
         return
-    await _answer_cb(callback, "⏹ Останавливаю…")
     await _send_message(callback, f"⏹ Отмена запрошена для проекта {project_id}.")
 
 
@@ -2179,12 +2384,12 @@ async def _remote_delete_callback(callback: CallbackQuery, studio, project_id: s
         await _answer_cb(callback, "Отмена")
         await _send_message(callback, "Удаление отменено.")
         return
+    await _answer_cb(callback, "🗑 Удаляю…")
     try:
         await studio.delete_project(project_id)
     except Exception as exc:
         await _notify_remote_error(callback, exc, is_callback=True)
         return
-    await _answer_cb(callback, "🗑 Удалён")
     await _send_message(callback, "🗑 Проект удалён.")
     try:
         payload = await _fetch_projects_payload(studio)
@@ -2196,6 +2401,7 @@ async def _remote_delete_callback(callback: CallbackQuery, studio, project_id: s
 
 async def _remote_clip_send_callback(callback: CallbackQuery, studio, project_id: str, index_raw: str,
                                      bot_cfg=None, sysinfo=None) -> None:
+    await _answer_cb(callback, "📤 Загружаю клип…")
     try:
         payload = await _fetch_project_payload(studio, project_id)
     except Exception as exc:
@@ -2212,10 +2418,8 @@ async def _remote_clip_send_callback(callback: CallbackQuery, studio, project_id
         if clip is None and 0 <= wanted < len(clips):
             clip = clips[wanted]
     if clip is None:
-        await _answer_cb(callback, "Клип не найден", show_alert=True)
         await _reply_to_source(callback, "❌ Клип не найден в проекте.")
         return
-    await _answer_cb(callback, f"📤 Отправляю клип #{_clip_number(clip)}…")
     chat_id = _source_chat_id(callback)
     bot = _source_bot(callback)
     if chat_id is None or bot is None:
@@ -2261,6 +2465,7 @@ async def _remote_callback(
             return True
         if action in ("presets", "preset"):
             page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            await _answer_cb(callback, "")
             text, markup, _ = _render_preset_picker(
                 _effective_remote_presets(d.presets),
                 d.preset_id,
@@ -2270,7 +2475,6 @@ async def _remote_callback(
                 settings_mode=False,
             )
             await _edit_or_reply(callback, text, markup)
-            await _answer_cb(callback, "")
             return True
         if action == "psel" and len(parts) > 2 and parts[2].isdigit():
             pool = _effective_remote_presets(d.presets)
@@ -2283,13 +2487,14 @@ async def _remote_callback(
                 await _answer_cb(callback, "Пресет не найден", show_alert=True)
             return True
         if action in ("crops", "crop"):
+            await _answer_cb(callback, "")
             text, markup = _render_draft_crops(d)
             await _edit_or_reply(callback, text, markup)
-            await _answer_cb(callback, "")
             return True
         if action == "retention":
             current_key = str(d.retention_selected or kb.DEFAULT_RETENTION_SELECTED)
             current_name = str(d.retention_selected_name or "")
+            await _answer_cb(callback, "")
             try:
                 text, markup = await _retention_picker_screen(
                     client,
@@ -2299,19 +2504,21 @@ async def _remote_callback(
                     current_name,
                     title="🎮 Выбор залипалки",
                     back_hint="Выберите ролик или встроенный стиль — он применится к черновику.",
+                    prefetched_retentions=d.retentions,
                 )
             except Exception as exc:
                 await _notify_remote_error(callback, exc, is_callback=True)
                 return True
             await _edit_or_reply(callback, text, markup)
-            await _answer_cb(callback, "")
             return True
         if action == "rsel" and len(parts) > 2 and parts[2].isdigit():
             idx = int(parts[2])
             choices = _REMOTE_RETENTION_CHOICES.get((user_id, "draft"))
             if choices is None:
                 try:
-                    choices, _note = await _load_retention_choices(client)
+                    choices, _note = await _load_retention_choices(
+                        client, prefetched_retentions=d.retentions
+                    )
                 except Exception as exc:
                     await _notify_remote_error(callback, exc, is_callback=True)
                     return True
@@ -2344,9 +2551,9 @@ async def _remote_callback(
                     await _answer_cb(callback, f"Клипов: {d.ai_count}")
                     await _refresh_remote_draft(callback, d)
                     return True
+            await _answer_cb(callback, "")
             text, markup = _render_draft_counts(d)
             await _edit_or_reply(callback, text, markup)
-            await _answer_cb(callback, "")
             return True
         if action == "cset" and len(parts) > 2 and parts[2].isdigit():
             n = int(parts[2])
@@ -2361,6 +2568,7 @@ async def _remote_callback(
             await _answer_cb(callback, "")
             await _refresh_remote_draft(callback, d)
             return True
+
         if action == "range":
             d.awaiting_range = True
             await _answer_cb(callback, "Пришлите диапазон сообщением")
@@ -2404,9 +2612,8 @@ async def _remote_callback(
             return True
         if action == "open" and len(parts) > 2:
             page = int(parts[3]) if len(parts) > 3 and parts[3].lstrip("-").isdigit() else 0
-            ok = await _show_remote_project(callback, client, parts[2], page, edit=True)
-            if ok:
-                await _answer_cb(callback, "Обновлено")
+            await _answer_cb(callback, "Обновлено")
+            await _show_remote_project(callback, client, parts[2], page, edit=True)
             return True
         if action == "rand" and len(parts) > 2:
             await _remote_randomize_callback(callback, client, parts[2], bot_cfg=bot_cfg, sysinfo=sysinfo)
@@ -2416,6 +2623,7 @@ async def _remote_callback(
 
     if prefix == "rplist":
         page = int(parts[1]) if len(parts) > 1 and parts[1].lstrip("-").isdigit() else 0
+        await _answer_cb(callback, "Обновлено")
         try:
             payload = await _fetch_projects_payload(client)
         except Exception as exc:
@@ -2423,16 +2631,14 @@ async def _remote_callback(
             return True
         text, markup, _ = _render_remote_projects(payload, page)
         await _edit_or_reply(callback, text, markup)
-        await _answer_cb(callback, "Обновлено")
         return True
 
     if prefix == "rclips":
         if len(parts) > 1:
             pid = parts[1]
             page = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else 0
-            ok = await _show_remote_clips(callback, client, pid, page, edit=True)
-            if ok:
-                await _answer_cb(callback, "")
+            await _answer_cb(callback, "")
+            await _show_remote_clips(callback, client, pid, page, edit=True)
             return True
         await _answer_cb(callback, "Не указан проект", show_alert=True)
         return True
@@ -2515,7 +2721,10 @@ async def _remote_callback(
             if action == "preset" and len(parts) > 2 and parts[2].isdigit():
                 idx = int(parts[2])
                 try:
-                    presets = await _fetch_studio_presets(client)
+                    presets = await asyncio.wait_for(
+                        _fetch_studio_presets(client, timeout=REMOTE_CARD_FETCH_TIMEOUT),
+                        timeout=REMOTE_CARD_FETCH_TIMEOUT + 0.25,
+                    )
                 except Exception as exc:
                     await _notify_remote_error(callback, exc, is_callback=True)
                     return True
@@ -2531,8 +2740,12 @@ async def _remote_callback(
                     await _answer_cb(callback, "Пресет не найден", show_alert=True)
                 return True
             page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            await _answer_cb(callback, "")
             try:
-                presets = await _fetch_studio_presets(client)
+                presets = await asyncio.wait_for(
+                    _fetch_studio_presets(client, timeout=REMOTE_CARD_FETCH_TIMEOUT),
+                    timeout=REMOTE_CARD_FETCH_TIMEOUT + 0.25,
+                )
             except Exception:
                 presets = []
             pool = _effective_remote_presets(presets)
@@ -2545,12 +2758,14 @@ async def _remote_callback(
                 settings_mode=True,
             )
             await _edit_or_reply(callback, text, markup)
-            await _answer_cb(callback, "")
             return True
         if action == "psel" and len(parts) > 2 and parts[2].isdigit():
             idx = int(parts[2])
             try:
-                presets = await _fetch_studio_presets(client)
+                presets = await asyncio.wait_for(
+                    _fetch_studio_presets(client, timeout=REMOTE_CARD_FETCH_TIMEOUT),
+                    timeout=REMOTE_CARD_FETCH_TIMEOUT + 0.25,
+                )
             except Exception:
                 presets = []
             pool = _effective_remote_presets(presets)
@@ -2565,15 +2780,16 @@ async def _remote_callback(
                 await _answer_cb(callback, "Пресет не найден", show_alert=True)
             return True
         if action == "crops":
+            await _answer_cb(callback, "")
             text, markup = _render_settings_crops(settings)
             await _edit_or_reply(callback, text, markup)
-            await _answer_cb(callback, "")
             return True
         if action == "retention":
             current_key = str(
                 settings.get("retention_selected") or kb.DEFAULT_RETENTION_SELECTED
             )
             current_name = str(settings.get("retention_selected_name") or "")
+            await _answer_cb(callback, "")
             try:
                 text, markup = await _retention_picker_screen(
                     client,
@@ -2588,7 +2804,6 @@ async def _remote_callback(
                 await _notify_remote_error(callback, exc, is_callback=True)
                 return True
             await _edit_or_reply(callback, text, markup)
-            await _answer_cb(callback, "")
             return True
         if action == "rsel" and len(parts) > 2 and parts[2].isdigit():
             idx = int(parts[2])
@@ -3133,7 +3348,7 @@ async def cmd_repair(
 
 
 # ------------------------------------------------------------------ ссылка
-@router.message(F.text.regexp(URL_RE))
+@router.message(F.text.regexp(URL_RE, mode="search"))
 async def on_url(
     message: Message,
     worker: Worker | None = None,
@@ -3141,23 +3356,42 @@ async def on_url(
     sysinfo=None,
     studio: StudioClient | None = None,
 ) -> None:
-    url = URL_RE.search(str(message.text or "")).group(0)
-    if _studio_remote_enabled(studio):
-        await _open_remote_draft(message, _resolve_studio(studio))
-        return
-    if bot_cfg is None:
-        await message.answer(STUDIO_UNAVAILABLE_MESSAGE)
-        return
-    settings = load_last_settings()
-    if "twitch.tv" in url:
-        settings["source_mode"] = "stream"
-    settings["_banners_dir"] = str(bot_cfg.banners_dir)
-    banners = list_banners(bot_cfg)
-    fix_missing_banner(settings, bot_cfg.banners_dir, banners)
-    d = Draft(src=url, settings=settings, banners=banners, presets=list_presets())
-    DRAFTS[message.from_user.id] = d
-    msg = await message.answer(card_text(d), reply_markup=kb.card_keyboard(settings))
-    d.card_id = msg.message_id
+    url = extract_url(str(message.text or ""))
+    # Сразу подтверждаем получение ссылки: пользователь не должен видеть тишину,
+    # пока грузятся вспомогательные данные Studio API.
+    progress = await _send_progress_message(message)
+    try:
+        if not url:
+            raise ValueError("в сообщении не найдена ссылка")
+        client = _resolve_studio(studio)
+        if _studio_remote_enabled(studio):
+            await _open_remote_draft(
+                message, client, src=url, status_message=progress
+            )
+            return
+        if bot_cfg is None:
+            await _show_card_in_message(
+                message, progress, STUDIO_UNAVAILABLE_MESSAGE, None
+            )
+            return
+        settings = load_last_settings()
+        if "twitch.tv" in url.lower():
+            settings["source_mode"] = "stream"
+        settings["_banners_dir"] = str(bot_cfg.banners_dir)
+        banners = list_banners(bot_cfg)
+        fix_missing_banner(settings, bot_cfg.banners_dir, banners)
+        d = Draft(src=url, settings=settings, banners=banners, presets=list_presets())
+        DRAFTS[message.from_user.id] = d
+        card_id = await _show_card_in_message(
+            message, progress, card_text(d), kb.card_keyboard(settings)
+        )
+        if card_id is not None:
+            d.card_id = card_id
+        elif progress is not None:
+            d.card_id = getattr(progress, "message_id", None)
+    except Exception as exc:
+        log.exception("Не удалось открыть карточку нарезки по ссылке %s", url)
+        await _show_url_error(message, progress, exc)
 
 
 # ------------------------------------------------------------------ автопостинг
@@ -3303,7 +3537,7 @@ async def _clip_callback(callback: CallbackQuery, parts: list[str]) -> bool:
     return False
 
 
-@router.message(F.text, ~F.text.regexp(URL_RE))
+@router.message(F.text, ~F.text.regexp(URL_RE, mode="search"))
 async def on_plain_text(
     message: Message,
     worker: Worker | None = None,
