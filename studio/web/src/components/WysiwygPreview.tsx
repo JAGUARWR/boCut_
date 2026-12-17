@@ -9,6 +9,7 @@ import {
   subtitleOutlineShadow,
 } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
+import { RetentionLiveCanvas } from "./RetentionLiveCanvas";
 
 interface Props {
   config: StudioConfig;
@@ -128,7 +129,6 @@ export const WysiwygPreview: React.FC<Props> = ({
   );
   const hookFontName = config.hook_font_name || "Montserrat ExtraBold, sans-serif";
   const hookTextColor = config.hook_text_color || config.hook_color || "#FFFFFF";
-  const retentionVer = assets?.retention_preview_version || "1";
   const isFullRetentionMode = config.crop_mode === "full_retention";
   const retentionMode = isRetentionMode(config.crop_mode);
   const retentionEnabled = config.retention_enabled !== false;
@@ -159,9 +159,6 @@ export const WysiwygPreview: React.FC<Props> = ({
     ? undefined
     : retList.find((r) => r.name === retKey)?.url ||
       (retKey ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
-  const retPreviewUrl = retPresetId
-    ? `/api/retention/preview/${encodeURIComponent(retPresetId)}?size=hd&v=${retentionVer}`
-    : undefined;
   const badgePrefix = (config.part_badge_prefix || "Часть").trim() || "Часть";
   const badgeNum = config.part_start_number ?? config.movie_start_part ?? 1;
   const badgeY = Math.max(40, Math.min(1750, Number(config.part_badge_y ?? 140)));
@@ -271,13 +268,16 @@ export const WysiwygPreview: React.FC<Props> = ({
                     playsInline
                     className="w-full h-full object-contain"
                   />
-                ) : retPreviewUrl ? (
-                  <img
-                    key={retPreviewUrl}
-                    src={retPreviewUrl}
-                    alt="Залипалка снизу"
-                    className="w-full h-full object-contain opacity-95"
-                  />
+                ) : retPresetId ? (
+                  <div className="absolute inset-0">
+                    <RetentionLiveCanvas
+                      preset={retPresetId}
+                      aspect="half"
+                      seed={42}
+                      showControls={false}
+                      className="w-full h-full"
+                    />
+                  </div>
                 ) : (
                   <span className="text-[12.5px] text-[#9CA3AF] px-3 text-center">
                     Выберите залипалку
