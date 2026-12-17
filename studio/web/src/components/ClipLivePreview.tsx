@@ -11,6 +11,7 @@ import {
   safeSubtitleMarginV,
   subtitleOutlineShadow,
 } from "../utils/configNorm";
+import { RetentionLiveCanvas } from "./RetentionLiveCanvas";
 
 interface Props {
   config: StudioConfig;
@@ -115,9 +116,6 @@ export const ClipLivePreview: React.FC<Props> = ({
     ? undefined
     : retList.find((r) => r.name === retKey)?.url ||
       (retKey ? `/api/retentions/${encodeURIComponent(retKey)}` : undefined);
-  const retPreviewUrl = retPresetId
-    ? `/api/retention/preview/${encodeURIComponent(retPresetId)}?size=hd&v=${assets?.retention_preview_version || "1"}`
-    : undefined;
   const isSplitCam =
     (config.crop_mode === "split" ||
       config.crop_mode === "webcam_retention" ||
@@ -496,8 +494,6 @@ export const ClipLivePreview: React.FC<Props> = ({
     );
   };
 
-  const retentionVer = assets?.retention_preview_version || "1";
-
   const badgeEnabled =
     config.source_mode === "movies" &&
     config.part_badge_enabled === true &&
@@ -623,16 +619,16 @@ export const ClipLivePreview: React.FC<Props> = ({
                       (e.currentTarget as HTMLVideoElement).style.display = "none";
                     }}
                   />
-                ) : retPreviewUrl ? (
-                  <img
-                    key={retPreviewUrl}
-                    src={retPreviewUrl}
-                    alt={retPreset?.name || "Базовая залипалка"}
-                    className="w-full h-full object-contain"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).style.display = "none";
-                    }}
-                  />
+                ) : retPresetId ? (
+                  <div className="absolute inset-0">
+                    <RetentionLiveCanvas
+                      preset={retPresetId}
+                      aspect="half"
+                      seed={42}
+                      showControls={false}
+                      className="w-full h-full"
+                    />
+                  </div>
                 ) : (
                   <span className="text-[12.5px] text-[#9CA3AF] px-3 text-center">
                     Выберите базовую или загрузите свою залипалку
@@ -776,14 +772,15 @@ export const ClipLivePreview: React.FC<Props> = ({
                 className="relative bg-[#0A0C10] flex items-center justify-center overflow-hidden"
               >
                 {config.retention_preset && (
-                  <img
-                    src={`/api/retention/preview/${encodeURIComponent(config.retention_preset)}?size=hd&v=${retentionVer}`}
-                    alt={retention?.name || config.retention_preset}
-                    className="w-full h-full object-contain opacity-90"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).style.display = "none";
-                    }}
-                  />
+                  <div className="absolute inset-0">
+                    <RetentionLiveCanvas
+                      preset={config.retention_preset}
+                      aspect="half"
+                      seed={42}
+                      showControls={false}
+                      className="w-full h-full"
+                    />
+                  </div>
                 )}
                 <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[12.5px] text-[#D1D5DB] tabular-nums">
                   {botPct}%

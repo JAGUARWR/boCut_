@@ -43,6 +43,12 @@ export interface RetentionGeneratorMeta {
     };
     sound_enabled: { default: boolean };
     sound_volume: { min: number; max: number; default: number };
+    speed_mult?: { min: number; max: number; default: number };
+    gravity?: { min: number; max: number; default: number };
+    object_scale?: { min: number; max: number; default: number };
+    density?: { min: number; max: number; default: number };
+    trail_length?: { min: number; max: number; default: number };
+    glow_intensity?: { min: number; max: number; default: number };
     seed: { optional: boolean };
     name: { optional: boolean; max_len: number };
   };
@@ -57,6 +63,12 @@ export interface RetentionGeneratorStartPayload {
   aspect: string;
   sound_enabled: boolean;
   sound_volume: number;
+  speed_mult?: number;
+  gravity?: number;
+  object_scale?: number;
+  density?: number;
+  trail_length?: number;
+  glow_intensity?: number;
   seed?: number | null;
   name?: string | null;
 }
@@ -74,6 +86,12 @@ export interface RetentionGeneratorStatus {
   aspect: string;
   sound_enabled: boolean;
   sound_volume: number;
+  speed_mult?: number;
+  gravity?: number;
+  object_scale?: number;
+  density?: number;
+  trail_length?: number;
+  glow_intensity?: number;
   seed: number | null;
   name: string;
   path: string;
