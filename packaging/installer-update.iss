@@ -10,10 +10,10 @@
 ; yt-dlp.exe. Полный Setup.exe по-прежнему содержит всё необходимое.
 
 #ifndef AppVersion
-  #define AppVersion "1.7.5"
+  #define AppVersion "1.7.6"
 #endif
 #ifndef AppVersionNumeric
-  #define AppVersionNumeric "1.7.5.0"
+  #define AppVersionNumeric "1.7.6.0"
 #endif
 #ifndef AppSourceDir
   #define AppSourceDir "..\dist\boCut Studio"
