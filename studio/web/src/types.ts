@@ -707,11 +707,54 @@ export interface Streamer {
   last_vod_url: string;
   last_checked_at: string;
   auto_start: boolean;
+  auto_clip?: boolean;
   check_interval_min: number;
   preset: Partial<StudioConfig>;
   new_vod_found: boolean;
   last_error?: string;
+  is_live?: boolean;
+  live_title?: string;
+  live_url?: string;
+  live_checked_at?: string;
+  live_capture_minutes?: number;
+  notify_live?: boolean;
+  auto_capture_live?: boolean;
+  enabled?: boolean;
+  live_stream_id?: string;
+  live_started_at?: string;
   created_at: string;
+}
+
+export interface LiveCapture {
+  capture_id: string;
+  streamer_id: string;
+  streamer_name: string;
+  live_title: string;
+  live_url: string;
+  live_stream_id?: string;
+  live_started_at?: string;
+  status:
+    | "starting"
+    | "recording"
+    | "finalizing"
+    | "queued"
+    | "done"
+    | "cancelled"
+    | "error";
+  elapsed_sec: number;
+  target_sec: number;
+  duration_sec?: number;
+  progress?: number;
+  bytes_written: number;
+  project_id: string;
+  project_title?: string;
+  error: string;
+  created_at?: number | null;
+  started_at?: number | null;
+  finished_at?: number | null;
+  active?: boolean;
+  can_stop?: boolean;
+  can_cancel?: boolean;
 }
 
 export interface UpdateStatus {

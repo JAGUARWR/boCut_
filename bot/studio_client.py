@@ -307,6 +307,52 @@ class StudioClient:
     async def get_retention_presets(self, *, timeout: float | None = None) -> EnvelopeList:
         return await self.list_retention_presets(timeout=timeout)
 
+    # ------------------------------------------------------- streamers / live
+    async def list_streamers(self, *, timeout: float | None = None) -> EnvelopeList:
+        payload = _as_dict(await self._request("GET", "/api/streamers", timeout=timeout))
+        items = payload.get("streamers") or []
+        return EnvelopeList(list(items) if isinstance(items, list) else [], payload)
+
+    async def streamers(self, *, timeout: float | None = None) -> EnvelopeList:
+        return await self.list_streamers(timeout=timeout)
+
+    async def list_live_captures(self, *, timeout: float | None = None) -> EnvelopeList:
+        payload = _as_dict(await self._request("GET", "/api/live-capture", timeout=timeout))
+        items = payload.get("captures") or []
+        return EnvelopeList(list(items) if isinstance(items, list) else [], payload)
+
+    async def start_live_capture(
+        self,
+        streamer_id: str,
+        duration_minutes: int | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        sid = quote(str(streamer_id), safe="")
+        body: dict[str, Any] = {}
+        if duration_minutes is not None:
+            body["duration_minutes"] = int(duration_minutes)
+        return _as_dict(
+            await self._request(
+                "POST",
+                f"/api/streamers/{sid}/live-capture/start",
+                json_body=body,
+                timeout=timeout,
+            )
+        )
+
+    async def stop_live_capture(self, capture_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+        cid = quote(str(capture_id), safe="")
+        return _as_dict(
+            await self._request("POST", f"/api/live-capture/{cid}/stop", timeout=timeout)
+        )
+
+    async def cancel_live_capture(self, capture_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+        cid = quote(str(capture_id), safe="")
+        return _as_dict(
+            await self._request("POST", f"/api/live-capture/{cid}/cancel", timeout=timeout)
+        )
+
     # ---------------------------------------------- починка с ИИ и обслуживание
     async def start_ai_repair(
         self,

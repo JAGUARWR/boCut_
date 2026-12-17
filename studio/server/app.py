@@ -51,8 +51,8 @@ from core import (
 )
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
+from studio.server import live_capture, scheduler, streamers
 from studio.server import repair as server_repair
-from studio.server import scheduler, streamers
 from studio.server.config_bridge import (
     default_studio_config,
     get_masked_settings,
@@ -368,19 +368,41 @@ class StreamerCreateReq(BaseModel):
     auto_start: bool = False
     check_interval_min: int = 30
     preset: dict[str, Any] = Field(default_factory=dict)
+    live_capture_minutes: int = 10
+    notify_live: bool = True
+    auto_capture_live: bool = False
+    enabled: bool = True
 
 
 class StreamerPatchReq(BaseModel):
     name: str | None = None
     url: str | None = None
     auto_start: bool | None = None
+    auto_clip: bool | None = None
     check_interval_min: int | None = None
     preset: dict[str, Any] | None = None
     new_vod_found: bool | None = None
+    enabled: bool | None = None
+    live_capture_minutes: int | None = None
+    notify_live: bool | None = None
+    auto_capture_live: bool | None = None
 
 
 class StreamerCheckReq(BaseModel):
     streamer_id: str | None = None
+
+
+class LiveCaptureStartReq(BaseModel):
+    duration_minutes: int | None = None
+    live_title: str = ""
+
+
+class LiveCaptureUrlReq(BaseModel):
+    url: str
+    duration_minutes: int = 10
+    config: dict[str, Any] = Field(default_factory=dict)
+    live_title: str = ""
+    streamer_name: str = ""
 
 
 class PrioritizeReq(BaseModel):
@@ -559,20 +581,34 @@ def create_app(
     server_port: int | None = None,
     update_manager: core_updater.UpdateManager | None = None,
     instance_id: str | None = None,
+    live_capture_manager: live_capture.LiveCaptureManager | None = None,
 ) -> FastAPI:
     paths.configure()
     studio_db = db or StudioDB()
     manager = job_manager or JobManager(studio_db)
     exporter = tg_exporter or TgExporter(studio_db)
     updater = update_manager or core_updater.UpdateManager()
+    live_captures = live_capture_manager or live_capture.LiveCaptureManager(studio_db, manager)
+
+    def _streamer_poll_busy() -> bool:
+        try:
+            busy = bool(manager.is_busy()) if hasattr(manager, "is_busy") else (
+                getattr(manager, "_active_project_id", None) is not None
+            )
+        except Exception:
+            busy = False
+        if not busy:
+            try:
+                busy = bool(live_captures.has_active())
+            except Exception:
+                busy = False
+        return busy
+
     poller = streamers.StreamerPoller(
         studio_db,
         manager,
-        is_busy=(
-            manager.is_busy
-            if hasattr(manager, "is_busy")
-            else lambda: getattr(manager, "_active_project_id", None) is not None
-        ),
+        is_busy=_streamer_poll_busy,
+        live_capture=live_captures,
     )
     dist_dir = Path(web_dist) if web_dist is not None else runtime.web_dist_dir()
     launch_instance_id = str(
@@ -809,6 +845,10 @@ def create_app(
         except Exception:
             log.exception("shutdown: ошибка остановки генераторов залипалок")
         try:
+            live_captures.stop_all(timeout=5.0)
+        except Exception:
+            log.exception("shutdown: ошибка остановки захватов эфира")
+        try:
             if hasattr(manager, "stop_all_active_processes"):
                 manager.stop_all_active_processes()
         except Exception:
@@ -907,6 +947,8 @@ def create_app(
     app.state.bot_log = None
     app.state.server_port = eff_port
     app.state.studio_port = eff_port
+    app.state.live_capture = live_captures
+    app.state.live_capture_manager = live_captures
 
     @app.post("/api/auth/session")
     def create_auth_session() -> JSONResponse:
@@ -2753,9 +2795,16 @@ def create_app(
                     busy = False
             if not busy:
                 busy = _retgen_has_active()
+            if not busy:
+                try:
+                    busy = bool(live_captures.has_active())
+                except Exception:
+                    busy = False
             return busy
         except Exception:
             return False
+
+    app.state.jobs_busy = _jobs_busy
 
     def _update_payload() -> dict[str, Any]:
         state = updater.snapshot()
@@ -3624,8 +3673,34 @@ def create_app(
     def list_streamers() -> dict:
         return {"streamers": studio_db.list_streamers()}
 
+    def _validate_live_minutes(value: Any, *, lo: int = 1, hi: int = 60) -> int:
+        try:
+            minutes = int(value)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Длительность захвата должна быть от {lo} до {hi} минут"
+            ) from exc
+        if minutes < lo or minutes > hi:
+            raise HTTPException(
+                status_code=400, detail=f"Длительность захвата должна быть от {lo} до {hi} минут"
+            )
+        return minutes
+
+    def _live_capture_http_error(exc: BaseException) -> HTTPException:
+        if isinstance(exc, live_capture.LiveCaptureNotFound):
+            return HTTPException(status_code=404, detail=str(exc))
+        if isinstance(exc, (live_capture.LiveCaptureConflict, live_capture.LiveCaptureLimitError)):
+            return HTTPException(status_code=409, detail=str(exc))
+        if isinstance(exc, live_capture.LiveCaptureError):
+            return HTTPException(status_code=400, detail=str(exc))
+        return HTTPException(status_code=400, detail=str(exc) or "Ошибка захвата эфира")
+
+    def _start_capture_response(snap: dict[str, Any]) -> dict:
+        return {"ok": True, "capture": snap, "capture_id": snap.get("capture_id", "")}
+
     @app.post("/api/streamers")
     def create_streamer(req: StreamerCreateReq) -> dict:
+        live_minutes = _validate_live_minutes(req.live_capture_minutes, lo=5, hi=60)
         try:
             st = streamers.create_streamer_entry(
                 studio_db,
@@ -3634,6 +3709,10 @@ def create_app(
                 auto_start=req.auto_start,
                 check_interval_min=req.check_interval_min,
                 preset=req.preset,
+                live_capture_minutes=live_minutes,
+                notify_live=req.notify_live,
+                auto_capture_live=req.auto_capture_live,
+                enabled=req.enabled,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -3667,12 +3746,24 @@ def create_app(
                 updates["channel_id"] = ""
         if req.auto_start is not None:
             updates["auto_start"] = req.auto_start
+        if req.auto_clip is not None:
+            updates["auto_start"] = req.auto_clip
         if req.check_interval_min is not None:
             updates["check_interval_min"] = max(1, int(req.check_interval_min))
         if req.preset is not None:
             updates["preset"] = req.preset
         if req.new_vod_found is not None:
             updates["new_vod_found"] = req.new_vod_found
+        if req.enabled is not None:
+            updates["enabled"] = req.enabled
+        if req.live_capture_minutes is not None:
+            updates["live_capture_minutes"] = _validate_live_minutes(
+                req.live_capture_minutes, lo=5, hi=60
+            )
+        if req.notify_live is not None:
+            updates["notify_live"] = req.notify_live
+        if req.auto_capture_live is not None:
+            updates["auto_capture_live"] = req.auto_capture_live
         updated = studio_db.update_streamer(streamer_id, **updates)
         return {"streamer": updated, "streamers": studio_db.list_streamers()}
 
@@ -3682,17 +3773,30 @@ def create_app(
             raise HTTPException(status_code=404, detail="Стример не найден")
         return {"deleted": True, "streamers": studio_db.list_streamers()}
 
-    @app.post("/api/streamers/check")
-    def check_streamers(req: StreamerCheckReq | None = Body(default=None)) -> dict:
+    def _check_streamers_impl(req: StreamerCheckReq | None) -> dict:
         sid = (req.streamer_id if req else None) or ""
         if sid.strip():
             try:
-                res = streamers.check_streamer(studio_db, manager, sid.strip())
+                res = streamers.check_streamer(
+                    studio_db, manager, sid.strip(), live_capture=live_captures
+                )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Стример не найден")
             return {"results": [res], "streamers": studio_db.list_streamers()}
-        results = streamers.check_all_streamers(studio_db, manager, due_only=False)
+        results = streamers.check_all_streamers(
+            studio_db, manager, due_only=False, live_capture=live_captures
+        )
         return {"results": results, "streamers": studio_db.list_streamers()}
+
+    @app.post("/api/streamers/check")
+    def check_streamers(req: StreamerCheckReq | None = Body(default=None)) -> dict:
+        return _check_streamers_impl(req)
+
+    @app.post("/api/streamers/{streamer_id}/check")
+    def check_one_streamer(streamer_id: str) -> dict:
+        if not studio_db.get_streamer(streamer_id):
+            raise HTTPException(status_code=404, detail="Стример не найден")
+        return _check_streamers_impl(StreamerCheckReq(streamer_id=streamer_id))
 
     @app.post("/api/streamers/{streamer_id}/cut-latest")
     def cut_latest_streamer_vod(streamer_id: str) -> dict:
@@ -3700,7 +3804,9 @@ def create_app(
         if not st:
             raise HTTPException(status_code=404, detail="Стример не найден")
         if not st.get("last_vod_url"):
-            check_res = streamers.check_streamer(studio_db, None, streamer_id)
+            check_res = streamers.check_streamer(
+                studio_db, None, streamer_id, live_capture=live_captures
+            )
             st = check_res.get("streamer") or st
         if not st.get("last_vod_url"):
             raise HTTPException(status_code=400, detail="На канале не найден ни один завершённый VOD")
@@ -3709,6 +3815,85 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return {"project": proj, "streamer": studio_db.get_streamer(streamer_id)}
+
+    @app.post("/api/streamers/{streamer_id}/live-capture/start")
+    def start_streamer_live_capture(
+        streamer_id: str, req: LiveCaptureStartReq | None = Body(default=None)
+    ) -> dict:
+        st = studio_db.get_streamer(streamer_id)
+        if not st:
+            raise HTTPException(status_code=404, detail="Стример не найден")
+        raw_duration = (
+            req.duration_minutes
+            if req is not None and req.duration_minutes is not None
+            else st.get("live_capture_minutes", 10)
+        )
+        duration = _validate_live_minutes(raw_duration, lo=1, hi=60)
+        live_url = str(st.get("live_url") or st.get("url") or "").strip()
+        live_title = str(
+            (req.live_title if req is not None and req.live_title else "")
+            or st.get("live_title")
+            or ""
+        ).strip()
+        try:
+            snap = live_captures.start_capture(
+                live_url=live_url,
+                duration_minutes=duration,
+                config=dict(st.get("preset") or {}),
+                streamer_id=streamer_id,
+                streamer_name=str(st.get("name") or ""),
+                live_title=live_title,
+                live_stream_id=str(st.get("live_stream_id") or ""),
+                live_started_at=str(st.get("live_started_at") or ""),
+            )
+        except live_capture.LiveCaptureError as exc:
+            raise _live_capture_http_error(exc) from exc
+        return _start_capture_response(snap)
+
+    @app.post("/api/live-capture/start")
+    def start_live_capture_url(req: LiveCaptureUrlReq) -> dict:
+        url = str(req.url or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="Укажите корректную http(s)-ссылку на эфир")
+        duration = _validate_live_minutes(req.duration_minutes, lo=1, hi=60)
+        try:
+            snap = live_captures.start_capture(
+                live_url=url,
+                duration_minutes=duration,
+                config=dict(req.config or {}),
+                streamer_name=str(req.streamer_name or "").strip(),
+                live_title=str(req.live_title or "").strip(),
+            )
+        except live_capture.LiveCaptureError as exc:
+            raise _live_capture_http_error(exc) from exc
+        return _start_capture_response(snap)
+
+    @app.get("/api/live-capture")
+    def list_live_captures() -> dict:
+        captures = live_captures.list_captures()
+        active = [c for c in captures if c.get("active")]
+        return {
+            "captures": captures,
+            "active": active,
+            "active_count": len(active),
+            "max_concurrent": live_captures.max_concurrent,
+        }
+
+    @app.post("/api/live-capture/{capture_id}/stop")
+    def stop_live_capture(capture_id: str) -> dict:
+        try:
+            snap = live_captures.stop_and_clip(capture_id)
+        except live_capture.LiveCaptureError as exc:
+            raise _live_capture_http_error(exc) from exc
+        return _start_capture_response(snap)
+
+    @app.post("/api/live-capture/{capture_id}/cancel")
+    def cancel_live_capture(capture_id: str) -> dict:
+        try:
+            snap = live_captures.cancel_capture(capture_id)
+        except live_capture.LiveCaptureError as exc:
+            raise _live_capture_http_error(exc) from exc
+        return _start_capture_response(snap)
 
     # ------------------------------------------------------- static frontend
     # /assets монтируем только когда реально есть собранный index.html;

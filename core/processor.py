@@ -51,12 +51,15 @@ _FFMPEG_NOISE_MARKERS = (
     "vendor_id", "major_brand", "minor_version", "compatible_brands",
     "creation_time", "configuration:", "press [q]", "libavutil",
     "libavcodec", "libavformat", "libswscale", "built with",
+    "ffmpeg version", "stream mapping:", "last message repeated",
 )
 _FFMPEG_ERROR_MARKERS = (
     "error", "invalid", "no space left", "cannot allocate", "out of memory",
     "killed", "conversion failed", "permission denied", "not found",
     "could not", "failed", "unable to", "unknown encoder", "muxer",
     "av_interleaved_write_frame", "disk full", "cannot open", "no such file",
+    "stream specifier", "matches no streams", "cannot find a matching stream",
+    "output pad", "input pad", "unconnected", "filtergraph",
 )
 
 
@@ -110,12 +113,13 @@ def extract_ffmpeg_error(
     returncode: int | None = None,
     stalled_reason: str | None = None,
     cancelled: bool = False,
-    max_lines: int = 12,
+    max_lines: int = 5,
 ) -> str:
     """Собирает понятную причину падения FFmpeg, отбрасывая прогресс и метаданные.
 
-    Строки не обрезаются посередине: берутся целиком (сначала явные ошибки,
-    затем хвост технического вывода).
+    Берёт последние осмысленные строки stderr целиком (обычно 3-5: конкретная
+    причина вроде «Stream specifier ':a' ... matches no streams» плюс итоговая
+    строка FFmpeg), чтобы не терять диагностику pad'ов и потоков.
     """
     clean: list[str] = []
     for raw in (stderr_text or "").splitlines():
@@ -125,12 +129,12 @@ def extract_ffmpeg_error(
         low = line.lower()
         if low.startswith(_FFMPEG_PROGRESS_PREFIXES):
             continue
-        is_error = any(marker in low for marker in _FFMPEG_ERROR_MARKERS)
-        if not is_error and any(marker in low for marker in _FFMPEG_NOISE_MARKERS):
+        if any(marker in low for marker in _FFMPEG_NOISE_MARKERS):
+            continue
+        if re.match(r"^(encoder|handler_name)\s*:", low):
             continue
         clean.append(line)
-    errors = [ln for ln in clean if any(marker in ln.lower() for marker in _FFMPEG_ERROR_MARKERS)]
-    chosen = (errors or clean)[-max_lines:]
+    chosen = clean[-max(1, int(max_lines)):]
     parts: list[str] = []
     if cancelled:
         parts.append("Рендер отменён пользователем")
@@ -221,6 +225,36 @@ def webcam_crop_rect(
     crop_x = max(0, min(width - crop_w, crop_x))
     crop_y = max(0, min(height - crop_h, crop_y))
     return crop_w, crop_h, crop_x, crop_y
+
+
+def has_audio_stream(
+    ffprobe: str,
+    path: str | Path,
+    audio_stream_index: int | None = None,
+) -> bool:
+    """Проверяет наличие аудиодорожки (или конкретного индекса) через ffprobe.
+
+    При любой неопределённости (нет локального файла, ошибка ffprobe) возвращает
+    True, чтобы не менять поведение для удалённых/недоступных источников.
+    """
+    try:
+        p = Path(str(path))
+        if not p.is_file():
+            return True
+        selector = f"a:{int(audio_stream_index)}" if audio_stream_index is not None else "a"
+        proc = run_hidden(
+            [
+                ffprobe, "-v", "error", "-select_streams", selector,
+                "-show_entries", "stream=index", "-of", "csv=p=0", str(p),
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15.0,
+        )
+        if proc.returncode != 0:
+            return True
+        return bool((proc.stdout or "").strip())
+    except Exception:
+        return True
 
 
 def probe_video_frame_size(ffprobe: str, path: str | Path) -> tuple[int, int] | None:
@@ -910,14 +944,14 @@ def build_filter_complex(
         cam_region, cam_size = _map_region_through_pre_crop(split.region, source_size, pre_crop)
         parts.append(
             _region_crop_chain(vsrc, cam_region, cam_size)
-            + f"{_VIDEO_NORM},split=2[wb_bg][wb_fg]"
+            + f"{_VIDEO_NORM},split=2[wb_bg][wb_fg_src]"
         )
         parts.append(
             "[wb_bg]scale=1080:1920:force_original_aspect_ratio=increase:flags=bicubic,"
             "crop=1080:1920,gblur=sigma=24,eq=brightness=-0.06,setsar=1[wb_bg_blur]"
         )
         parts.append(
-            "[wb_fg]scale=1080:1200:force_original_aspect_ratio=decrease:"
+            "[wb_fg_src]scale=1080:1200:force_original_aspect_ratio=decrease:"
             "force_divisible_by=2,setsar=1[wb_fg]"
         )
         parts.append("[wb_bg_blur][wb_fg]overlay=(W-w)/2:(H-h)/2:shortest=1[base]")
@@ -1333,6 +1367,7 @@ def build_command(
     overlay_scale: float = 0.65,
     overlay_start: float | None = None,
     overlay_end: float | None = None,
+    has_audio: bool = True,
 ) -> list[str]:
     args = [
         ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
@@ -1424,8 +1459,10 @@ def build_command(
         overlay_end=overlay_end,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
+    source_has_audio = bool(has_audio)
     cens_list = normalize_censor_intervals(censor_intervals, segment.duration)
-    has_censor = bool(cens_list)
+    # Без исходной аудиодорожки запикивать нечего: не ссылаемся на [0:a].
+    has_censor = bool(cens_list) and source_has_audio
     a_spec = f"0:a:{int(audio_stream_index)}" if audio_stream_index is not None else "0:a"
     a_spec_opt = f"{a_spec}?"
 
@@ -1456,9 +1493,17 @@ def build_command(
         t_insert = max(0.05, float(timed_plan[0]))
         if has_censor:
             main_a_src = "[a_cens]"
-        else:
+        elif source_has_audio:
             main_af = _main_audio_filter()
             graph += f";[{a_spec}]{main_af}[a_norm]"
+            main_a_src = "[a_norm]"
+        else:
+            # Нет исходного звука (has_audio=False): тишина на длину клипа,
+            # чтобы пауза с озвучкой баннера не ссылалась на несуществующий [0:a].
+            graph += (
+                ";anullsrc=r=48000:cl=stereo,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"atrim=0:{segment.duration:.3f},asetpts=PTS-STARTPTS[a_norm]"
+            )
             main_a_src = "[a_norm]"
         graph += (
             f";{main_a_src}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=2[a_pre_src][a_post_src]"
@@ -1483,13 +1528,22 @@ def build_command(
         start_s, end_s = timed_plan
         start_ms = round(start_s * 1000)
         if has_censor:
-            duck_src = f"[a_cens]{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
-        else:
+            duck_chain = f";[a_cens]{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
+        elif source_has_audio:
             main_af = _main_audio_filter()
-            duck_src = f"[{a_spec}]{main_af},{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
+            duck_chain = (
+                f";[{a_spec}]{main_af},"
+                f"{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
+            )
+        else:
+            duck_chain = (
+                ";anullsrc=r=48000:cl=stereo,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"atrim=0:{segment.duration:.3f},asetpts=PTS-STARTPTS,"
+                f"{build_duck_filter(start_s, end_s, duck_volume)}[a_duck]"
+            )
         graph += (
-            f";{duck_src}"
-            f";[{banner_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            duck_chain
+            + f";[{banner_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
             f"volume={banner_audio_volume:.3f},loudnorm=I=-14:TP=-1.5:LRA=11,"
             f"adelay=delays={start_ms}:all=1[a_del]"
             f";[a_duck][a_del]amix=inputs=2:duration=first:dropout_transition=0:"
@@ -1499,9 +1553,10 @@ def build_command(
         "-filter_complex", graph,
         "-map", "[vout]",
     ]
-    if mix_audio or has_censor or pause_mode:
+    mapped_audio_label = bool(mix_audio or has_censor or pause_mode)
+    if mapped_audio_label:
         args += ["-map", "[a_out]"]
-    else:
+    elif source_has_audio:
         args += ["-map", a_spec_opt]  # звук необязателен (может отсутствовать)
     args += ["-c:v", encoder]
     if encoder == "h264_nvenc":
@@ -1514,17 +1569,19 @@ def build_command(
         args += ["-preset", ffmpeg_preset or "veryfast", "-crf", "21"]
     if ffmpeg_threads > 0:
         args += ["-threads", str(ffmpeg_threads)]
-    args += [
-        "-c:a", "aac",
-        "-b:a", uniquifier.audio_bitrate(plan),
-        "-ar", str(uniquifier.sample_rate(plan)),
-        "-ac", "2",
-    ]
+    output_has_audio = bool(mapped_audio_label or source_has_audio)
+    if output_has_audio:
+        args += [
+            "-c:a", "aac",
+            "-b:a", uniquifier.audio_bitrate(plan),
+            "-ar", str(uniquifier.sample_rate(plan)),
+            "-ac", "2",
+        ]
     plain_af = audio_filter or ""
     if uniq_af:
         plain_af = f"{plain_af},{uniq_af}" if plain_af else uniq_af
     plain_af = f"{plain_af},{_async_audio}" if plain_af else _async_audio
-    if not mix_audio and not has_censor and not pause_mode:
+    if source_has_audio and not mapped_audio_label:
         args += ["-af", plain_af]
     base_duration = segment.duration
     out_duration = base_duration + banner_dur
@@ -1841,6 +1898,7 @@ def render_clips(
     overlay_scale: float = 0.65,
     overlay_start: float | None = None,
     overlay_end: float | None = None,
+    has_audio: bool | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -1940,6 +1998,7 @@ def render_clips(
     results: dict[int, Path] = {}
     errors: list[str] = []
     state = {"done": 0, "cancelled": False, "hw_failed": False}
+    audio_probe_cache: dict[tuple[str, int | None], bool] = {}
     lock = threading.Lock()
     uniq_mode = uniquifier.normalize_mode(uniquify_mode)
     uniq_base_seed = uniquify_seed
@@ -1976,6 +2035,15 @@ def render_clips(
         ffprobe_bin = str(Path(ffmpeg).with_name("ffprobe.exe"))
         if not Path(ffprobe_bin).is_file():
             ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
+        if has_audio is not None:
+            source_has_audio = bool(has_audio)
+        else:
+            probe_key = (str(source), audio_stream_index)
+            if probe_key not in audio_probe_cache:
+                audio_probe_cache[probe_key] = has_audio_stream(
+                    ffprobe_bin, source, audio_stream_index
+                )
+            source_has_audio = audio_probe_cache[probe_key]
         if run_preflight and not has_video_stream(
             ffprobe_bin, source, cancel_event=cancel_event
         ):
@@ -2071,6 +2139,7 @@ def render_clips(
                 overlay_scale=overlay_scale,
                 overlay_start=overlay_start,
                 overlay_end=overlay_end,
+                has_audio=source_has_audio,
             )
             try:
                 renderer.render_clip(

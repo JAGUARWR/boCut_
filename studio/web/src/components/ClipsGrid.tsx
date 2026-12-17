@@ -198,6 +198,10 @@ export const ClipsGrid: React.FC<Props> = ({
     project?.status === "interrupted";
   const isQueued = project?.status === "queued";
   const projectStopped = ["error", "failed", "cancelled", "interrupted"].includes(project?.status || "");
+  const projectErrorText = (project?.error_text || "").trim();
+  const errorBannerText = (errorMsg || "").trim();
+  const inlineErrorDuplicatesBanner =
+    projectErrorText.length > 0 && projectErrorText === errorBannerText;
   const stageIdx = project && !isQueued ? activeStageIndex(project.stage, project.status) : -1;
   const displayPct = project ? (isQueued && !project.blocking_job ? 0 : Math.round((project.progress || 0) * 100)) : 0;
   const [showLogs, setShowLogs] = useState(false);
@@ -807,21 +811,6 @@ export const ClipsGrid: React.FC<Props> = ({
               </div>
             )}
 
-            {/* Short error line when failed (log stays collapsed by default) */}
-            {(project.status === "error" || project.status === "failed") && project.error_text &&
-              project.error_text.trim() !== (errorMsg || "").trim() && (
-              <div className="flex items-center justify-between gap-2 text-[13px] text-[#E57373] pt-0.5">
-                <span className="truncate" title={project.error_text}>{project.error_text}</span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyErrorReport()}
-                  className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#D4D4D8]"
-                >
-                  <ClipboardCopy className="w-3 h-3" />
-                  {reportCopied ? "Скопировано" : "Скопировать отчёт"}
-                </button>
-              </div>
-            )}
               {lowSpeedWarning && isActive && !isQueued && stageIdx === 0 && (
                 <div className="text-[13px] text-[#D4D4D8] bg-[#18181B] border border-white/[0.12] rounded-lg px-2.5 py-1">
                   Низкая скорость сети (обычно из-за VPN или провайдера). Попробуйте сменить сервер VPN.
@@ -900,20 +889,26 @@ export const ClipsGrid: React.FC<Props> = ({
                     ? "text-[#E57373]"
                     : "text-slate-300"
                 }`}
-                title={project.error_text || project.stage || project.status}
+                title={
+                  inlineErrorDuplicatesBanner
+                    ? "Ошибка"
+                    : project.error_text || project.stage || project.status
+                }
               >
-                {project.error_text ||
-                  project.stage ||
-                  ({
-                    queued: "В очереди",
-                    running: "Выполняется",
-                    ready: "Готово",
-                    error: "Ошибка",
-                    failed: "Ошибка",
-                  } as Record<string, string>)[project.status] ||
-                  project.status}
+                {projectErrorText && !inlineErrorDuplicatesBanner
+                  ? project.error_text
+                  : project.status === "error" || project.status === "failed"
+                  ? "Ошибка"
+                  : project.stage ||
+                    ({
+                      queued: "В очереди",
+                      running: "Выполняется",
+                      ready: "Готово",
+                    } as Record<string, string>)[project.status] ||
+                    project.status}
               </div>
-              {(project.status === "error" || project.status === "failed") && (
+              {(project.status === "error" || project.status === "failed") &&
+                !inlineErrorDuplicatesBanner && (
                 <div className="pt-1">
                   <button
                     type="button"
