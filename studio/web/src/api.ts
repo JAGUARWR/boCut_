@@ -16,6 +16,7 @@ import type {
   DownloaderProbeResult,
   DownloaderTask,
   HealthInfo,
+  LiveCapture,
   ModelsListResponse,
   Preset,
   Project,
@@ -643,6 +644,10 @@ export const api = {
     auto_start: boolean;
     check_interval_min: number;
     preset: Partial<StudioConfig>;
+    live_capture_minutes?: number;
+    notify_live?: boolean;
+    auto_capture_live?: boolean;
+    enabled?: boolean;
   }) =>
     req<{ streamer: Streamer; streamers: Streamer[] }>("/api/streamers", {
       method: "POST",
@@ -654,13 +659,18 @@ export const api = {
       name: string;
       url: string;
       auto_start: boolean;
+      auto_clip: boolean;
       check_interval_min: number;
       preset: Partial<StudioConfig>;
       new_vod_found: boolean;
+      enabled: boolean;
+      live_capture_minutes: number;
+      notify_live: boolean;
+      auto_capture_live: boolean;
     }>
   ) =>
     req<{ streamer: Streamer; streamers: Streamer[] }>(
-      `/api/streamers/${streamerId}`,
+      `/api/streamers/${encodeURIComponent(streamerId)}`,
       {
         method: "PATCH",
         body: JSON.stringify(payload),
@@ -668,7 +678,7 @@ export const api = {
     ),
   deleteStreamer: (streamerId: string) =>
     req<{ deleted: boolean; streamers: Streamer[] }>(
-      `/api/streamers/${streamerId}`,
+      `/api/streamers/${encodeURIComponent(streamerId)}`,
       { method: "DELETE" }
     ),
   checkStreamers: (streamerId?: string) =>
@@ -676,9 +686,52 @@ export const api = {
       method: "POST",
       body: JSON.stringify(streamerId ? { streamer_id: streamerId } : {}),
     }),
+  checkStreamer: (streamerId: string) =>
+    req<{ results: unknown[]; streamers: Streamer[] }>(
+      `/api/streamers/${encodeURIComponent(streamerId)}/check`,
+      { method: "POST" }
+    ),
   cutLatestStreamerVod: (streamerId: string) =>
     req<{ project: Project; streamer: Streamer }>(
-      `/api/streamers/${streamerId}/cut-latest`,
+      `/api/streamers/${encodeURIComponent(streamerId)}/cut-latest`,
+      { method: "POST" }
+    ),
+  liveCaptures: () =>
+    req<{
+      captures: LiveCapture[];
+      active: LiveCapture[];
+      active_count?: number;
+      max_concurrent?: number;
+    }>("/api/live-capture"),
+  startStreamerLiveCapture: (streamerId: string, durationMinutes?: number) =>
+    req<{ ok: boolean; capture: LiveCapture; capture_id: string }>(
+      `/api/streamers/${encodeURIComponent(streamerId)}/live-capture/start`,
+      {
+        method: "POST",
+        body: JSON.stringify(
+          durationMinutes != null ? { duration_minutes: durationMinutes } : {}
+        ),
+      }
+    ),
+  startLiveCaptureUrl: (payload: {
+    url: string;
+    duration_minutes?: number;
+    config?: Partial<StudioConfig>;
+    live_title?: string;
+    streamer_name?: string;
+  }) =>
+    req<{ ok: boolean; capture: LiveCapture; capture_id: string }>(
+      "/api/live-capture/start",
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  stopLiveCapture: (captureId: string) =>
+    req<{ ok: boolean; capture: LiveCapture; capture_id: string }>(
+      `/api/live-capture/${encodeURIComponent(captureId)}/stop`,
+      { method: "POST" }
+    ),
+  cancelLiveCapture: (captureId: string) =>
+    req<{ ok: boolean; capture: LiveCapture; capture_id: string }>(
+      `/api/live-capture/${encodeURIComponent(captureId)}/cancel`,
       { method: "POST" }
     ),
   getUpdateStatus: () => req<UpdateStatus>("/api/update/status"),

@@ -274,15 +274,38 @@ class StudioDB:
                     preset_json TEXT NOT NULL DEFAULT '{}',
                     new_vod_found INTEGER NOT NULL DEFAULT 0,
                     last_error TEXT NOT NULL DEFAULT '',
+                    is_live INTEGER NOT NULL DEFAULT 0,
+                    live_title TEXT NOT NULL DEFAULT '',
+                    live_url TEXT NOT NULL DEFAULT '',
+                    live_checked_at TEXT NOT NULL DEFAULT '',
+                    live_capture_minutes INTEGER NOT NULL DEFAULT 10,
+                    notify_live INTEGER NOT NULL DEFAULT 1,
+                    auto_capture_live INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    live_stream_id TEXT NOT NULL DEFAULT '',
+                    live_started_at TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
                 """
             )
             s_cols = {r["name"] for r in conn.execute("PRAGMA table_info(streamers)").fetchall()}
-            if "new_vod_found" not in s_cols:
-                conn.execute("ALTER TABLE streamers ADD COLUMN new_vod_found INTEGER NOT NULL DEFAULT 0")
-            if "last_error" not in s_cols:
-                conn.execute("ALTER TABLE streamers ADD COLUMN last_error TEXT NOT NULL DEFAULT ''")
+            _streamer_migrations = (
+                ("new_vod_found", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_error", "TEXT NOT NULL DEFAULT ''"),
+                ("is_live", "INTEGER NOT NULL DEFAULT 0"),
+                ("live_title", "TEXT NOT NULL DEFAULT ''"),
+                ("live_url", "TEXT NOT NULL DEFAULT ''"),
+                ("live_checked_at", "TEXT NOT NULL DEFAULT ''"),
+                ("live_capture_minutes", "INTEGER NOT NULL DEFAULT 10"),
+                ("notify_live", "INTEGER NOT NULL DEFAULT 1"),
+                ("auto_capture_live", "INTEGER NOT NULL DEFAULT 0"),
+                ("enabled", "INTEGER NOT NULL DEFAULT 1"),
+                ("live_stream_id", "TEXT NOT NULL DEFAULT ''"),
+                ("live_started_at", "TEXT NOT NULL DEFAULT ''"),
+            )
+            for col_name, col_ddl in _streamer_migrations:
+                if col_name not in s_cols:
+                    conn.execute(f"ALTER TABLE streamers ADD COLUMN {col_name} {col_ddl}")
 
     @staticmethod
     def _row_to_project(row: sqlite3.Row) -> dict:
@@ -872,6 +895,8 @@ class StudioDB:
     # -------------------------------------------------------------- streamers
     @staticmethod
     def _row_to_streamer(row: sqlite3.Row) -> dict:
+        keys = row.keys()
+        auto_start = bool(row["auto_start"])
         return {
             "id": row["id"],
             "name": row["name"],
@@ -882,11 +907,26 @@ class StudioDB:
             "last_vod_title": row["last_vod_title"],
             "last_vod_url": row["last_vod_url"],
             "last_checked_at": row["last_checked_at"],
-            "auto_start": bool(row["auto_start"]),
+            "auto_start": auto_start,
+            "auto_clip": bool(row["auto_clip"]) if "auto_clip" in keys else auto_start,
             "check_interval_min": int(row["check_interval_min"]),
             "preset": _loads(row["preset_json"], {}),
             "new_vod_found": bool(row["new_vod_found"]),
             "last_error": row["last_error"],
+            "is_live": bool(row["is_live"]) if "is_live" in keys else False,
+            "live_title": str(row["live_title"] or "") if "live_title" in keys else "",
+            "live_url": str(row["live_url"] or "") if "live_url" in keys else "",
+            "live_checked_at": str(row["live_checked_at"] or "") if "live_checked_at" in keys else "",
+            "live_capture_minutes": (
+                max(5, min(60, int(row["live_capture_minutes"] or 10)))
+                if "live_capture_minutes" in keys
+                else 10
+            ),
+            "notify_live": bool(row["notify_live"]) if "notify_live" in keys and row["notify_live"] is not None else True,
+            "auto_capture_live": bool(row["auto_capture_live"]) if "auto_capture_live" in keys else False,
+            "enabled": bool(row["enabled"]) if "enabled" in keys and row["enabled"] is not None else True,
+            "live_stream_id": str(row["live_stream_id"] or "") if "live_stream_id" in keys else "",
+            "live_started_at": str(row["live_started_at"] or "") if "live_started_at" in keys else "",
             "created_at": row["created_at"],
         }
 
@@ -904,18 +944,36 @@ class StudioDB:
         last_vod_title: str = "",
         last_vod_url: str = "",
         last_checked_at: str = "",
+        *,
+        enabled: bool = True,
+        live_capture_minutes: int = 10,
+        notify_live: bool = True,
+        auto_capture_live: bool = False,
+        is_live: bool = False,
+        live_title: str = "",
+        live_url: str = "",
+        live_checked_at: str = "",
+        live_stream_id: str = "",
+        live_started_at: str = "",
     ) -> dict:
         sid = streamer_id or secrets.token_hex(6)
         now = _now_iso()
         interval = max(1, int(check_interval_min or 30))
+        try:
+            live_minutes = max(5, min(60, int(live_capture_minutes or 10)))
+        except (TypeError, ValueError):
+            live_minutes = 10
         with self._tx() as conn:
             conn.execute(
                 """
                 INSERT INTO streamers
                     (id, name, url, platform, channel_id, last_vod_id, last_vod_title,
                      last_vod_url, last_checked_at, auto_start, check_interval_min,
-                     preset_json, new_vod_found, last_error, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)
+                     preset_json, new_vod_found, last_error, is_live, live_title,
+                     live_url, live_checked_at, live_capture_minutes, notify_live,
+                     auto_capture_live, enabled, live_stream_id, live_started_at,
+                     created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sid,
@@ -930,6 +988,16 @@ class StudioDB:
                     1 if auto_start else 0,
                     interval,
                     _dumps(preset or {}),
+                    1 if is_live else 0,
+                    live_title.strip(),
+                    live_url.strip(),
+                    live_checked_at.strip(),
+                    live_minutes,
+                    1 if notify_live else 0,
+                    1 if auto_capture_live else 0,
+                    1 if enabled else 0,
+                    live_stream_id.strip(),
+                    live_started_at.strip(),
                     now,
                 ),
             )
@@ -953,17 +1021,30 @@ class StudioDB:
             "name", "url", "platform", "channel_id",
             "last_vod_id", "last_vod_title", "last_vod_url",
             "last_checked_at", "last_error",
+            "live_title", "live_url", "live_checked_at",
+            "live_stream_id", "live_started_at",
         }
-        allowed_bool = {"auto_start", "new_vod_found"}
+        allowed_bool = {
+            "auto_start", "new_vod_found", "is_live", "notify_live",
+            "auto_capture_live", "enabled",
+        }
         sets: list[str] = []
         vals: list[Any] = []
-        for k, v in fields.items():
+        for raw_key, v in fields.items():
+            k = "auto_start" if raw_key == "auto_clip" else raw_key
             if k == "preset":
                 sets.append("preset_json = ?")
                 vals.append(_dumps(v or {}))
             elif k == "check_interval_min":
                 sets.append("check_interval_min = ?")
                 vals.append(max(1, int(v or 30)))
+            elif k == "live_capture_minutes":
+                sets.append("live_capture_minutes = ?")
+                try:
+                    minutes = int(v if v is not None else 10)
+                except (TypeError, ValueError):
+                    minutes = 10
+                vals.append(max(5, min(60, minutes)))
             elif k in allowed_bool:
                 sets.append(f"{k} = ?")
                 vals.append(1 if v else 0)

@@ -275,6 +275,231 @@ def fetch_twitch_latest_vod(
     return None
 
 
+LIVE_CHECK_TIMEOUT_SEC = 15.0
+
+
+def _ytdlp_prefix() -> list[str]:
+    exe = runtime.find_ytdlp()
+    if exe:
+        return [str(exe)]
+    if runtime.is_frozen():
+        raise RuntimeError("yt-dlp.exe не найден для проверки прямого эфира")
+    return [sys.executable, "-m", "yt_dlp"]
+
+
+def _live_check_extra_args() -> list[str]:
+    args = [
+        "--dump-single-json",
+        "--no-playlist",
+        "--skip-download",
+        "--no-warnings",
+        "--force-ipv4",
+        "--socket-timeout", str(int(LIVE_CHECK_TIMEOUT_SEC)),
+        "--retries", "1",
+    ]
+    try:
+        proxy = network.resolve_active_proxy(probe_local=True)
+    except Exception:
+        proxy = None
+    if proxy:
+        args += ["--proxy", str(proxy)]
+    try:
+        opts = downloader.build_ytdlp_opts()
+    except Exception:
+        opts = {}
+    cookiefile = opts.get("cookiefile")
+    cookies_browser = opts.get("cookiesfrombrowser")
+    if cookiefile:
+        args += ["--cookies", str(cookiefile)]
+    elif cookies_browser:
+        browser = cookies_browser[0] if isinstance(cookies_browser, (tuple, list)) else cookies_browser
+        if browser:
+            args += ["--cookies-from-browser", str(browser)]
+    return args
+
+
+def _empty_live_info() -> dict[str, str]:
+    return {
+        "is_live": False,
+        "live_title": "",
+        "live_url": "",
+        "live_id": "",
+        "started_at": "",
+    }
+
+
+def _parse_live_info(data: Any, fallback_url: str) -> dict[str, Any]:
+    if isinstance(data, list):
+        candidates = [item for item in data if isinstance(item, dict)]
+    elif isinstance(data, dict):
+        candidates = [data]
+        entries = data.get("entries")
+        if isinstance(entries, list):
+            candidates.extend(item for item in entries if isinstance(item, dict))
+    else:
+        candidates = []
+    for info in candidates:
+        status = str(info.get("live_status") or "").strip().lower()
+        is_live = bool(info.get("is_live")) or status in ("is_live", "live")
+        if not is_live:
+            continue
+        title = str(info.get("title") or "Прямой эфир").strip()
+        url = str(
+            info.get("webpage_url") or info.get("original_url") or fallback_url or ""
+        ).strip()
+        live_id = str(info.get("id") or info.get("display_id") or "").strip()
+        started_at = str(
+            info.get("release_timestamp")
+            or info.get("timestamp")
+            or info.get("start_time")
+            or info.get("release_date")
+            or ""
+        ).strip()
+        return {
+            "is_live": True,
+            "live_title": title,
+            "live_url": url,
+            "live_id": live_id,
+            "started_at": started_at,
+        }
+    return _empty_live_info()
+
+
+def _run_live_ytdlp_probe(
+    target_url: str,
+    *,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> dict[str, Any]:
+    cmd = [*_ytdlp_prefix(), *_live_check_extra_args(), target_url]
+    if subprocess_runner is not None:
+        proc = subprocess_runner(cmd)
+    else:
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=False,
+                timeout=LIVE_CHECK_TIMEOUT_SEC + 5.0,
+                **runtime.subprocess_hidden_kwargs(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Проверка эфира: yt-dlp не ответил вовремя") from exc
+    rc = int(getattr(proc, "returncode", 1) or 0)
+    out_raw = getattr(proc, "stdout", b"") or b""
+    err_raw = getattr(proc, "stderr", b"") or b""
+    out_text = out_raw if isinstance(out_raw, str) else downloader.decode_subprocess_bytes(out_raw)
+    if rc != 0:
+        err_text = err_raw if isinstance(err_raw, str) else downloader.decode_subprocess_bytes(err_raw)
+        raise RuntimeError(f"Проверка эфира недоступна: {(err_text or out_text or f'код {rc}')[-260:]}")
+    try:
+        data = json.loads(out_text or "{}")
+    except ValueError:
+        return _empty_live_info()
+    return _parse_live_info(data, target_url)
+
+
+def _twitch_channel_url(channel_url: str) -> str:
+    clean = (channel_url or "").strip().rstrip("/")
+    parsed = urlparse(clean)
+    parts = [p for p in parsed.path.split("/") if p]
+    if parts and parts[0].lower() not in ("videos", "directory", "search"):
+        return f"https://www.twitch.tv/{parts[0]}"
+    return clean
+
+
+def _youtube_live_url(channel_url: str) -> str:
+    clean = (channel_url or "").strip()
+    if not clean:
+        return clean
+    parsed = urlparse(clean)
+    path = parsed.path.rstrip("/")
+    if path.lower().endswith("/live"):
+        return clean.split("?", 1)[0].split("#", 1)[0]
+    return f"{parsed.scheme or 'https'}://{parsed.netloc}{path}/live"
+
+
+def fetch_twitch_live_status(
+    channel_url: str,
+    *,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> dict[str, Any]:
+    target = _twitch_channel_url(channel_url)
+    return _run_live_ytdlp_probe(target, subprocess_runner=subprocess_runner)
+
+
+def _fetch_youtube_live_http(
+    live_url: str,
+    client_factory: Callable[[], httpx.Client],
+) -> dict[str, Any]:
+    with client_factory() as client:
+        resp = client.get(live_url)
+    if resp.status_code == 404:
+        return _empty_live_info()
+    if resp.status_code >= 400:
+        raise RuntimeError(f"YouTube вернул HTTP {resp.status_code} при проверке эфира")
+    html = resp.text or ""
+    low = html.lower()
+    if not any(
+        marker in low
+        for marker in (
+            '"islive":true',
+            '"livebroadcastcontent":"live"',
+            '"livestatus":"is_live"',
+            '"hlsmanifesturl"',
+            '"dashmanifesturl"',
+        )
+    ):
+        return _empty_live_info()
+    title = ""
+    m_title = re.search(
+        r'<meta[^>]+(?:property|name)=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']'
+        r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']og:title["\']',
+        html,
+        re.IGNORECASE,
+    )
+    if m_title:
+        title = (m_title.group(1) or m_title.group(2) or "").strip()
+    if title.lower().endswith(" - youtube"):
+        title = title[:-10].strip()
+    m_vid = re.search(r'"videoId"\s*:\s*"([A-Za-z0-9_-]{6,})"', html)
+    return {
+        "is_live": True,
+        "live_title": title or "Прямой эфир YouTube",
+        "live_url": live_url,
+        "live_id": m_vid.group(1) if m_vid else "",
+        "started_at": "",
+    }
+
+
+def fetch_youtube_live_status(
+    channel_url: str,
+    *,
+    client_factory: Callable[[], httpx.Client] | None = None,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> dict[str, Any]:
+    live_url = _youtube_live_url(channel_url)
+    if subprocess_runner is None and client_factory is not None:
+        return _fetch_youtube_live_http(live_url, client_factory)
+    return _run_live_ytdlp_probe(live_url, subprocess_runner=subprocess_runner)
+
+
+def fetch_streamer_live_status(
+    streamer: dict[str, Any],
+    *,
+    client_factory: Callable[[], httpx.Client] | None = None,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> dict[str, Any]:
+    platform = str(streamer.get("platform") or "").lower()
+    url = str(streamer.get("url") or "").strip()
+    if platform == "twitch":
+        return fetch_twitch_live_status(url, subprocess_runner=subprocess_runner)
+    if platform == "youtube":
+        return fetch_youtube_live_status(
+            url, client_factory=client_factory, subprocess_runner=subprocess_runner
+        )
+    return _empty_live_info()
+
+
 def create_streamer_entry(
     db: StudioDB,
     url: str,
@@ -283,6 +508,11 @@ def create_streamer_entry(
     check_interval_min: int = 30,
     preset: dict[str, Any] | None = None,
     client_factory: Callable[[], httpx.Client] | None = None,
+    *,
+    live_capture_minutes: int = 10,
+    notify_live: bool = True,
+    auto_capture_live: bool = False,
+    enabled: bool = True,
 ) -> dict:
     clean_url = (url or "").strip()
     if not clean_url:
@@ -307,6 +537,10 @@ def create_streamer_entry(
         auto_start=bool(auto_start),
         check_interval_min=max(1, int(check_interval_min or 30)),
         preset=preset or {},
+        enabled=bool(enabled),
+        live_capture_minutes=max(5, min(60, int(live_capture_minutes or 10))),
+        notify_live=bool(notify_live),
+        auto_capture_live=bool(auto_capture_live),
     )
 
 
@@ -363,6 +597,10 @@ def enqueue_streamer_vod(
     return project
 
 
+def _live_session_key(info: dict[str, Any]) -> str:
+    return str(info.get("live_id") or info.get("started_at") or "").strip()
+
+
 def check_streamer(
     db: StudioDB,
     jobs: JobManager | None,
@@ -370,13 +608,62 @@ def check_streamer(
     *,
     client_factory: Callable[[], httpx.Client] | None = None,
     subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
+    live_capture=None,
+    notify_live_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Проверяет последний VOD стримера; при новом VOD + auto_start ставит в очередь."""
+    """Проверяет прямой эфир и последний VOD; live- и VOD-ошибки изолированы."""
     st = db.get_streamer(streamer_id)
     if not st:
         raise KeyError("Стример не найден")
 
     now = _now_iso()
+    was_live = bool(st.get("is_live"))
+    prev_live_key = str(st.get("live_stream_id") or st.get("live_started_at") or "").strip()
+    live_info = _empty_live_info()
+    live_error = ""
+    try:
+        live_info = fetch_streamer_live_status(
+            st,
+            client_factory=client_factory,
+            subprocess_runner=subprocess_runner,
+        )
+    except Exception as exc:
+        live_error = str(exc)[:300]
+        log.debug("Проверка эфира %s не удалась: %s", st.get("name"), live_error)
+
+    live_fields: dict[str, Any] = {"live_checked_at": now}
+    live_event = False
+    if not live_error:
+        is_live = bool(live_info.get("is_live"))
+        if is_live:
+            live_id = str(live_info.get("live_id") or "").strip()
+            started_at = str(live_info.get("started_at") or "").strip()
+            live_fields.update(
+                {
+                    "is_live": True,
+                    "live_title": str(live_info.get("live_title") or "Прямой эфир")[:240],
+                    "live_url": str(live_info.get("live_url") or st.get("url") or ""),
+                    "live_stream_id": live_id,
+                    "live_started_at": started_at,
+                }
+            )
+            current_key = live_id or started_at
+            live_event = (not was_live) or (
+                bool(current_key) and current_key != prev_live_key
+            )
+        else:
+            live_fields.update(
+                {
+                    "is_live": False,
+                    "live_title": "",
+                    "live_url": "",
+                    "live_stream_id": "",
+                    "live_started_at": "",
+                }
+            )
+
+    latest: dict[str, Any] | None = None
+    vod_error = ""
     try:
         if st["platform"] == "youtube":
             cid = st.get("channel_id") or ""
@@ -391,62 +678,41 @@ def check_streamer(
         else:
             raise ValueError(f"Неизвестная платформа: {st['platform']}")
     except Exception as exc:
-        updated = db.update_streamer(
-            streamer_id,
-            last_checked_at=now,
-            last_error=str(exc)[:300],
-        )
-        return {
-            "streamer": updated,
-            "latest_vod": None,
-            "is_new": False,
-            "queued_project": None,
-            "error": str(exc)[:300],
-        }
+        vod_error = str(exc)[:300]
+        log.debug("Проверка VOD %s не удалась: %s", st.get("name"), vod_error)
 
-    if not latest:
-        updated = db.update_streamer(
-            streamer_id,
-            last_checked_at=now,
-            last_error="",
-        )
-        return {
-            "streamer": updated,
-            "latest_vod": None,
-            "is_new": False,
-            "queued_project": None,
-            "error": "",
-        }
-
-    new_id = str(latest["vod_id"])
-    old_id = str(st.get("last_vod_id") or "")
-    is_new = bool(new_id and new_id != old_id)
+    fields: dict[str, Any] = dict(live_fields)
+    fields["last_checked_at"] = now
+    error_text = vod_error or live_error
+    fields["last_error"] = error_text
     queued_project = None
+    is_new = False
 
-    if is_new and st.get("auto_start") and jobs is not None:
-        queued_project = enqueue_streamer_vod(
-            db,
-            jobs,
-            st,
-            vod_url=latest["url"],
-            vod_title=latest["title"],
-            vod_id=new_id,
-        )
-        updated = db.update_streamer(
-            streamer_id,
-            last_vod_id=new_id,
-            last_vod_title=latest["title"],
-            last_vod_url=latest["url"],
-            last_checked_at=now,
-            new_vod_found=False,
-            last_error="",
-        )
+    if vod_error or not latest:
+        updated = db.update_streamer(streamer_id, **fields)
     else:
-        fields: dict[str, Any] = {
-            "last_checked_at": now,
-            "last_error": "",
-        }
-        if is_new:
+        new_id = str(latest["vod_id"])
+        old_id = str(st.get("last_vod_id") or "")
+        is_new = bool(new_id and new_id != old_id)
+        if is_new and st.get("auto_start") and jobs is not None:
+            queued_project = enqueue_streamer_vod(
+                db,
+                jobs,
+                st,
+                vod_url=latest["url"],
+                vod_title=latest["title"],
+                vod_id=new_id,
+            )
+            fields.update(
+                {
+                    "last_vod_id": new_id,
+                    "last_vod_title": latest["title"],
+                    "last_vod_url": latest["url"],
+                    "new_vod_found": False,
+                    "last_error": error_text,
+                }
+            )
+        elif is_new:
             fields.update(
                 {
                     "last_vod_id": new_id,
@@ -457,12 +723,53 @@ def check_streamer(
             )
         updated = db.update_streamer(streamer_id, **fields)
 
+    updated_dict = updated or dict(st)
+    capture_snapshot = None
+    capture_error = ""
+    if live_event:
+        if st.get("notify_live", True):
+            try:
+                if callable(notify_live_cb):
+                    notify_live_cb(updated_dict)
+                else:
+                    log.info(
+                        "Стример вышел в эфир: %s — %s",
+                        st.get("name"),
+                        live_fields.get("live_title") or live_info.get("live_title") or "",
+                    )
+            except Exception as exc:
+                log.warning("Не удалось отправить уведомление о выходе в эфир: %s", exc)
+        if st.get("auto_capture_live") and st.get("enabled", True) and live_capture is not None:
+            try:
+                capture_minutes = max(5, min(60, int(st.get("live_capture_minutes") or 10)))
+                capture_snapshot = live_capture.start_capture(
+                    live_url=str(live_fields.get("live_url") or st.get("url") or ""),
+                    duration_minutes=capture_minutes,
+                    config=dict(st.get("preset") or {}),
+                    streamer_id=streamer_id,
+                    streamer_name=str(st.get("name") or ""),
+                    live_title=str(live_fields.get("live_title") or ""),
+                    live_stream_id=str(live_fields.get("live_stream_id") or ""),
+                    live_started_at=str(live_fields.get("live_started_at") or ""),
+                )
+            except Exception as exc:
+                capture_error = str(exc)[:300]
+                log.warning("Автозахват эфира %s не запущен: %s", st.get("name"), capture_error)
+                if not error_text:
+                    error_text = capture_error
+                    updated_dict = db.update_streamer(streamer_id, last_error=capture_error) or updated_dict
+
     return {
-        "streamer": updated,
-        "latest_vod": latest,
+        "streamer": updated_dict,
+        "latest_vod": latest if not vod_error else None,
         "is_new": is_new,
         "queued_project": queued_project,
-        "error": "",
+        "error": error_text,
+        "is_live": bool(updated_dict.get("is_live")),
+        "live_title": str(updated_dict.get("live_title") or ""),
+        "live_error": live_error,
+        "live_capture": capture_snapshot,
+        "live_capture_error": capture_error,
     }
 
 
@@ -473,10 +780,14 @@ def check_all_streamers(
     due_only: bool = False,
     client_factory: Callable[[], httpx.Client] | None = None,
     subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
+    live_capture=None,
+    notify_live_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     now_dt = datetime.now(UTC)
     for st in db.list_streamers():
+        if st.get("enabled", True) is False:
+            continue
         if due_only:
             last_raw = (st.get("last_checked_at") or "").strip()
             if last_raw:
@@ -489,15 +800,41 @@ def check_all_streamers(
                         continue
                 except ValueError:
                     pass
-        results.append(
-            check_streamer(
-                db,
-                jobs,
-                st["id"],
-                client_factory=client_factory,
-                subprocess_runner=subprocess_runner,
+        try:
+            results.append(
+                check_streamer(
+                    db,
+                    jobs,
+                    st["id"],
+                    client_factory=client_factory,
+                    subprocess_runner=subprocess_runner,
+                    live_capture=live_capture,
+                    notify_live_cb=notify_live_cb,
+                )
             )
-        )
+        except Exception as exc:
+            log.exception("Ошибка проверки стримера %s", st.get("name") or st.get("id"))
+            err = str(exc)[:300]
+            try:
+                updated = db.update_streamer(
+                    st["id"], last_checked_at=_now_iso(), last_error=err
+                )
+            except Exception:
+                updated = st
+            results.append(
+                {
+                    "streamer": updated or st,
+                    "latest_vod": None,
+                    "is_new": False,
+                    "queued_project": None,
+                    "error": err,
+                    "is_live": bool((updated or st).get("is_live")),
+                    "live_title": "",
+                    "live_error": err,
+                    "live_capture": None,
+                    "live_capture_error": "",
+                }
+            )
     return results
 
 
@@ -510,11 +847,15 @@ class StreamerPoller:
         jobs: JobManager,
         tick_sec: float = 30.0,
         is_busy: Callable[[], bool] | None = None,
+        live_capture=None,
+        notify_live_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.db = db
         self.jobs = jobs
         self.tick_sec = max(5.0, float(tick_sec))
         self.is_busy = is_busy
+        self.live_capture = live_capture
+        self.notify_live_cb = notify_live_cb
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -539,7 +880,13 @@ class StreamerPoller:
         while not self._stop.is_set():
             try:
                 if self.is_busy is None or not self.is_busy():
-                    check_all_streamers(self.db, self.jobs, due_only=True)
+                    check_all_streamers(
+                        self.db,
+                        self.jobs,
+                        due_only=True,
+                        live_capture=self.live_capture,
+                        notify_live_cb=self.notify_live_cb,
+                    )
             except Exception:
                 log.exception("Сбой фоновой проверки стримеров")
             if self._stop.wait(self.tick_sec):
