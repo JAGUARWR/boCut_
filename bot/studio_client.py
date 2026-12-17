@@ -270,42 +270,42 @@ class StudioClient:
         return _as_dict(await self._request("POST", "/api/projects/clear-queue"))
 
     # ------------------------------------------------------------ presets/assets
-    async def list_presets(self) -> EnvelopeList:
-        payload = _as_dict(await self._request("GET", "/api/presets"))
+    async def list_presets(self, *, timeout: float | None = None) -> EnvelopeList:
+        payload = _as_dict(await self._request("GET", "/api/presets", timeout=timeout))
         items = payload.get("presets") or []
         return EnvelopeList(list(items) if isinstance(items, list) else [], payload)
 
-    async def presets(self) -> EnvelopeList:
-        return await self.list_presets()
+    async def presets(self, *, timeout: float | None = None) -> EnvelopeList:
+        return await self.list_presets(timeout=timeout)
 
-    async def get_presets(self) -> EnvelopeList:
-        return await self.list_presets()
+    async def get_presets(self, *, timeout: float | None = None) -> EnvelopeList:
+        return await self.list_presets(timeout=timeout)
 
-    async def list_assets(self) -> dict[str, Any]:
-        return _as_dict(await self._request("GET", "/api/assets"))
+    async def list_assets(self, *, timeout: float | None = None) -> dict[str, Any]:
+        return _as_dict(await self._request("GET", "/api/assets", timeout=timeout))
 
     # ---------------------------------------------------- залипалки и сервис
-    async def list_retentions(self) -> EnvelopeList:
-        payload = _as_dict(await self._request("GET", "/api/retentions"))
+    async def list_retentions(self, *, timeout: float | None = None) -> EnvelopeList:
+        payload = _as_dict(await self._request("GET", "/api/retentions", timeout=timeout))
         items = payload.get("retentions") or []
         return EnvelopeList(list(items) if isinstance(items, list) else [], payload)
 
-    async def retentions(self) -> EnvelopeList:
-        return await self.list_retentions()
+    async def retentions(self, *, timeout: float | None = None) -> EnvelopeList:
+        return await self.list_retentions(timeout=timeout)
 
-    async def get_retentions(self) -> EnvelopeList:
-        return await self.list_retentions()
+    async def get_retentions(self, *, timeout: float | None = None) -> EnvelopeList:
+        return await self.list_retentions(timeout=timeout)
 
-    async def list_retention_presets(self) -> EnvelopeList:
-        payload = _as_dict(await self._request("GET", "/api/retention/presets"))
+    async def list_retention_presets(self, *, timeout: float | None = None) -> EnvelopeList:
+        payload = _as_dict(await self._request("GET", "/api/retention/presets", timeout=timeout))
         items = payload.get("presets") or []
         return EnvelopeList(list(items) if isinstance(items, list) else [], payload)
 
-    async def retention_presets(self) -> EnvelopeList:
-        return await self.list_retention_presets()
+    async def retention_presets(self, *, timeout: float | None = None) -> EnvelopeList:
+        return await self.list_retention_presets(timeout=timeout)
 
-    async def get_retention_presets(self) -> EnvelopeList:
-        return await self.list_retention_presets()
+    async def get_retention_presets(self, *, timeout: float | None = None) -> EnvelopeList:
+        return await self.list_retention_presets(timeout=timeout)
 
     # ---------------------------------------------- починка с ИИ и обслуживание
     async def start_ai_repair(

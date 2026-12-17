@@ -58,6 +58,53 @@ def _setup_logging() -> None:
     root.addHandler(console)
 
 
+async def handle_bot_error(event) -> bool:
+    """Глобальный error-handler aiogram: пишет ошибку в лог и отвечает пользователю."""
+    logger = logging.getLogger("bot")
+    exception = getattr(event, "exception", None)
+    if exception is not None:
+        logger.error(
+            "Необработанная ошибка Telegram-бота: %s",
+            exception,
+            exc_info=(type(exception), exception, exception.__traceback__),
+        )
+    else:
+        logger.error("Необработанная ошибка Telegram-бота без exception")
+    reason = " ".join(str(exception or "").split())[:180]
+    if not reason and exception is not None:
+        reason = type(exception).__name__
+    if not reason:
+        reason = "неизвестная ошибка"
+    text = f"❌ Не удалось обработать сообщение: {reason}"
+    update = getattr(event, "update", None)
+    callback = getattr(update, "callback_query", None)
+    message = getattr(update, "message", None)
+    if message is None and callback is not None:
+        message = getattr(callback, "message", None)
+    if callback is not None:
+        try:
+            await callback.answer("❌ Ошибка", show_alert=True)
+        except Exception:
+            pass
+    if message is not None:
+        try:
+            await message.answer(text)
+            return True
+        except Exception:
+            logger.exception("Не удалось отправить сообщение об ошибке в чат")
+    bot = getattr(callback, "bot", None) or getattr(message, "bot", None)
+    chat_id = getattr(getattr(message, "chat", None), "id", None)
+    if chat_id is None and callback is not None:
+        chat_id = getattr(getattr(callback, "message", None), "chat", None)
+        chat_id = getattr(chat_id, "id", None)
+    if bot is not None and chat_id is not None:
+        try:
+            await bot.send_message(int(chat_id), text)
+        except Exception:
+            logger.exception("Не удалось отправить сообщение об ошибке через bot.send_message")
+    return True
+
+
 async def _amain() -> None:
     from aiogram import Bot, Dispatcher
     from aiogram.client.session.aiohttp import AiohttpSession
@@ -85,6 +132,7 @@ async def _amain() -> None:
     access = AccessMiddleware(cfg.allowed_ids)
     dp.message.outer_middleware(access)
     dp.callback_query.outer_middleware(access)
+    dp.errors.register(handle_bot_error)
     dp.include_router(router)
     worker = Worker(bot, cfg, sysinfo)
     dp["worker"] = worker

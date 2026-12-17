@@ -905,6 +905,8 @@ def create_app(
     app.state.streamer_poller = poller
     app.state.bot_proc = None
     app.state.bot_log = None
+    app.state.server_port = eff_port
+    app.state.studio_port = eff_port
 
     @app.post("/api/auth/session")
     def create_auth_session() -> JSONResponse:
@@ -3441,6 +3443,37 @@ def create_app(
         youtube_auth.logout_youtube()
         return {"ok": True, "youtube_auth_ok": False}
 
+    def _resolve_studio_self_port(request: Request) -> int:
+        """Порт, на котором реально слушает этот Studio API (для BOCUT_STUDIO_URL бота)."""
+        host = (request.headers.get("host") or "").strip()
+        host_port = ""
+        if host.startswith("["):
+            if "]:" in host:
+                host_port = host.rsplit("]:", 1)[1].strip()
+        elif ":" in host:
+            host_port = host.rsplit(":", 1)[1].strip()
+        candidates: list[Any] = [
+            eff_port,
+            getattr(app.state, "server_port", None),
+            getattr(app.state, "studio_port", None),
+            host_port,
+        ]
+        try:
+            candidates.append(request.url.port)
+        except Exception:
+            pass
+        candidates.append(os.environ.get("STUDIO_PORT"))
+        for candidate in candidates:
+            if candidate is None or isinstance(candidate, bool):
+                continue
+            raw = str(candidate).strip()
+            if not raw.isdigit():
+                continue
+            value = int(raw)
+            if 1 <= value <= 65535:
+                return value
+        return 8000
+
     @app.post("/api/bot/start")
     def start_bot(request: Request) -> dict:
         proc = app.state.bot_proc
@@ -3492,7 +3525,7 @@ def create_app(
         bot_log = open(log_path, "a", encoding="utf-8", errors="replace")
         # Пробрасываем боту адрес и токен именно этого запущенного Studio API:
         # так Telegram-бот работает с той же БД/очередью/пресетами, без дублей.
-        bot_port = eff_port or request.url.port or 8000
+        bot_port = _resolve_studio_self_port(request)
         bot_env = os.environ.copy()
         bot_env["BOCUT_STUDIO_URL"] = f"http://127.0.0.1:{int(bot_port)}"
         bot_env["BOCUT_STUDIO_TOKEN"] = str(resolved_token)
