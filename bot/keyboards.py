@@ -212,9 +212,9 @@ def accounts_keyboard() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def yes_no_keyboard(yes_cb: str, no_cb: str) -> InlineKeyboardMarkup:
+def yes_no_keyboard(yes_cb: str, no_cb: str, *, yes_text: str = "✅ Да, публиковать") -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    b.button(text="✅ Да, публиковать", callback_data=yes_cb)
+    b.button(text=yes_text, callback_data=yes_cb)
     b.button(text="↩️ Нет", callback_data=no_cb)
     b.adjust(2)
     return b.as_markup()
@@ -274,7 +274,7 @@ def projects_list_keyboard(
 
 def project_actions_keyboard(tg_project_id: int, page: int = 0) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    b.button(text="🗑 Удалить проект", callback_data=cb("pdel", f"{tg_project_id}:{page}"))
+    b.button(text="🗑 Удалить проект", callback_data=cb("pdelask", f"{tg_project_id}:{page}"))
     b.button(text="📂 Все проекты", callback_data=cb("pjp", page))
     b.adjust(2)
     return b.as_markup()

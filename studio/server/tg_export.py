@@ -26,6 +26,7 @@ from studio.server.config_bridge import (
     validate_telegram_target_ids,
 )
 from studio.server.db import StudioDB
+from utils.diagnostics import sanitize_diagnostic_text
 from utils.system_check import check_system, run_hidden
 
 log = logging.getLogger("studio.tg_export")
@@ -73,7 +74,7 @@ def _make_tg_client() -> httpx.Client:
     return httpx.Client(
         timeout=httpx.Timeout(connect=25.0, read=240.0, write=240.0, pool=25.0),
         proxy=proxy,
-        follow_redirects=True,
+        follow_redirects=False,
     )
 
 
@@ -141,7 +142,7 @@ def _tg_request_json(
 ) -> dict[str, Any]:
     url = f"{TG_API_BASE}/bot{token}/{method}"
     resp = client.post(url, data=data, files=files)
-    if resp.status_code >= 400:
+    if resp.status_code >= 300:
         description = ""
         try:
             body = resp.json()
@@ -318,7 +319,13 @@ class TgExporter:
             )
             self._threads[job_id] = thread
             self._prune_jobs_locked()
-        thread.start()
+            try:
+                thread.start()
+            except Exception:
+                self._threads.pop(job_id, None)
+                self._cancels.pop(job_id, None)
+                self._jobs.pop(job_id, None)
+                raise
         return self.get_status(job_id) or state
 
     def get_status(self, job_id: str) -> dict[str, Any] | None:
@@ -371,6 +378,10 @@ class TgExporter:
                 state["tg_project_id"] = tg_pid
                 state["tag"] = tag
 
+            if ev.is_set():
+                with self._lock:
+                    state["status"] = "cancelled"
+                return
             with factory() as client:
                 total = len(selected)
                 header = f"📁 Проект: {clean_name} ({total} {_plural_clips(total)}) · {tag}"
@@ -402,6 +413,9 @@ class TgExporter:
                             float(clip.get("duration_sec") or 0.0),
                             work_dir,
                         )
+                        if ev.is_set():
+                            cancelled = True
+                            break
                         upload_size = upload_path.stat().st_size
                         if upload_size > MAX_TG_UPLOAD_BYTES:
                             raise RuntimeError(
@@ -436,7 +450,7 @@ class TgExporter:
                             state["items"][idx]["file_id"] = file_id
                             state["done"] += 1
                     except Exception as exc:
-                        err_txt = str(exc)[:300]
+                        err_txt = sanitize_diagnostic_text(str(exc).replace(token, "***"))[:300]
                         log.warning("Ошибка отправки клипа %s в Telegram: %s", clip["id"], err_txt)
                         with self._lock:
                             state["items"][idx]["status"] = "error"
@@ -458,6 +472,9 @@ class TgExporter:
             with self._lock:
                 state["current_clip_id"] = None
                 if cancelled or ev.is_set():
+                    for item in state["items"]:
+                        if item["status"] == "uploading":
+                            item["status"] = "queued"
                     state["status"] = "cancelled"
                 elif state["done"] == 0 and state["failed"] > 0:
                     state["status"] = "error"
@@ -465,8 +482,8 @@ class TgExporter:
                 else:
                     state["status"] = "done"
         except Exception as exc:
-            err_txt = str(exc)[:400]
-            log.exception("Сбой экспорта проекта %s в Telegram", project_id)
+            err_txt = sanitize_diagnostic_text(str(exc).replace(token, "***"))[:400]
+            log.error("Сбой экспорта проекта %s в Telegram: %s", project_id, err_txt)
             with self._lock:
                 state["current_clip_id"] = None
                 state["status"] = "error"
