@@ -1,4 +1,5 @@
-﻿import React, { useEffect, useRef, useState } from "react";
+import { useDialog } from "../hooks/useDialog";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Ban,
   BookmarkPlus,
@@ -51,7 +52,10 @@ interface Props {
   activePresetId?: string;
   onSelectPresetId?: (presetId: string) => void;
   onClose: () => void;
-  onOpenWebcamPicker: () => void;
+  onOpenWebcamPicker: (
+    region: StudioConfig["webcam_region"],
+    apply: (region: StudioConfig["webcam_region"]) => void
+  ) => void;
   onUploadBanner: (file: File) => Promise<string | void>;
   onSavePreset: (name: string, config: StudioConfig) => Promise<Preset | void>;
   onLaunch: (config: StudioConfig) => Promise<void>;
@@ -175,6 +179,7 @@ export const SetupWizardModal: React.FC<Props> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         setPresetMenuOpen(false);
       }
     };
@@ -185,17 +190,6 @@ export const SetupWizardModal: React.FC<Props> = ({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [presetMenuOpen]);
-
-  useEffect(() => {
-    if (!open || !initialConfig?.webcam_locked) return;
-    setDraft((prev) => ({
-      ...prev,
-      webcam_region: Array.isArray(initialConfig.webcam_region) && initialConfig.webcam_region.length === 4
-        ? initialConfig.webcam_region
-        : prev.webcam_region,
-      webcam_locked: true,
-    }));
-  }, [open, initialConfig?.webcam_locked, initialConfig?.webcam_region]);
 
   useEffect(() => {
     if (!open || isRerender) {
@@ -225,6 +219,7 @@ export const SetupWizardModal: React.FC<Props> = ({
     };
   }, [open, isRerender, source, draft.max_quality]);
 
+  const dialogRef = useDialog(open, () => { if (!launching) onClose(); });
   if (!open) return null;
 
   const patch = (p: Partial<StudioConfig>) => {
@@ -416,7 +411,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden max-h-[calc(var(--ui-vh)-24px)]">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Настройка клипов" className="w-full max-w-5xl rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden max-h-[calc(var(--ui-vh)-24px)]">
         {/* Header */}
         <div className="modal-compact-head px-6 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4">
           <div className="min-w-0">
@@ -605,7 +600,9 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <span className="text-[13px] font-medium text-[#F3F4F6]">Зона веб-камеры</span>
                         <button
                           type="button"
-                          onClick={onOpenWebcamPicker}
+                          onClick={() => onOpenWebcamPicker(draft.webcam_region, (region) =>
+                            setDraft(prev => ({ ...prev, webcam_region: region, webcam_locked: true }))
+                          )}
                           className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#F3F4F6]"
                         >
                           Выбрать на кадре / по скриншоту (Ctrl+V)

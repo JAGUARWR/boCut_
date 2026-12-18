@@ -40,6 +40,7 @@ export const VulkanCard: React.FC<Props> = ({ onChanged }) => {
   const startPolling = useCallback(() => {
     stopPolling();
     timer.current = window.setInterval(() => {
+      if (document.hidden) return;
       void load().then(async (res) => {
         if (res && !res.installing) {
           stopPolling();

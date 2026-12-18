@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -500,16 +500,10 @@ export const ClipEditorModal: React.FC<Props> = ({
   };
 
   const handleAutoCensorMat = () => {
-    let count = 0;
-    setWords((prev) =>
-      prev.map((w) => {
-        if (w.end > startSec && w.start < endSec && isProfaneRu(w.word)) {
-          count += 1;
-          return { ...w, censored: true };
-        }
-        return w;
-      })
-    );
+    const matches = words.filter(w => w.end > startSec && w.start < endSec && isProfaneRu(w.word));
+    const count = matches.length;
+    const flagged = new Set(matches);
+    setWords(words.map(w => flagged.has(w) ? { ...w, censored: true } : w));
     setNotice(
       count > 0
         ? `Отмечено слов для запикивания: ${count}`

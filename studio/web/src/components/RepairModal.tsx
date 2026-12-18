@@ -1,3 +1,4 @@
+import { useDialog } from "../hooks/useDialog";
 import React, { useState } from "react";
 import { Check, Copy, Loader2, RefreshCw, Wrench, X } from "lucide-react";
 import { api } from "../api";
@@ -21,11 +22,14 @@ export const RepairModal: React.FC<Props> = ({
   onClose,
 }) => {
   const [diagBusy, setDiagBusy] = useState(false);
+  const [copyError, setCopyError] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
 
+  const dialogRef = useDialog(open, onClose);
   if (!open) return null;
 
   const handleCopyDiag = async () => {
+    setCopyError(false);
     setDiagBusy(true);
     try {
       const res = await api.getDiagnosticsReport();
@@ -33,7 +37,7 @@ export const RepairModal: React.FC<Props> = ({
       setDiagCopied(true);
       setTimeout(() => setDiagCopied(false), 2500);
     } catch {
-      /* ignore clipboard error */
+      setCopyError(true);
     } finally {
       setDiagBusy(false);
     }
@@ -41,7 +45,7 @@ export const RepairModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-white/[0.08] bg-[#111113] shadow-2xl overflow-hidden flex flex-col">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Диагностика и починка" className="w-full max-w-lg max-h-[calc(var(--ui-vh)-32px)] rounded-2xl border border-white/[0.08] bg-[#111113] shadow-2xl overflow-hidden flex flex-col">
         <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Wrench className="w-4 h-4 text-[#F4F4F5]" />
@@ -50,13 +54,15 @@ export const RepairModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Закрыть"
             className="p-1 rounded-lg text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#18181B] transition"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-4 space-y-3">
+        <div className="p-4 space-y-3 min-h-0 overflow-y-auto break-words">
+          {copyError && <p role="alert">Не удалось скопировать отчёт. Проверьте доступ к буферу обмена.</p>}
           {busy && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-4 flex items-center gap-3 text-[13px] text-[#D4D4D8]">
               <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[#FAFAFA]" />
