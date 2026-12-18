@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import platform
 import secrets
@@ -120,6 +121,9 @@ def _clean_temp_dir(root: Path) -> dict[str, Any]:
         except OSError:
             entries = []
         for path in entries:
+            # MP4 захвата — единственный исходник проекта, в т.ч. после сбоя очереди.
+            if path.parent == root / "live_captures" and path.suffix.lower() == ".mp4":
+                continue
             try:
                 if path.is_file() or path.is_symlink():
                     size = path.stat().st_size
@@ -823,8 +827,24 @@ def create_app(
                     cur["error"] = str(exc)
                     cur["finished_at"] = time.time()
 
+    shutdown_lock = threading.Lock()
+    shutdown_started = threading.Event()
+    bot_lock = threading.Lock()
+
     def _shutdown_services() -> None:
+        # WebView и lifespan могут завершаться параллельно. Оба ждут checkpoint.
+        with shutdown_lock:
+            if shutdown_started.is_set():
+                return
+            shutdown_started.set()
+            _stop_services()
+
+    def _stop_services() -> None:
         """Штатно гасит фоновые сервисы, worker, экспортёр и чекпоинтит SQLite WAL."""
+        try:
+            stop_bot()
+        except Exception:
+            log.exception("shutdown: ошибка остановки Telegram-бота")
         try:
             poller.stop()
         except Exception:
@@ -1521,8 +1541,8 @@ def create_app(
         if last_err_file.is_file():
             try:
                 tb_text = sanitize_diagnostic_text(
-                    last_err_file.read_text(encoding="utf-8", errors="replace")[-3500:]
-                )
+                    last_err_file.read_text(encoding="utf-8", errors="replace")
+                )[-3500:]
             except OSError:
                 pass
 
@@ -1632,14 +1652,23 @@ def create_app(
         ]
         return prefix + existing + suffix
 
+    def _clip_time(value: Any) -> float:
+        try:
+            result = float(value)
+        except (ValueError, TypeError, OverflowError):
+            result = math.nan
+        if not math.isfinite(result):
+            raise HTTPException(status_code=400, detail="Некорректное время клипа или субтитров")
+        return result
+
     def _sanitize_words(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
         cleaned: list[dict[str, Any]] = []
         for w in words:
             text = str(w.get("word") or "").strip()
             if not text:
                 continue
-            s = max(0.0, float(w.get("start", 0.0)))
-            e = max(s + 0.02, float(w.get("end", s + 0.2)))
+            s = max(0.0, _clip_time(w.get("start", 0.0)))
+            e = max(s + 0.02, _clip_time(w.get("end", s + 0.2)))
             item: dict[str, Any] = {
                 "word": text,
                 "start": round(s, 3),
@@ -1667,8 +1696,8 @@ def create_app(
         _src_media, frag_offset, _min_s, _max_e, max_limit = _clip_editor_context(clip, proj)
         cur_start = float(clip["start_sec"])
         cur_end = float(clip["end_sec"])
-        new_start = float(start_sec) if start_sec is not None else cur_start
-        new_end = float(end_sec) if end_sec is not None else cur_end
+        new_start = _clip_time(start_sec) if start_sec is not None else cur_start
+        new_end = _clip_time(end_sec) if end_sec is not None else cur_end
 
         new_start = max(new_start, frag_offset)
         new_end = min(new_end, max_limit)
@@ -1691,9 +1720,7 @@ def create_app(
         if words is not None:
             fields["words"] = _sanitize_words(words)
         if overrides is not None:
-            merged_ov = dict(clip.get("overrides") or {})
-            merged_ov.update(overrides)
-            fields["overrides"] = merged_ov
+            fields["overrides_patch"] = overrides
 
         updated = studio_db.update_clip(clip["id"], **fields)
         if not updated:
@@ -1722,7 +1749,7 @@ def create_app(
             overlay_file = Path(overlay_path)
             if overlay_file.is_file():
                 overlay_image_url = (
-                    f"/api/media/clip-overlay/{clip_id}?v={int(overlay_file.stat().st_mtime)}"
+                    f"/api/media/clip-overlay/{clip_id}?v={overlay_file.stat().st_mtime_ns}"
                 )
             else:
                 log.warning(
@@ -1826,6 +1853,7 @@ def create_app(
         project_id: str,
         clip_id: str,
         file: UploadFile = File(...),
+        draft: bool = False,
     ) -> dict:
         clip = studio_db.get_clip(clip_id)
         if not clip or clip.get("project_id") != project_id:
@@ -1850,16 +1878,14 @@ def create_app(
             proj_dir = paths.resolve_project_dir(str(proj.get("output_dir") or ""), project_id)
             overlay_dir = proj_dir / "overlays"
             overlay_dir.mkdir(parents=True, exist_ok=True)
-            dest = overlay_dir / f"clip_{Path(clip_id).name}{suffix}"
-            if dest.exists():
-                dest.unlink()
+            # Один файл может использоваться несколькими клипами после пакетного рендера.
+            dest = overlay_dir / f"clip_{Path(clip_id).name}_{secrets.token_hex(8)}{suffix}"
             shutil.move(str(tmp_path), str(dest))
         finally:
             tmp_path.unlink(missing_ok=True)
-        merged_ov = dict(clip.get("overrides") or {})
-        merged_ov["overlay_image_path"] = str(dest)
-        studio_db.update_clip(clip_id, overrides=merged_ov)
-        version = int(dest.stat().st_mtime)
+        if not draft:
+            studio_db.update_clip(clip_id, overrides_patch={"overlay_image_path": str(dest)})
+        version = dest.stat().st_mtime_ns
         return {
             "path": str(dest),
             "url": f"/api/media/clip-overlay/{clip_id}?v={version}",
@@ -1890,8 +1916,8 @@ def create_app(
                 text = str(seg.get("text") or "").strip()
                 if not text:
                     continue
-                s = float(seg.get("start") or 0.0)
-                e = max(s + 0.2, float(seg.get("end") or (s + 1.0)))
+                s = _clip_time(seg.get("start") or 0.0)
+                e = max(s + 0.2, _clip_time(seg.get("end") or (s + 1.0)))
                 tokens = text.split()
                 step = (e - s) / max(1, len(tokens))
                 for idx_tok, tok in enumerate(tokens):
@@ -2203,10 +2229,14 @@ def create_app(
 
     @app.get("/api/media/filmstrip/{folder}/{filename}")
     def media_filmstrip(folder: str, filename: str):
-        safe_folder = Path(folder).name
-        safe_file = Path(filename).name
-        p = paths.TEMP_DIR / "studio_filmstrips" / safe_folder / safe_file
-        if not p.is_file():
+        root = paths.TEMP_DIR / "studio_filmstrips"
+        p = root / folder / filename
+        if (
+            folder in ("", ".", "..") or Path(folder).name != folder
+            or Path(filename).name != filename or ":" in filename
+            or p.suffix.lower() != ".jpg" or not p.resolve().is_relative_to(root.resolve())
+            or not p.is_file()
+        ):
             raise HTTPException(status_code=404, detail="Кадр раскадровки не найден")
         return FileResponse(p, media_type="image/jpeg")
 
@@ -2290,17 +2320,19 @@ def create_app(
 
     @app.get("/api/media/preview/{filename}")
     def media_preview(filename: str):
-        safe = Path(filename).name
-        p = paths.TEMP_DIR / "studio_previews" / safe
-        if not p.is_file():
+        root = paths.TEMP_DIR / "studio_previews"
+        p = root / filename
+        if (Path(filename).name != filename or ":" in filename or p.suffix.lower() != ".mp4"
+                or not p.resolve().is_relative_to(root.resolve()) or not p.is_file()):
             raise HTTPException(status_code=404, detail="Превью не найдено")
         return FileResponse(p, media_type="video/mp4")
 
     @app.get("/api/media/probe/{filename}")
     def media_probe(filename: str):
-        safe = Path(filename).name
-        p = paths.TEMP_DIR / "studio_probes" / safe
-        if not p.is_file():
+        root = paths.TEMP_DIR / "studio_probes"
+        p = root / filename
+        if (Path(filename).name != filename or ":" in filename or p.suffix.lower() != ".png"
+                or not p.resolve().is_relative_to(root.resolve()) or not p.is_file()):
             raise HTTPException(status_code=404, detail="Стоп-кадр не найден")
         return FileResponse(p, media_type="image/png")
 
@@ -3525,6 +3557,12 @@ def create_app(
 
     @app.post("/api/bot/start")
     def start_bot(request: Request) -> dict:
+        with bot_lock:
+            if shutdown_started.is_set():
+                raise HTTPException(status_code=409, detail="Studio завершает работу")
+            return _start_bot_locked(request)
+
+    def _start_bot_locked(request: Request) -> dict:
         proc = app.state.bot_proc
         if proc is not None and proc.poll() is None:
             return {"running": True, "pid": proc.pid}
@@ -3611,7 +3649,7 @@ def create_app(
                 "и доступ к api.telegram.org."
             )
             if tail:
-                detail = f"{detail}\n{tail}"
+                detail = f"{detail}\n{sanitize_diagnostic_text(tail)}"
             raise HTTPException(status_code=500, detail=detail)
         return {"running": True, "pid": proc.pid}
 
@@ -3626,6 +3664,10 @@ def create_app(
 
     @app.post("/api/bot/stop")
     def stop_bot() -> dict:
+        with bot_lock:
+            return _stop_bot_locked()
+
+    def _stop_bot_locked() -> dict:
         proc = app.state.bot_proc
         if proc is not None and proc.poll() is None:
             proc.terminate()
@@ -3633,6 +3675,7 @@ def create_app(
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait(timeout=2)
         app.state.bot_proc = None
         _close_bot_log()
         return {"running": False}
