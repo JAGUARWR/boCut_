@@ -204,7 +204,7 @@ class TestBotProjectsAndStreamers(unittest.TestCase):
         # Мокаем вызов Telegram-бота: клик по проекту пересылает оба клипа по file_id
         msg = SimpleNamespace(
             answer=AsyncMock(),
-            answer_video=AsyncMock(),
+            answer_document=AsyncMock(),
             edit_text=AsyncMock(),
         )
         cb = SimpleNamespace(
@@ -216,8 +216,8 @@ class TestBotProjectsAndStreamers(unittest.TestCase):
         with patch.object(bot_handlers, "_projects_db", return_value=self.db):
             handled = asyncio.run(bot_handlers._project_callback(cb, ["pj", str(tg_proj["id"]), "0"]))
             self.assertTrue(handled)
-            self.assertEqual(msg.answer_video.await_count, 2)
-            sent_fids = [kw.kwargs["video"] for kw in msg.answer_video.await_args_list]
+            self.assertEqual(msg.answer_document.await_count, 2)
+            sent_fids = [kw.kwargs["document"] for kw in msg.answer_document.await_args_list]
             self.assertEqual(sent_fids, ["FID_ALPHA", "FID_BETA"])
 
             # Удаление проекта из каталога

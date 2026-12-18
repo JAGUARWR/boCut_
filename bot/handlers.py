@@ -42,6 +42,7 @@ from core.downloader import grab_frame
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
 from studio.server.db import StudioDB
+from utils.diagnostics import sanitize_diagnostic_text
 from utils.system_check import PROJECT_ROOT, run_hidden
 
 log = logging.getLogger("bot.handlers")
@@ -179,7 +180,7 @@ def parse_time_range(text: str) -> tuple[str, str]:
     try:
         start_s, end_s = time_range.normalize_time_range(m.group(1), m.group(2))
     except ValueError as exc:
-        raise ValueError(f"Неверный диапазон: {exc}") from exc
+        raise ValueError(f"Неверный диапазон: {sanitize_diagnostic_text(str(exc))}") from exc
     if start_s is None or end_s is None:
         raise ValueError("Укажите начало и конец диапазона")
     return time_range.format_time_value(start_s), time_range.format_time_value(end_s)
@@ -204,13 +205,13 @@ def _friendly_studio_error(exc: BaseException) -> str:
     if isinstance(exc, StudioApiError):
         if getattr(exc, "status_code", None) in (502, 503, 504):
             return STUDIO_UNAVAILABLE_MESSAGE
-        return f"⚠️ Ошибка Studio API: {exc}"
+        return f"⚠️ Ошибка Studio API: {sanitize_diagnostic_text(str(exc))}"
     text = str(exc or "").lower()
     if isinstance(exc, (ConnectionError, TimeoutError, OSError)) or any(
         token in text for token in ("connect", "timeout", "refused", "unreachable")
     ):
         return STUDIO_UNAVAILABLE_MESSAGE
-    return f"⚠️ Ошибка Studio API: {exc}"
+    return f"⚠️ Ошибка Studio API: {sanitize_diagnostic_text(str(exc))}"
 
 
 def _extract_payload(obj, key: str) -> dict:
@@ -1289,6 +1290,7 @@ async def _send_remote_clip_file(
                     encoder=encoder,
                     audio_bitrate="128k",
                     min_bytes=10000,
+                    max_bytes=max_bytes,
                     timeout=max(120.0, duration * 6.0),
                     run_fn=run_hidden,
                 )
@@ -1338,7 +1340,7 @@ async def _send_all_project_clips(bot, bot_cfg, sysinfo, chat_id: int, studio, p
             try:
                 await bot.send_message(
                     int(chat_id),
-                    f"❌ Клип #{_clip_number(clip)} не отправлен: {exc}",
+                    f"❌ Клип #{_clip_number(clip)} не отправлен: {sanitize_diagnostic_text(str(exc))}",
                 )
             except Exception:
                 pass
@@ -2429,7 +2431,7 @@ async def _remote_clip_send_callback(callback: CallbackQuery, studio, project_id
         await _send_remote_clip_file(bot, bot_cfg, sysinfo, chat_id, clip)
     except Exception as exc:
         log.warning("Отправка клипа из проекта не удалась: %s", exc)
-        await _send_message(callback, f"❌ Клип не отправлен: {exc}")
+        await _send_message(callback, f"❌ Клип не отправлен: {sanitize_diagnostic_text(str(exc))}")
 
 
 async def _remote_callback(
@@ -3006,7 +3008,7 @@ async def _auto_webcam(
             res = await asyncio.to_thread(run_detect)
         except Exception as exc:
             log.warning("Ошибка определения вебки в боте: %s", exc)
-            await _safe_edit_note(f"❌ Не удалось получить кадры: {exc}")
+            await _safe_edit_note(f"❌ Не удалось получить кадры: {sanitize_diagnostic_text(str(exc))}")
             return
 
         region = (res["cx"], res["cy"], res["cw"], res["ch"]) if res else None
@@ -3030,7 +3032,7 @@ async def _auto_webcam(
                 log.warning("Не удалось удалить служебное сообщение вебки: %s", exc)
     except Exception as exc:
         log.exception("Ошибка _auto_webcam: %s", exc)
-        await _safe_edit_note(f"❌ Не удалось определить вебку: {exc}")
+        await _safe_edit_note(f"❌ Не удалось определить вебку: {sanitize_diagnostic_text(str(exc))}")
     finally:
         d.busy = False
 
@@ -3098,6 +3100,15 @@ async def _project_callback(callback: CallbackQuery, parts: list[str]) -> bool:
         if callback.message:
             await _show_projects_list(callback.message, page=page, edit=True)
         return True
+    if act == "pdelask" and len(parts) >= 2 and parts[1].isdigit():
+        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        await callback.answer()
+        if callback.message:
+            await callback.message.answer(
+                "Убрать проект из списка бота? Файлы на компьютере сохранятся.",
+                reply_markup=kb.yes_no_keyboard(f"pdel:{int(parts[1])}:{page}", f"pjp:{page}", yes_text="Удалить из списка"),
+            )
+        return True
     if act == "pdel" and len(parts) >= 2 and parts[1].isdigit():
         tg_pid = int(parts[1])
         page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
@@ -3129,14 +3140,24 @@ async def _project_callback(callback: CallbackQuery, parts: list[str]) -> bool:
             caption = (item.get("caption") or item.get("title") or "")[:1024]
             fid = str(item.get("file_id") or "").strip()
             fpath = str(item.get("file_path") or "").strip()
-            if fid:
-                await callback.message.answer_video(video=fid, caption=caption)
+            try:
+                if fid:
+                    try:
+                        await callback.message.answer_document(document=fid, caption=caption)
+                    except TelegramBadRequest as exc:
+                        # Old catalogues contain video IDs that cannot be sent as documents.
+                        if "type" not in str(exc).lower() and "file identifier" not in str(exc).lower():
+                            raise
+                        await callback.message.answer_video(video=fid, caption=caption)
+                elif fpath and Path(fpath).is_file():
+                    await callback.message.answer_document(document=FSInputFile(fpath), caption=caption)
+                else:
+                    raise FileNotFoundError("Нет файла и копии в Telegram")
                 sent += 1
-            elif fpath and Path(fpath).is_file():
-                await callback.message.answer_video(video=FSInputFile(fpath), caption=caption)
-                sent += 1
+            except Exception as exc:
+                await callback.message.answer(f"⚠️ Клип не отправлен. {sanitize_diagnostic_text(str(exc))[:250]}")
         await callback.message.answer(
-            f"✅ Отправлено клипов: {sent}/{len(clips)}",
+            f"Отправлено клипов: {sent}/{len(clips)}",
             reply_markup=kb.project_actions_keyboard(tg_pid, page=page),
         )
         return True
@@ -3234,10 +3255,10 @@ async def cmd_accounts(message: Message, worker: Worker) -> None:
     try:
         accounts = await asyncio.to_thread(publisher.list_accounts)
     except publisher.SessionExpiredError as exc:
-        await message.answer(f"🔑 {exc}")
+        await message.answer(f"🔑 {sanitize_diagnostic_text(str(exc))}")
         return
     except Exception as exc:
-        await message.answer(f"❌ Zernio недоступен: {exc}")
+        await message.answer(f"❌ Zernio недоступен: {sanitize_diagnostic_text(str(exc))}")
         return
     if not accounts:
         await message.answer("В Zernio нет подключённых аккаунтов.",
@@ -3329,7 +3350,7 @@ async def cmd_clean(message: Message, worker: Worker) -> None:
     try:
         freed = await asyncio.to_thread(worker.clean_temp)
     except RuntimeError as exc:
-        await message.answer(f"🚫 {exc}")
+        await message.answer(f"🚫 {sanitize_diagnostic_text(str(exc))}")
         return
     await message.answer(f"🧹 temp очищен: освобождено {freed:.1f} МБ.")
 
@@ -3438,10 +3459,10 @@ async def _do_publish(callback: CallbackQuery, clip_id: str, platforms: list[str
             schedule_at,
         )
     except publisher.SessionExpiredError as exc:
-        await status.edit_text(f"🔑 {exc}")
+        await status.edit_text(f"🔑 {sanitize_diagnostic_text(str(exc))}")
         return
     except Exception as exc:
-        await status.edit_text(f"❌ Публикация не удалась: {exc}")
+        await status.edit_text(f"❌ Публикация не удалась: {sanitize_diagnostic_text(str(exc))}")
         return
     post_id = str(result.get("_id") or result.get("id") or "")
     clips_store.mark_published(clip_id, "instagram", post_id)
@@ -3465,7 +3486,7 @@ async def _clip_callback(callback: CallbackQuery, parts: list[str]) -> bool:
             await callback.message.edit_text("\n".join(lines),
                                              reply_markup=kb.accounts_keyboard())
         except Exception as exc:
-            await callback.message.answer(f"❌ Zernio недоступен: {exc}")
+            await callback.message.answer(f"❌ Zernio недоступен: {sanitize_diagnostic_text(str(exc))}")
         await callback.answer()
         return True
     if key not in ("pub", "pubf", "puba", "sch", "sch1", "sch3", "sch6", "sch12",
@@ -3550,7 +3571,7 @@ async def on_plain_text(
             start, end = parse_time_range(str(message.text or ""))
         except ValueError as exc:
             await message.answer(
-                f"❌ {exc}\nПопробуйте ещё раз, например: 01:00:00-02:00:00 или 10:00-20:00"
+                f"❌ {sanitize_diagnostic_text(str(exc))}\nПопробуйте ещё раз, например: 01:00:00-02:00:00 или 10:00-20:00"
             )
             return
         remote_draft.range_start = start

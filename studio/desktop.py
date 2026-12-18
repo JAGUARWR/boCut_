@@ -30,6 +30,7 @@ if not (getattr(sys, "frozen", False) or "__compiled__" in globals()) and str(PR
 
 from core import paths, runtime, youtube_auth  # noqa: E402
 from utils import env_file  # noqa: E402
+from utils.diagnostics import SafeFormatter, sanitize_diagnostic_text  # noqa: E402
 
 runtime.ensure_stdio()
 if not runtime.is_ascii_path(Path.home()) or not runtime.is_ascii_path(runtime.user_data_dir()):
@@ -517,7 +518,7 @@ def _setup_logging() -> Path:
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_path = logs_dir / "studio.log"
     handler = RotatingFileHandler(log_path, maxBytes=2_000_000, backupCount=2, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(SafeFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     if not any(isinstance(h, RotatingFileHandler) for h in root.handlers):
@@ -531,7 +532,7 @@ def _write_crash_log(tb_text: str) -> Path:
     crash_path = logs_dir / "crash.log"
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
     with crash_path.open("a", encoding="utf-8") as fh:
-        fh.write(f"\n--- {stamp} (v{runtime.APP_VERSION}) ---\n{tb_text}\n")
+        fh.write(f"\n--- {stamp} (v{runtime.APP_VERSION}) ---\n{sanitize_diagnostic_text(tb_text)}\n")
     return crash_path
 
 
@@ -864,6 +865,11 @@ def main() -> None:
         def _shutdown_services() -> None:
             """Штатно останавливает фоновые сервисы, worker и БД перед выходом."""
             state = fastapi_app.state
+            shutdown = getattr(state, "shutdown_services", None)
+            if callable(shutdown):
+                shutdown()
+                return
+            # Совместимость с более ранним сервером без общего обработчика.
             poller_obj = getattr(state, "streamer_poller", None)
             if poller_obj is not None and hasattr(poller_obj, "stop"):
                 try:

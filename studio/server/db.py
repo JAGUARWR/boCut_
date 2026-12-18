@@ -603,12 +603,28 @@ class StudioDB:
             elif k in allowed:
                 sets.append(f"{k} = ?")
                 vals.append(v)
-        if not sets:
+        override_patch = fields.get("overrides_patch")
+        if not sets and not override_patch:
             return self.get_clip(clip_id)
         sets.append("updated_at = ?")
         vals.append(_now_iso())
         vals.append(clip_id)
         with self._tx() as conn:
+            if override_patch:
+                # Обновление кэша рендера не должно затирать параллельные правки редактора.
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT overrides_json FROM clips WHERE id = ?", (clip_id,)).fetchone()
+                if not row:
+                    return None
+                current = _loads(row["overrides_json"], {})
+                original = fields.get("overrides_snapshot")
+                for key, value in override_patch.items():
+                    if original is None or (
+                        (key in current) == (key in original) and current.get(key) == original.get(key)
+                    ):
+                        current[key] = value
+                sets.insert(0, "overrides_json = ?")
+                vals.insert(0, _dumps(current))
             conn.execute(f"UPDATE clips SET {', '.join(sets)} WHERE id = ?", vals)
             row = conn.execute("SELECT * FROM clips WHERE id = ?", (clip_id,)).fetchone()
         return self._row_to_clip(row) if row else None

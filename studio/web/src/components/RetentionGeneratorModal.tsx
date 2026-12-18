@@ -1,3 +1,4 @@
+import { useDialog } from "../hooks/useDialog";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -229,18 +230,6 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
   }, [jobId, jobState, onClose]);
 
   useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        handleClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, handleClose]);
-
-  useEffect(() => {
     if (!jobId) return;
     let stopped = false;
     let finished = false;
@@ -253,8 +242,10 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
       }
     };
 
+    let pending = false;
     const poll = async () => {
-      if (stopped || finished) return;
+      if (stopped || finished || pending || document.hidden) return;
+      pending = true;
       try {
         const status = await api.getRetentionGeneratorStatus(jobId);
         if (stopped || finished) return;
@@ -287,6 +278,8 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
         setJobId(null);
         setJobState("error");
         setJobError(e instanceof Error ? e.message : String(e));
+      } finally {
+        pending = false;
       }
     };
 
@@ -377,12 +370,13 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
     : "";
   const hasDoneResult = Boolean(result && jobState === "done");
 
+  const dialogRef = useDialog(open, handleClose);
   if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
       <div
-        role="dialog"
+        ref={dialogRef} role="dialog"
         aria-modal="true"
         aria-label="Генератор залипалок"
         className="w-full max-w-6xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden"

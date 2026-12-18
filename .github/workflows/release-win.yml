@@ -201,6 +201,9 @@ jobs:
       - name: Build PyInstaller bundle
         run: pyinstaller --clean --noconfirm packaging/bocut.spec
 
+      - name: Verify the frozen Studio frontend including lazy chunks
+        run: python scripts/verify_web_dist.py "dist/boCut Studio/_internal/studio/web/dist"
+
       - name: Copy Visual C++ runtime DLLs next to exe
         shell: pwsh
         run: |

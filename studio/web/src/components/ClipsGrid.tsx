@@ -932,7 +932,9 @@ export const ClipsGrid: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onResumeProject(true)}
+                    onClick={() => {
+                      if (window.confirm("Начать обработку заново? Текущий прогресс проекта будет сброшен.")) onResumeProject(true);
+                    }}
                     title="Начать проект заново с нуля"
                     className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-slate-200 flex items-center gap-1.5 transition"
                   >
@@ -974,6 +976,7 @@ export const ClipsGrid: React.FC<Props> = ({
                     type="button"
                     disabled={queueBusy}
                     onClick={async () => {
+                      if (!window.confirm("Убрать все ожидающие проекты из очереди? Текущая обработка продолжится.")) return;
                       setQueueBusy(true);
                       try {
                         await onClearQueue();

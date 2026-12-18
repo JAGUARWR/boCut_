@@ -2,6 +2,7 @@
 """PyInstaller --onedir сборка boCut Studio для Windows (без консольного окна)."""
 from __future__ import annotations
 
+import runpy
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -75,6 +76,8 @@ if not (web_dist_dir / "index.html").is_file():
         "studio/web/dist/index.html не найден. Соберите фронтенд "
         "(cd studio/web && npm ci && npm run build) перед запуском PyInstaller."
     )
+verify_dist = runpy.run_path(str(ROOT_DIR / "scripts" / "verify_web_dist.py"))["verify_dist"]
+verify_dist(web_dist_dir)
 datas.append((str(web_dist_dir), "studio/web/dist"))
 
 for rel_file, rel_dst in (

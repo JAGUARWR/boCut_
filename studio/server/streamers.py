@@ -19,7 +19,7 @@ import httpx
 from core import downloader, network, paths, runtime
 from studio.server.config_bridge import default_studio_config
 from studio.server.db import StudioDB
-from studio.server.jobs import JobManager
+from studio.server.jobs import JobManager, sanitize_diagnostic_text
 
 log = logging.getLogger("studio.streamers")
 
@@ -43,11 +43,14 @@ def _now_iso() -> str:
 
 
 def detect_platform(url: str) -> str:
-    low = (url or "").strip().lower()
-    if "twitch.tv" in low:
-        return "twitch"
-    if "youtube.com" in low or "youtu.be" in low:
-        return "youtube"
+    raw = (url or "").strip()
+    parsed = urlparse(raw if "://" in raw else "//" + raw)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if parsed.scheme in ("", "http", "https") and parsed.username is None and "\\" not in raw:
+        if host == "twitch.tv" or host.endswith(".twitch.tv"):
+            return "twitch"
+        if host in ("youtube.com", "youtu.be") or host.endswith((".youtube.com", ".youtu.be")):
+            return "youtube"
     raise ValueError("Поддерживаются только ссылки на каналы YouTube и Twitch")
 
 
@@ -601,6 +604,14 @@ def _live_session_key(info: dict[str, Any]) -> str:
     return str(info.get("live_id") or info.get("started_at") or "").strip()
 
 
+# Сериализуем ручную и фоновую проверку одного канала в рамках Studio.
+_CHECK_LOCKS = tuple(threading.Lock() for _ in range(32))
+
+
+class _PollStopped(Exception):
+    pass
+
+
 def check_streamer(
     db: StudioDB,
     jobs: JobManager | None,
@@ -610,8 +621,32 @@ def check_streamer(
     subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
     live_capture=None,
     notify_live_cb: Callable[[dict[str, Any]], None] | None = None,
+    stop_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    with _CHECK_LOCKS[hash(streamer_id) % len(_CHECK_LOCKS)]:
+        return _check_streamer_locked(
+            db, jobs, streamer_id, client_factory=client_factory, subprocess_runner=subprocess_runner,
+            live_capture=live_capture, notify_live_cb=notify_live_cb, stop_event=stop_event,
+        )
+
+
+def _check_streamer_locked(
+    db: StudioDB,
+    jobs: JobManager | None,
+    streamer_id: str,
+    *,
+    client_factory: Callable[[], httpx.Client] | None = None,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
+    live_capture=None,
+    notify_live_cb: Callable[[dict[str, Any]], None] | None = None,
+    stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Проверяет прямой эфир и последний VOD; live- и VOD-ошибки изолированы."""
+    def check_stop() -> None:
+        if stop_event is not None and stop_event.is_set():
+            raise _PollStopped
+
+    check_stop()
     st = db.get_streamer(streamer_id)
     if not st:
         raise KeyError("Стример не найден")
@@ -628,9 +663,10 @@ def check_streamer(
             subprocess_runner=subprocess_runner,
         )
     except Exception as exc:
-        live_error = str(exc)[:300]
+        live_error = sanitize_diagnostic_text(str(exc))[:300]
         log.debug("Проверка эфира %s не удалась: %s", st.get("name"), live_error)
 
+    check_stop()
     live_fields: dict[str, Any] = {"live_checked_at": now}
     live_event = False
     if not live_error:
@@ -669,7 +705,7 @@ def check_streamer(
             cid = st.get("channel_id") or ""
             if not cid:
                 cid, _ = resolve_youtube_channel(st["url"], client_factory=client_factory)
-                db.update_streamer(streamer_id, channel_id=cid)
+                check_stop()
             latest = fetch_youtube_latest_vod(cid, client_factory=client_factory)
         elif st["platform"] == "twitch":
             latest = fetch_twitch_latest_vod(
@@ -678,10 +714,19 @@ def check_streamer(
         else:
             raise ValueError(f"Неизвестная платформа: {st['platform']}")
     except Exception as exc:
-        vod_error = str(exc)[:300]
+        vod_error = sanitize_diagnostic_text(str(exc))[:300]
         log.debug("Проверка VOD %s не удалась: %s", st.get("name"), vod_error)
 
+    check_stop()
+    current = db.get_streamer(streamer_id)
+    if not current:
+        raise KeyError("Стример удалён во время проверки")
+    if current["url"] != st["url"]:
+        raise ValueError("Канал изменён во время проверки. Повторите проверку.")
+    st = current
     fields: dict[str, Any] = dict(live_fields)
+    if st["platform"] == "youtube" and cid:
+        fields["channel_id"] = cid
     fields["last_checked_at"] = now
     error_text = vod_error or live_error
     fields["last_error"] = error_text
@@ -694,7 +739,7 @@ def check_streamer(
         new_id = str(latest["vod_id"])
         old_id = str(st.get("last_vod_id") or "")
         is_new = bool(new_id and new_id != old_id)
-        if is_new and st.get("auto_start") and jobs is not None:
+        if is_new and st.get("enabled", True) and st.get("auto_start") and jobs is not None:
             queued_project = enqueue_streamer_vod(
                 db,
                 jobs,
@@ -739,6 +784,7 @@ def check_streamer(
                     )
             except Exception as exc:
                 log.warning("Не удалось отправить уведомление о выходе в эфир: %s", exc)
+        check_stop()
         if st.get("auto_capture_live") and st.get("enabled", True) and live_capture is not None:
             try:
                 capture_minutes = max(5, min(60, int(st.get("live_capture_minutes") or 10)))
@@ -753,7 +799,7 @@ def check_streamer(
                     live_started_at=str(live_fields.get("live_started_at") or ""),
                 )
             except Exception as exc:
-                capture_error = str(exc)[:300]
+                capture_error = sanitize_diagnostic_text(str(exc))[:300]
                 log.warning("Автозахват эфира %s не запущен: %s", st.get("name"), capture_error)
                 if not error_text:
                     error_text = capture_error
@@ -782,10 +828,13 @@ def check_all_streamers(
     subprocess_runner: Callable[..., subprocess.CompletedProcess] | None = None,
     live_capture=None,
     notify_live_cb: Callable[[dict[str, Any]], None] | None = None,
+    stop_event: threading.Event | None = None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     now_dt = datetime.now(UTC)
     for st in db.list_streamers():
+        if stop_event is not None and stop_event.is_set():
+            break
         if st.get("enabled", True) is False:
             continue
         if due_only:
@@ -810,11 +859,14 @@ def check_all_streamers(
                     subprocess_runner=subprocess_runner,
                     live_capture=live_capture,
                     notify_live_cb=notify_live_cb,
+                    stop_event=stop_event,
                 )
             )
+        except _PollStopped:
+            break
         except Exception as exc:
             log.exception("Ошибка проверки стримера %s", st.get("name") or st.get("id"))
-            err = str(exc)[:300]
+            err = sanitize_diagnostic_text(str(exc))[:300]
             try:
                 updated = db.update_streamer(
                     st["id"], last_checked_at=_now_iso(), last_error=err
@@ -886,6 +938,7 @@ class StreamerPoller:
                         due_only=True,
                         live_capture=self.live_capture,
                         notify_live_cb=self.notify_live_cb,
+                        stop_event=self._stop,
                     )
             except Exception:
                 log.exception("Сбой фоновой проверки стримеров")

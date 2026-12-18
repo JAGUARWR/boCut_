@@ -12,6 +12,7 @@ let pendingScale: number | null = null;
 let userMutationEpoch = 0;
 
 export function normalizeUiScale(value: unknown): number {
+  if (value == null || value === "") return 1;
   const num = Number(value);
   if (!Number.isFinite(num)) return 1;
   return UI_SCALE_OPTIONS.reduce(

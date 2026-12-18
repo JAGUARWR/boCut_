@@ -87,6 +87,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
     }
     if (timerRef.current !== null) return;
     timerRef.current = window.setInterval(() => {
+      if (document.hidden) return;
       void loadTasks();
     }, 750);
     return () => {

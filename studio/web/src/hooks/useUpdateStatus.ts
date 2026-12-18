@@ -34,7 +34,7 @@ export function useUpdateStatus() {
     if (!state || !POLLING_STATUSES.has(state)) return;
     const delay = state === "checking" ? 1500 : 1000;
     const timer = window.setInterval(() => {
-      void refresh();
+      if (!document.hidden) void refresh();
     }, delay);
     return () => window.clearInterval(timer);
   }, [status?.status, refresh]);

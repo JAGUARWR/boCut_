@@ -1,3 +1,4 @@
+import { useDialog } from "../hooks/useDialog";
 import React, { useEffect, useMemo, useRef } from "react";
 import {
   ChevronLeft,
@@ -47,10 +48,8 @@ export const ClipPlayerModal: React.FC<Props> = ({
   useEffect(() => {
     if (!clip) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === "ArrowLeft" && idx > 0) {
+      if (e.defaultPrevented) return;
+      if (e.key === "ArrowLeft" && idx > 0) {
         e.preventDefault();
         onSelectClipId(readyClips[idx - 1].id);
       } else if (e.key === "ArrowRight" && idx < readyClips.length - 1) {
@@ -69,6 +68,7 @@ export const ClipPlayerModal: React.FC<Props> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [clip, idx, readyClips, onSelectClipId, onClose]);
 
+  const dialogRef = useDialog(Boolean(clip), onClose);
   if (!clip) return null;
 
   const videoSrc = `/api/media/clip/${clip.id}?v=${encodeURIComponent(clip.updated_at || clip.mp4_path || "")}`;
@@ -78,9 +78,9 @@ export const ClipPlayerModal: React.FC<Props> = ({
       className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
       onClick={onClose}
     >
-      <div
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Просмотр клипа"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl max-h-[94vh] rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden"
+        className="w-full max-w-4xl max-h-[calc(var(--ui-vh)-32px)] rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-3 border-b border-white/[0.07] flex items-center justify-between gap-3">
@@ -134,11 +134,11 @@ export const ClipPlayerModal: React.FC<Props> = ({
               controls
               autoPlay
               playsInline
-              className="max-h-[74vh] aspect-[9/16] rounded-xl bg-black border border-white/[0.08] object-contain"
+              className="max-h-[calc(var(--ui-vh)-144px)] max-w-full aspect-[9/16] rounded-xl bg-black border border-white/[0.08] object-contain"
             />
           </div>
 
-          <div className="p-5 border-t md:border-t-0 md:border-l border-white/[0.07] flex flex-col justify-between gap-4 bg-[#111113]">
+          <div className="min-h-0 overflow-y-auto p-5 border-t md:border-t-0 md:border-l border-white/[0.07] flex flex-col justify-between gap-4 bg-[#111113]">
             <div className="space-y-4">
               <div>
                 <div className="text-[13px] text-[#A1A1AA] mb-1.5">Метаданные</div>

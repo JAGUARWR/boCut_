@@ -16,7 +16,7 @@
   #define AppVersionNumeric "1.7.6.0"
 #endif
 #ifndef AppSourceDir
-  #define AppSourceDir "..\dist\boCut Studio"
+  #define AppSourceDir AddBackslash(SourcePath) + "..\dist\boCut Studio"
 #endif
 #ifndef AppOutputDir
   #define AppOutputDir "..\dist\installer"
@@ -26,6 +26,11 @@
 #endif
 #ifndef AppExeName
   #define AppExeName "boCut Studio.exe"
+#endif
+
+#define WebRoot AddBackslash(AppSourceDir) + "_internal\studio\web\dist\"
+#if !FileExists(WebRoot + "index.html") || !FileExists(WebRoot + ".vite\manifest.json")
+  #error "Missing Studio index.html or Vite manifest in the frozen application"
 #endif
 
 [Setup]

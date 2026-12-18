@@ -22,8 +22,7 @@ from typing import Any
 from core import downloader, paths, runtime
 from studio.server.config_bridge import default_studio_config
 from studio.server.db import StudioDB
-from studio.server.jobs import JobManager
-from utils.system_check import run_hidden
+from studio.server.jobs import JobManager, sanitize_diagnostic_text
 
 log = logging.getLogger("studio.live_capture")
 
@@ -185,7 +184,31 @@ class LiveCaptureManager:
         args.append(str(live_url))
         return args
 
-    def _resolve_direct_url(self, live_url: str) -> str:
+    @staticmethod
+    def _run_helper(cmd: list[str], timeout: float, cancel_event: threading.Event):
+        """Считывает обе трубы yt-dlp/remux и завершает дерево при отмене."""
+        deadline = time.monotonic() + timeout
+        if cancel_event.is_set():
+            raise InterruptedError("Захват отменён")
+        with subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            **runtime.subprocess_hidden_kwargs(),
+        ) as proc:
+            try:
+                while not cancel_event.is_set():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Время ожидания превышено ({timeout:g} с)")
+                    try:
+                        out, err = proc.communicate(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        continue
+                    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+                raise InterruptedError("Захват отменён")
+            finally:
+                if proc.poll() is None:
+                    runtime.kill_process_tree(proc)
+
+    def _resolve_direct_url(self, live_url: str, cancel_event: threading.Event) -> str:
         if self._direct_url_resolver is not None:
             direct = str(self._direct_url_resolver(live_url) or "").strip()
             if not direct.startswith(("http://", "https://")):
@@ -195,17 +218,7 @@ class LiveCaptureManager:
         if self._ytdlp_runner is not None:
             proc = self._ytdlp_runner(cmd)
         else:
-            try:
-                proc = run_hidden(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=DIRECT_URL_TIMEOUT_SEC,
-                )
-            except TypeError:
-                proc = run_hidden(cmd, capture_output=True, timeout=DIRECT_URL_TIMEOUT_SEC)
+            proc = self._run_helper(cmd, DIRECT_URL_TIMEOUT_SEC, cancel_event)
         rc = int(getattr(proc, "returncode", 0) or 0)
         out = _decode_output(getattr(proc, "stdout", ""))
         err = _decode_output(getattr(proc, "stderr", ""))
@@ -246,7 +259,7 @@ class LiveCaptureManager:
             **runtime.subprocess_hidden_kwargs(),
         )
 
-    def _remux(self, ts_path: Path, mp4_path: Path) -> None:
+    def _remux(self, ts_path: Path, mp4_path: Path, cancel_event: threading.Event) -> None:
         ffmpeg = self._resolve_ffmpeg()
         cmd = [
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
@@ -258,17 +271,7 @@ class LiveCaptureManager:
         if self._remux_runner is not None:
             proc = self._remux_runner(cmd)
         else:
-            try:
-                proc = run_hidden(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=REMUX_TIMEOUT_SEC,
-                )
-            except TypeError:
-                proc = run_hidden(cmd, capture_output=True, timeout=REMUX_TIMEOUT_SEC)
+            proc = self._run_helper(cmd, REMUX_TIMEOUT_SEC, cancel_event)
         rc = int(getattr(proc, "returncode", 0) or 0) if proc is not None else 0
         if rc != 0:
             detail = " ".join(
@@ -379,7 +382,7 @@ class LiveCaptureManager:
                 "finished_at": rec.get("finished_at"),
                 "active": active,
                 "can_stop": active,
-                "can_cancel": active,
+                "can_cancel": active and not rec.get("committing", False),
             }
 
     def _get_raw(self, capture_id: str) -> dict[str, Any] | None:
@@ -414,6 +417,7 @@ class LiveCaptureManager:
         self._unlink_quiet(ts_path)
         if not keep_mp4:
             self._unlink_quiet(mp4_path)
+        message = sanitize_diagnostic_text(message)
         self._mark_finished(rec, "error", error=message)
         log.warning("Захват %s завершился ошибкой: %s", rec.get("capture_id"), message)
 
@@ -476,13 +480,19 @@ class LiveCaptureManager:
             )
             return
         try:
-            self._remux(ts_path, mp4_path)
+            self._remux(ts_path, mp4_path, rec["cancel_event"])
         except Exception as exc:
+            if rec["cancel_event"].is_set():
+                self._finish_cancelled(rec)
+                return
             self._finish_error(rec, f"Не удалось преобразовать .ts в .mp4: {exc}")
             return
-        if rec["cancel_event"].is_set():
-            self._finish_cancelled(rec)
-            return
+        with self._lock:
+            if rec["cancel_event"].is_set():
+                self._finish_cancelled(rec)
+                return
+            # После передачи файла в проект отмена больше не может удалять его исходник.
+            rec["committing"] = True
         try:
             project = self._make_project(rec, mp4_path)
         except Exception as exc:
@@ -513,9 +523,7 @@ class LiveCaptureManager:
                 self._finish_cancelled(rec)
                 return
             self._set_status(rec, "starting")
-            direct_url = self._resolve_direct_url(str(rec.get("live_url") or ""))
-            with self._lock:
-                rec["direct_url"] = direct_url
+            direct_url = self._resolve_direct_url(str(rec.get("live_url") or ""), rec["cancel_event"])
             if rec["cancel_event"].is_set():
                 self._finish_cancelled(rec)
                 return
@@ -535,10 +543,7 @@ class LiveCaptureManager:
                     self._stop_process(proc, graceful=False)
                     self._finish_cancelled(rec)
                     return
-                try:
-                    rc = proc.poll()
-                except Exception:
-                    rc = 0
+                rc = proc.poll()
                 if rc is not None:
                     if stop_req:
                         self._finalize(rec, early_stop=True)
@@ -556,8 +561,8 @@ class LiveCaptureManager:
                     return
                 self._sleep_for(self._poll_interval)
         except Exception as exc:
+            self._stop_process(proc, graceful=False)
             if rec["cancel_event"].is_set():
-                self._stop_process(proc, graceful=False)
                 self._finish_cancelled(rec)
             else:
                 log.exception("Ошибка захвата эфира %s", capture_id)
@@ -654,7 +659,6 @@ class LiveCaptureManager:
                 "finished_mono": None,
                 "ts_path": str(ts_path),
                 "mp4_path": str(mp4_path),
-                "direct_url": "",
                 "proc": None,
                 "stop_requested": False,
                 "cancel_event": threading.Event(),
@@ -732,7 +736,7 @@ class LiveCaptureManager:
             raise LiveCaptureNotFound("Захват не найден")
         with self._lock:
             status = str(rec.get("status") or "")
-            if status not in ACTIVE_STATUSES:
+            if status not in ACTIVE_STATUSES or rec.get("committing"):
                 if status == "cancelled":
                     return self._public(rec)
                 raise LiveCaptureConflict("Захват уже завершён и не может быть отменён")
@@ -758,7 +762,8 @@ class LiveCaptureManager:
         with self._lock:
             active = [r for r in self._captures.values() if r.get("status") in ACTIVE_STATUSES]
             for rec in active:
-                rec["cancel_event"].set()
+                if not rec.get("committing"):
+                    rec["cancel_event"].set()
             events = [(rec, rec["done_event"], rec.get("proc")) for rec in active]
         deadline = time.monotonic() + max(0.1, float(timeout))
         for _rec, ev, proc in events:
@@ -770,10 +775,10 @@ class LiveCaptureManager:
                 self._stop_process(proc, graceful=False)
             ev.wait(timeout=max(0.05, deadline - time.monotonic()))
         for rec, ev, _proc in events:
-            if not ev.is_set():
+            if not ev.is_set() and not rec.get("committing"):
                 self._finish_cancelled(rec)
                 ev.set()
-        threads = [rec.get("thread") for rec in self._captures.values()]
+        threads = [rec.get("thread") for rec in active]
         for task in threads:
             if task is not None and task.is_alive():
                 task.join(timeout=0.5)

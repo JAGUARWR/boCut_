@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 from core import runtime
+from core.fs_utils import safe_unlink
 
 PROJECT_ROOT = runtime.app_dir()
 
@@ -371,15 +372,7 @@ def cleanup_retention_parts(out_path: Path | str) -> None:
         p.with_name(f".{p.stem}.audio.part.wav"),
     ]
     for cand in candidates:
-        try:
-            cand.unlink(missing_ok=True)
-        except OSError:
-            pass
-    try:
-        for extra in p.parent.glob(f"{p.name}.*.part*"):
-            extra.unlink(missing_ok=True)
-    except OSError:
-        pass
+        safe_unlink(cand)
 
 
 # ----------------------------------------------------------- имена проектов
