@@ -6,6 +6,8 @@ import {
   isRetentionMode,
   normalizeHexColor,
   safeNum,
+  safeSubtitleMarginV,
+  safeHookYPct,
   subtitleOutlineShadow,
 } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
@@ -66,6 +68,7 @@ export const WysiwygPreview: React.FC<Props> = ({
     setPlaying(false);
     setCurrentTime(0);
     setDuration(0);
+    setShowLayers(!videoSrc);
   }, [videoSrc]);
 
   const scale = stageW / 1080; // Масштаб относительно логического кадра 1080x1920
@@ -96,8 +99,7 @@ export const WysiwygPreview: React.FC<Props> = ({
     const v = videoRef.current;
     if (!v || !videoSrc) return;
     if (v.paused) {
-      v.play();
-      setPlaying(true);
+      v.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
     } else {
       v.pause();
       setPlaying(false);
@@ -116,27 +118,35 @@ export const WysiwygPreview: React.FC<Props> = ({
   const outlineColor = normalizeHexColor(config.sub_outline_color, "#000000");
   const subOutlineShadow = subtitleOutlineShadow(outlineEnabled, outlineColor, 1.1);
 
+  const layout = {
+    webcamLocked: config.source_mode !== "movies" && Boolean(config.webcam_locked),
+    camPct: config.cam_pct,
+    hasRetention: config.retention_enabled !== false && isRetentionMode(config.crop_mode) &&
+      (hasRetentionSelection(config) || Boolean(previewRetention)),
+  };
   const subPosY =
     config.subtitle_y_pct == null
-      ? 1920 - config.sub_margin_v
+      ? 1920 - safeSubtitleMarginV(config.crop_mode, config.sub_margin_v, { ...layout, fontSize: config.sub_size })
       : Math.round((1920 * Math.max(10, Math.min(92, config.subtitle_y_pct))) / 100);
-  const subFontPx = Math.max(11, Math.round(config.sub_size * scale));
-  const hookFontPx = Math.max(11, Math.round(safeNum(config.hook_font_size ?? config.hook_size, 58) * scale));
+  const subFontPx = config.sub_size * scale;
+  const hookFontPx = safeNum(config.hook_font_size ?? config.hook_size, 58) * scale;
   const hookXPct = Math.max(10, Math.min(90, safeNum(config.hook_x_pct, 50)));
-  const hookYPct = Math.max(
+  const rawHookY = Math.max(
     8,
     Math.min(88, safeNum(config.hook_y_pct, (Math.max(0, Math.min(1600, safeNum(config.hook_y, 384))) / 1920) * 100))
   );
+  const hookYPct = safeHookYPct(config.crop_mode, rawHookY, {
+    ...layout, hookFontSize: config.hook_font_size ?? config.hook_size,
+  });
   const hookFontName = config.hook_font_name || "Montserrat ExtraBold, sans-serif";
   const hookTextColor = config.hook_text_color || config.hook_color || "#FFFFFF";
   const isFullRetentionMode = config.crop_mode === "full_retention";
-  const retentionMode = isRetentionMode(config.crop_mode);
+
   const retentionEnabled = config.retention_enabled !== false;
-  const retentionSelected = hasRetentionSelection(config);
+
   // Залипалка показывается только в поддерживающем режиме и только когда
   // она реально выбрана (или пользователь кликнул строку для превью).
-  const showRetention =
-    retentionEnabled && retentionMode && (retentionSelected || Boolean(previewRetention));
+  const showRetention = layout.hasRetention;
   const isFullRetention = isFullRetentionMode && showRetention;
   const retHeightPct = Math.max(35, Math.min(65, Math.round(safeNum(config.retention_height_pct, 50))));
   const retList = Array.isArray(assets?.retentions) ? assets.retentions : [];
@@ -204,10 +214,10 @@ export const WysiwygPreview: React.FC<Props> = ({
                 ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
                 : "bg-transparent border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5]"
             }`}
-            title="Safe Zone TikTok / Reels / Shorts"
+            title="Безопасная зона TikTok / Reels / Shorts"
           >
             <Shield className="w-3 h-3" />
-            Safe Zone
+            Границы
           </button>
         </div>
       </div>
@@ -219,7 +229,7 @@ export const WysiwygPreview: React.FC<Props> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={() => setDragTarget(null)}
           onPointerLeave={() => setDragTarget(null)}
-          className="relative h-full max-h-[600px] aspect-[9/16] rounded-2xl overflow-hidden bg-[#07080C] border border-white/[0.07] shadow-2xl select-none"
+          className="relative h-full max-w-full max-h-[min(600px,calc(var(--ui-vh)-250px))] aspect-[9/16] rounded-2xl overflow-hidden bg-[#07080C] border border-white/[0.07] shadow-2xl select-none"
         >
           {videoSrc ? (
             <video
@@ -235,9 +245,9 @@ export const WysiwygPreview: React.FC<Props> = ({
               (config.crop_mode === "split" ||
                 config.crop_mode === "webcam_retention" ||
                 config.crop_mode === "webcam_blur") &&
-              Boolean(config.webcam_locked);
+              layout.webcamLocked;
             const topPct = !isFullRetention && splitHasWebcam
-              ? Math.max(20, Math.min(60, config.cam_pct || 35))
+              ? Math.max(25, Math.min(50, config.cam_pct || 35))
               : 100 - retHeightPct;
             const botPct = 100 - topPct;
             return (
@@ -343,7 +353,7 @@ export const WysiwygPreview: React.FC<Props> = ({
                 ))}
               </div>
               <div className="absolute bottom-0 inset-x-0 h-[16%] bg-red-500/10 border-t border-dashed border-white/[0.07] flex items-start justify-center pt-1">
-                <span className="text-[12.5px] text-[#E57373]/80 uppercase tracking-wider">Описание / UI плеера</span>
+                <span className="text-[12.5px] text-[#E57373]/80 uppercase tracking-wider">Описание и кнопки</span>
               </div>
             </div>
           )}
@@ -364,7 +374,7 @@ export const WysiwygPreview: React.FC<Props> = ({
                 )}
 
               {/* Hook Layer */}
-              {config.hook_enabled && (
+              {config.hook_enabled && (!videoSrc || currentTime < (config.hook_duration_sec ?? 3.5)) && (
                 <div
                   onPointerDown={(e) => {
                     e.stopPropagation();
@@ -377,8 +387,10 @@ export const WysiwygPreview: React.FC<Props> = ({
                     fontSize: `${hookFontPx}px`,
                     color: hookTextColor,
                     fontFamily: hookFontName,
+                    textTransform: config.hook_uppercase ? "uppercase" : undefined,
+                    width: `${config.hook_max_width_pct ?? 84}%`,
                   }}
-                  className="absolute w-[88%] text-center font-extrabold leading-tight cursor-move px-2 py-0.5 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
+                  className="absolute text-center font-extrabold leading-tight cursor-move px-2 py-0.5 rounded border border-dashed border-transparent hover:border-white/[0.12] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
                 >
                   {config.hook_text || "ТЕКСТ ХУКА"}
                 </div>
@@ -496,7 +508,7 @@ export const WysiwygPreview: React.FC<Props> = ({
         className="w-full py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[13px] font-medium text-[#09090B] flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
       >
         <Zap className="w-3.5 h-3.5" />
-        {testRendering ? "Рендерю 5 сек в FFmpeg…" : "Тест-рендер (5 с)"}
+        {testRendering ? "Готовлю фрагмент на 5 секунд…" : "Собрать пробные 5 секунд"}
       </button>
 
       <BannerControls
