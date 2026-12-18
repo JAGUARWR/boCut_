@@ -266,5 +266,14 @@ class AuditServer(unittest.TestCase):
                 "Authorization: Bearer secret_header, X-API-Token: secret_api, "
                 "https://host/path?sig=secret_sig&token=secret_token http://user:secret_pass@host"
             )
-        self.assertIn("RuntimeError", stream.getvalue())
-        self.assertNotIn("secret", stream.getvalue())
+        output = stream.getvalue()
+        self.assertIn("RuntimeError", output)
+        for sensitive in (
+            "123456:secret_token_123",
+            "secret_header",
+            "secret_api",
+            "secret_sig",
+            "secret_token",
+            "secret_pass",
+        ):
+            self.assertNotIn(sensitive, output)
