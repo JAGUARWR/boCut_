@@ -1,4 +1,5 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useDialog } from "../hooks/useDialog";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Clock,
@@ -153,6 +154,7 @@ export const StreamersView: React.FC<Props> = ({
 
   // Edit modal
   const [editing, setEditing] = useState<Streamer | null>(null);
+  const dialogRef = useDialog(Boolean(editing), () => setEditing(null));
   const [editPresetId, setEditPresetId] = useState("__custom__");
   const [editClipCount, setEditClipCount] = useState(5);
   const [editCropMode, setEditCropMode] = useState<StudioConfig["crop_mode"]>("split");
@@ -234,13 +236,18 @@ export const StreamersView: React.FC<Props> = ({
   // Поллинг /api/live-capture раз в 2 секунды, пока открыт экран «Стримеры».
   useEffect(() => {
     let stopped = false;
+    let pending = false;
     const poll = async () => {
+      if (document.hidden || pending) return;
+      pending = true;
       try {
         const res = await api.liveCaptures();
         if (stopped) return;
         applyCaptures(res.captures || []);
       } catch {
         // Тихо пропускаем временные сбои поллинга, чтобы не мигать ошибкой.
+      } finally {
+        pending = false;
       }
     };
     void poll();
@@ -255,7 +262,7 @@ export const StreamersView: React.FC<Props> = ({
   const hasActiveCapture = captures.some((c) => isActiveCapture(c));
   useEffect(() => {
     if (!hasActiveCapture) return;
-    const timer = window.setInterval(() => setClockTick((v) => v + 1), 1000);
+    const timer = window.setInterval(() => { if (!document.hidden) setClockTick((v) => v + 1); }, 1000);
     return () => window.clearInterval(timer);
   }, [hasActiveCapture]);
 
@@ -1268,7 +1275,7 @@ export const StreamersView: React.FC<Props> = ({
           }}
         >
           <div
-            role="dialog"
+            ref={dialogRef} role="dialog"
             aria-modal="true"
             aria-label="Изменить настройки стримера"
             className="w-full max-w-2xl max-h-[calc(var(--ui-vh)-32px)] overflow-y-auto rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl"

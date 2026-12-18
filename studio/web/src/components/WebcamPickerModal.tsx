@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ClipboardPaste, Crosshair, ImageUp, Link2, Loader2, SkipForward, Wand2, X } from "lucide-react";
+import { useDialog } from "../hooks/useDialog";
 import { api } from "../api";
 import { getUiScale, UI_SCALE_EVENT } from "../utils/uiScale";
 
@@ -7,6 +8,7 @@ interface Props {
   open: boolean;
   source: string;
   projectId?: string;
+  initialTime?: number;
   initialRegion: [number, number, number, number];
   initialFrameUrl: string | null;
   onClose: () => void;
@@ -29,11 +31,14 @@ export const WebcamPickerModal: React.FC<Props> = ({
   open,
   source,
   projectId,
+  initialTime,
   initialRegion,
   initialFrameUrl,
   onClose,
   onApply,
 }) => {
+  const dialogRef = useDialog(open, onClose);
+  const generation = useRef(0);
   const [frameUrl, setFrameUrl] = useState<string | null>(initialFrameUrl);
   const [region, setRegion] = useState<[number, number, number, number]>(initialRegion);
   const [baseTime, setBaseTime] = useState<number | null>(null);
@@ -94,11 +99,18 @@ export const WebcamPickerModal: React.FC<Props> = ({
     }
   };
 
+  useEffect(() => () => {
+    generation.current++;
+    revokeObjectUrl();
+  }, [open, source, projectId]);
+
   const loadImageFile = (file: File, via: string) => {
     if (!file.type.startsWith("image/")) {
       setError("Выберите изображение (PNG, JPG или WebP).");
       return;
     }
+    generation.current++;
+    setLoading(false);
     revokeObjectUrl();
     const url = URL.createObjectURL(file);
     objectUrlRef.current = url;
@@ -115,7 +127,8 @@ export const WebcamPickerModal: React.FC<Props> = ({
     }
     setRegion(initialRegion);
     setFrameUrl(initialFrameUrl);
-    setBaseTime(null);
+    setLoading(false);
+    setBaseTime(initialTime ?? null);
     setError("");
     setAspectWarning("");
 
@@ -134,7 +147,9 @@ export const WebcamPickerModal: React.FC<Props> = ({
     } else {
       setStatus("Вставьте скриншот кадра (Ctrl+V), выберите файл или нажмите «Взять кадр из видео».");
     }
-  }, [open, source, projectId, initialFrameUrl, initialRegion]);
+    // A project refresh can replace initialRegion with an equivalent array
+    // while drawing. Reset only for a new frame or a new dialog.
+  }, [open, source, projectId, initialTime, initialFrameUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -175,6 +190,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
       return;
     }
     try {
+      const id = generation.current;
       const items = await navigator.clipboard.read();
       for (const item of items) {
         const imgType = item.types.find((t) => t.startsWith("image/"));
@@ -182,7 +198,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
           const blob = await item.getType(imgType);
           const ext = imgType.split("/")[1] || "png";
           const file = new File([blob], `clipboard.${ext}`, { type: imgType });
-          loadImageFile(file, "буфер обмена");
+          if (id === generation.current) loadImageFile(file, "буфер обмена");
           return;
         }
       }
@@ -281,52 +297,58 @@ export const WebcamPickerModal: React.FC<Props> = ({
 
   const handleFetchFromSource = async (timeSec?: number) => {
     if (!source.trim()) return;
+    const id = ++generation.current;
     setLoading(true);
     setError("");
     setAspectWarning("");
-    setStatus(timeSec != null ? `Получаю кадр на ${Math.round(timeSec / 60)}-й мин…` : "Получаю стоп-кадр по ссылке…");
+    setStatus(timeSec != null ? `Получаю кадр на ${Math.round(timeSec)} с…` : "Получаю стоп-кадр по ссылке…");
     try {
       const res = await api.grabWebcamFrame(source.trim(), timeSec, projectId);
+      if (id !== generation.current) return;
       revokeObjectUrl();
       setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
+      setBaseTime(timeSec ?? null);
       setStatus("Кадр готов. Обведите вебку мышью или нажмите «Авто-вебка».");
     } catch (e) {
+      if (id !== generation.current) return;
       setError((e as Error).message);
       setStatus("");
     } finally {
-      setLoading(false);
+      if (id === generation.current) setLoading(false);
     }
   };
 
   const handleNextFrame = async () => {
     if (!source.trim()) return;
     const nextT = baseTime == null ? 300 : baseTime + 300;
-    setBaseTime(nextT);
     await handleFetchFromSource(nextT);
   };
 
   const handleAutoDetect = async () => {
     if (!source.trim()) return;
+    const id = ++generation.current;
     setLoading(true);
     setError("");
-    setStatus("Ищу вебку на кадрах (OpenCV)…");
+    setStatus("Ищу вебку на кадрах…");
     try {
       const res = await api.autoDetectWebcam(source.trim(), baseTime ?? undefined, projectId);
+      if (id !== generation.current) return;
       if (res.frame_url) {
         revokeObjectUrl();
         setFrameUrl(`${res.frame_url}?t=${Date.now()}`);
       }
       if (res.found && res.bbox) {
         setRegion(res.bbox);
-        setStatus(`Вебка найдена (OpenCV): ${res.bbox.map((v) => v.toFixed(2)).join(", ")}`);
+        setStatus("Вебка найдена. Проверьте рамку и примените выбор.");
       } else {
         setStatus("Не найдена автоматически — загрузите скриншот (Ctrl+V) или обведите мышью.");
       }
     } catch (e) {
+      if (id !== generation.current) return;
       setError((e as Error).message);
       setStatus("");
     } finally {
-      setLoading(false);
+      if (id === generation.current) setLoading(false);
     }
   };
 
@@ -337,9 +359,14 @@ export const WebcamPickerModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Выделить вебку на кадре"
+        className="w-full max-w-4xl max-h-[calc(var(--ui-vh)-32px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
+        <div className="shrink-0 px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Crosshair className="w-4 h-4 text-[#F4F4F5]" />
             <span className="text-sm font-semibold text-white">Выделить вебку на кадре</span>
@@ -347,12 +374,14 @@ export const WebcamPickerModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Закрыть выбор вебки"
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333] transition"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        <div className="min-h-0 overflow-y-auto break-words">
         {/* Toolbar */}
         <div className="px-4 py-2.5 border-b border-white/[0.07] bg-[#10131C] flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -451,7 +480,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
             const f = e.dataTransfer.files?.[0];
             if (f) loadImageFile(f, "перетаскивание");
           }}
-          className={`p-4 bg-[#0B0D12] flex flex-col items-center justify-center min-h-[340px] transition ${
+          className={`p-4 bg-[#0B0D12] flex flex-col items-center justify-center min-h-0 transition ${
             dropActive ? "ring-2 ring-inset ring-white/30 bg-[#141720]" : ""
           }`}
         >
@@ -461,7 +490,8 @@ export const WebcamPickerModal: React.FC<Props> = ({
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
-              className="relative inline-block max-w-full max-h-[58vh] select-none cursor-crosshair rounded-lg overflow-hidden border border-[#2A3045]"
+              onPointerCancel={handlePointerUp}
+              className="relative inline-block max-w-full max-h-[clamp(200px,calc(var(--ui-vh)-320px),560px)] select-none cursor-crosshair rounded-lg overflow-hidden border border-[#2A3045]"
             >
               <img
                 ref={imgRef}
@@ -482,7 +512,8 @@ export const WebcamPickerModal: React.FC<Props> = ({
                   }
                   requestAnimationFrame(measureImageBox);
                 }}
-                className="block max-w-full max-h-[58vh] w-auto h-auto pointer-events-none"
+                onError={() => { setError("Не удалось открыть кадр. Выберите другой файл."); setFrameUrl(null); }}
+                className="block max-w-full max-h-[clamp(200px,calc(var(--ui-vh)-320px),560px)] w-auto h-auto pointer-events-none"
               />
               {/* Selected Webcam Box (movable + resizable) */}
               <div
@@ -552,7 +583,7 @@ export const WebcamPickerModal: React.FC<Props> = ({
           )}
 
           <div className="mt-3 w-full flex flex-wrap items-center justify-between gap-2 text-[13px]">
-            <span className={error ? "text-[#E57373]" : "text-slate-300"}>
+            <span role={error ? "alert" : "status"} className={error ? "text-[#E57373]" : "text-slate-300"}>
               {error || status || "Зажмите левую кнопку мыши и растяните рамку вокруг вебки."}
             </span>
             <span className="font-mono text-[13px] text-slate-400">
@@ -561,8 +592,10 @@ export const WebcamPickerModal: React.FC<Props> = ({
           </div>
         </div>
 
+        </div>
+
         {/* Footer */}
-        <div className="px-4 py-3 border-t border-white/[0.07] bg-[#111113] flex items-center justify-end gap-2">
+        <div className="shrink-0 px-4 py-3 border-t border-white/[0.07] bg-[#111113] flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}

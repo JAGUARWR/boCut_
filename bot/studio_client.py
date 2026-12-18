@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from utils.diagnostics import sanitize_diagnostic_text
 
 STUDIO_UNAVAILABLE_MESSAGE = (
     "Studio API недоступен — убедитесь, что boCut Studio запущена на ПК."
@@ -108,7 +111,7 @@ class StudioClient:
         kwargs: dict[str, Any] = {
             "timeout": self.timeout if timeout is None else float(timeout),
             "trust_env": False,
-            "follow_redirects": True,
+            "follow_redirects": False,
         }
         if self.transport is not None:
             kwargs["transport"] = self.transport
@@ -137,8 +140,8 @@ class StudioClient:
                 )
         except (httpx.RequestError, OSError, TimeoutError) as exc:
             raise StudioApiUnavailable(STUDIO_UNAVAILABLE_MESSAGE) from exc
-        if resp.status_code >= 400:
-            detail = _detail_from_response(resp)
+        if not resp.is_success:
+            detail = sanitize_diagnostic_text(_detail_from_response(resp).replace(self.token, "***"))[:400]
             if resp.status_code in (502, 503, 504):
                 raise StudioApiUnavailable(STUDIO_UNAVAILABLE_MESSAGE)
             message = f"Studio API {resp.status_code}"
@@ -147,8 +150,10 @@ class StudioClient:
             raise StudioApiError(message, status_code=resp.status_code)
         try:
             return resp.json()
-        except ValueError:
-            return {}
+        except ValueError as exc:
+            if resp.status_code == 204:
+                return {}
+            raise StudioApiError("Studio вернула некорректный ответ. Проверьте подключение к приложению.") from exc
 
     async def _request(
         self,
@@ -450,25 +455,31 @@ class StudioClient:
             raise StudioApiUnavailable(STUDIO_UNAVAILABLE_MESSAGE)
         cid = quote(str(clip_id), safe="")
         url = f"{self.base_url}/api/media/clip/{cid}"
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        partial = None
         try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
             with httpx.Client(**self._client_kwargs()) as client:
                 with client.stream("GET", url, headers=self._headers()) as resp:
-                    if resp.status_code >= 400:
+                    if not resp.is_success:
                         raise StudioApiError(
                             f"Studio API {resp.status_code}",
                             status_code=resp.status_code,
                         )
-                    with dest.open("wb") as fh:
+                    with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".part", delete=False) as fh:
+                        partial = Path(fh.name)
                         for chunk in resp.iter_bytes(1024 * 1024):
                             if chunk:
                                 fh.write(chunk)
-        except StudioApiError:
-            dest.unlink(missing_ok=True)
-            raise
-        except (httpx.RequestError, OSError, TimeoutError) as exc:
-            dest.unlink(missing_ok=True)
+                        if not fh.tell():
+                            raise StudioApiError("Studio вернула пустой файл клипа")
+            partial.replace(dest)
+        except (httpx.RequestError, TimeoutError) as exc:
             raise StudioApiUnavailable(STUDIO_UNAVAILABLE_MESSAGE) from exc
+        except OSError as exc:
+            raise StudioApiError("Не удалось сохранить файл клипа на диск") from exc
+        finally:
+            if partial is not None:
+                partial.unlink(missing_ok=True)
         return dest
 
     async def download_clip(self, clip_id: str, dest: Path) -> Path:

@@ -1,4 +1,5 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useDialog } from "../hooks/useDialog";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -101,6 +102,7 @@ export const BatchReelsModal: React.FC<Props> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const pollRef = useRef<number | null>(null);
+  const scheduleRequest = useRef(0);
 
   const clipMap = useMemo(() => {
     const m = new Map<string, Clip>();
@@ -138,6 +140,7 @@ export const BatchReelsModal: React.FC<Props> = ({
   };
 
   const refreshSchedule = async (idsToUse?: string[]) => {
+    const request = ++scheduleRequest.current;
     const targetIds = idsToUse ?? orderedIds;
     if (targetIds.length === 0) {
       setRows([]);
@@ -156,6 +159,7 @@ export const BatchReelsModal: React.FC<Props> = ({
         days: Number(days) || 4,
         active_hours_enabled: activeHoursEnabled,
       });
+      if (request !== scheduleRequest.current) return;
       setRows(
         (res.items || []).map((it) => ({
           clip_id: it.clip_id,
@@ -164,12 +168,14 @@ export const BatchReelsModal: React.FC<Props> = ({
         }))
       );
     } catch (e) {
-      setError((e as Error).message);
+      if (request === scheduleRequest.current) setError((e as Error).message);
     } finally {
-      setPreviewLoading(false);
+      if (request === scheduleRequest.current) setPreviewLoading(false);
     }
   };
 
+  // Project polling replaces clip objects even when the selection is unchanged.
+  const selectionKey = JSON.stringify(clips.map(c => c.id));
   useEffect(() => {
     if (!open) {
       if (pollRef.current) {
@@ -178,6 +184,7 @@ export const BatchReelsModal: React.FC<Props> = ({
       }
       return;
     }
+    if (job || submitting) return;
     const ids = clips.map((c) => c.id);
     setOrderedIds(ids);
     setStartInput(presetStartMinutes(30));
@@ -190,7 +197,7 @@ export const BatchReelsModal: React.FC<Props> = ({
       setRows([]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, clips]);
+  }, [open, selectionKey]);
 
   // Update captions when captionMode / template changes without losing adjusted times
   useEffect(() => {
@@ -207,28 +214,24 @@ export const BatchReelsModal: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       if (pollRef.current) window.clearInterval(pollRef.current);
+      pollRef.current = null;
+      scheduleRequest.current++;
     };
   }, []);
 
-  if (!open) return null;
-
-  const moveRow = (idx: number, delta: -1 | 1) => {
-    const nextIdx = idx + delta;
-    if (nextIdx < 0 || nextIdx >= orderedIds.length) return;
-    const nextIds = [...orderedIds];
-    const [item] = nextIds.splice(idx, 1);
-    nextIds.splice(nextIdx, 0, item);
-    setOrderedIds(nextIds);
-    void refreshSchedule(nextIds);
-  };
-
-  const startPolling = (jobId: string) => {
+  useEffect(() => {
+    if (!open || job?.status !== "running") return;
+    const jobId = job.job_id;
     if (pollRef.current) window.clearInterval(pollRef.current);
-    pollRef.current = window.setInterval(async () => {
+    let pending = false;
+    const timer = window.setInterval(async () => {
+      if (document.hidden || pending) return;
+      pending = true;
       try {
         const nextJob = await api.getBatchReels(jobId);
+        if (timer !== pollRef.current) return;
         setJob(nextJob);
-        onUpdated();
+        if (nextJob.status === "running") onUpdated();
         if (nextJob.status !== "running") {
           if (pollRef.current) {
             window.clearInterval(pollRef.current);
@@ -242,8 +245,28 @@ export const BatchReelsModal: React.FC<Props> = ({
         }
       } catch {
         // retry on next tick
+      } finally {
+        pending = false;
       }
     }, 1000);
+    pollRef.current = timer;
+    return () => {
+      window.clearInterval(timer);
+      pollRef.current = null;
+    };
+  }, [open, job?.job_id, job?.status]);
+
+  const dialogRef = useDialog(open, () => { if (!submitting) onClose(); });
+  if (!open) return null;
+
+  const moveRow = (idx: number, delta: -1 | 1) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= orderedIds.length) return;
+    const nextIds = [...orderedIds];
+    const [item] = nextIds.splice(idx, 1);
+    nextIds.splice(nextIdx, 0, item);
+    setOrderedIds(nextIds);
+    void refreshSchedule(nextIds);
   };
 
   const handleStartBatch = async () => {
@@ -277,9 +300,7 @@ export const BatchReelsModal: React.FC<Props> = ({
         force: !skipAlready,
       });
       setJob(created);
-      if (created.status === "running") {
-        startPolling(created.job_id);
-      } else {
+      if (created.status !== "running") {
         onUpdated(
           `✅ Завершено: ${created.done} запланировано, ${created.skipped} пропущено, ${created.failed} с ошибкой`
         );
@@ -309,23 +330,25 @@ export const BatchReelsModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80  flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Расписание публикаций" className="w-full max-w-4xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col max-h-[calc(var(--ui-vh)-32px)] overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <CalendarClock className="w-5 h-5 text-[#F4F4F5]" />
             <div>
               <h2 className="text-sm font-semibold text-white">
-                📸 Пакетная автозагрузка в Instagram Reels
+                Расписание публикаций в Instagram Reels
               </h2>
               <p className="text-[13px] text-slate-400">
-                Последовательная загрузка с отложенной публикацией по расписанию · YouTube Shorts и TikTok рекомендуется заливать вручную
+                Выберите аккаунт, порядок клипов и время публикации.
               </p>
             </div>
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
+            aria-label="Закрыть"
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333] transition"
           >
             <X className="w-4 h-4" />
@@ -776,6 +799,7 @@ export const BatchReelsModal: React.FC<Props> = ({
               <>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={onClose}
                   className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
                 >
@@ -784,7 +808,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                 {!job && (
                   <button
                     type="button"
-                    disabled={submitting || accounts.length === 0 || rows.length === 0}
+                    disabled={submitting || previewLoading || accounts.length === 0 || rows.length === 0}
                     onClick={handleStartBatch}
                     className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-semibold bg-white/[0.06] hover:bg-white/[0.06] text-white transition disabled:opacity-50"
                   >

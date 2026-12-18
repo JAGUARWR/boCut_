@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from core import downloader, network, paths, runtime, runtime_rules
+from utils.diagnostics import sanitize_diagnostic_text
 from utils.system_check import check_system
 
 
@@ -18,18 +19,33 @@ def _kill_orphaned_bocut_tools() -> int:
     """На Windows завершает осиротевшие ffmpeg.exe/yt-dlp.exe, запущенные из папки boCut."""
     if sys.platform != "win32":
         return 0
-    ps_script = (
-        "$killed = 0; "
-        "Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe' OR Name='yt-dlp.exe'\" "
-        "-ErrorAction SilentlyContinue | ForEach-Object { "
-        "$cmd = [string]$_.CommandLine; $exe = [string]$_.ExecutablePath; "
-        "if ($cmd -like '*boCut*' -or $exe -like '*boCut*' -or $cmd -like '*.narezka*' -or $exe -like '*.narezka*') { "
-        "try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop; $killed++ } catch {} "
-        "} }; Write-Output $killed"
-    )
+    # Match exact application executables only. A clip path can contain "boCut"
+    # even when another application owns FFmpeg. Never stop a live parent's child.
+    roots = (runtime.bundle_dir() / "bin", runtime.app_dir() / "tools", runtime.user_data_dir() / "bin")
+    tools = [str((root / name).resolve()) for root in roots for name in ("ffmpeg.exe", "yt-dlp.exe")]
+    ps_script = """
+        $killed = 0
+        $allowed = $env:BOCUT_REPAIR_TOOLS -split ';'
+        Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='yt-dlp.exe'" |
+          ForEach-Object {
+            if ($_.ExecutablePath -and $allowed -contains $_.ExecutablePath) {
+              try {
+                $child = Get-Process -Id $_.ProcessId -ErrorAction Stop
+                $parent = Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue
+                if (!$parent -and $child.Path -eq $_.ExecutablePath -and
+                    $child.StartTime -lt (Get-Date).AddSeconds(-15)) {
+                  $child.Kill()
+                  $killed++
+                }
+              } catch {}
+            }
+          }
+        Write-Output $killed
+    """
     try:
         res = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps_script],
+            env={**os.environ, "BOCUT_REPAIR_TOOLS": ";".join(tools)},
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -170,7 +186,7 @@ def run_system_repair(
             "id": "ytdlp",
             "label": "Обновление yt-dlp.exe",
             "ok": False,
-            "detail": f"Не удалось обновить: {str(exc)[:160]}",
+            "detail": f"Не удалось обновить: {sanitize_diagnostic_text(str(exc))[:160]}",
         }
     steps.append(step2)
     _notify(2, step2["label"], step2)
@@ -193,7 +209,7 @@ def run_system_repair(
             "id": "rules",
             "label": "Правила загрузки (runtime_rules.json)",
             "ok": False,
-            "detail": str(exc)[:160],
+            "detail": sanitize_diagnostic_text(str(exc))[:160],
         }
     steps.append(step3)
     _notify(3, step3["label"], step3)
@@ -217,6 +233,7 @@ def run_system_repair(
     _notify(5, "Проверка сети и локального прокси…")
     active_proxy = network.resolve_active_proxy(probe_local=True)
     yt_ok, yt_detail = network.test_youtube_reachability(active_proxy)
+    yt_detail = sanitize_diagnostic_text(str(yt_detail))
     proxy_label = network.mask_proxy_url(active_proxy) or "напрямую"
     step5 = {
         "id": "network",
@@ -250,7 +267,7 @@ def run_system_repair(
             "id": "hardware",
             "label": "FFmpeg и видеокодер",
             "ok": False,
-            "detail": str(exc)[:160],
+            "detail": sanitize_diagnostic_text(str(exc))[:160],
         }
     steps.append(step6)
     _notify(6, step6["label"], step6)
@@ -311,9 +328,13 @@ def start_system_repair(job_manager: Any) -> dict[str, Any]:
                 _REPAIR_STATE.update({
                     "running": False,
                     "ok": False,
-                    "error": str(exc)[:300] or exc.__class__.__name__,
+                    "error": sanitize_diagnostic_text(str(exc))[:300] or exc.__class__.__name__,
                     "current_step_label": "Ошибка",
                 })
 
-    threading.Thread(target=_worker, name="system-repair", daemon=True).start()
+    try:
+        threading.Thread(target=_worker, name="system-repair", daemon=True).start()
+    except RuntimeError as exc:
+        with _REPAIR_LOCK:
+            _REPAIR_STATE.update(running=False, ok=False, error=sanitize_diagnostic_text(str(exc))[:300])
     return get_repair_status()

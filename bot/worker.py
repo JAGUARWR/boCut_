@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import shutil
 import threading
 import time
@@ -30,6 +31,7 @@ from core.video_utils import (
 from core.video_utils import (
     target_video_kbps as target_video_kbps,  # noqa: PLC0414 - публичный реэкспорт для тестов/бота
 )
+from utils.diagnostics import sanitize_diagnostic_text
 from utils.system_check import PROJECT_ROOT, run_hidden
 
 log = logging.getLogger("bot.worker")
@@ -45,6 +47,8 @@ class Job:
     status_message_id: int | None = None
     total: int = 0
     sent: int = 0
+    failed: int = 0
+    last_error: str = ""
 
 
 class Worker:
@@ -94,7 +98,7 @@ class Worker:
                 await self._safe_edit(job, "⛔ Задача отменена.")
             except Exception as exc:
                 log.exception("Задача упала")
-                await self._safe_edit(job, f"❌ Ошибка: {exc}")
+                await self._safe_edit(job, f"❌ Ошибка: {sanitize_diagnostic_text(str(exc))[:500]}")
             finally:
                 self.current = None
                 self.queue.task_done()
@@ -188,11 +192,16 @@ class Worker:
                               if platforms else None),
             )
             job.sent += 1
-            clips_store.update_clip(clip_id, tg_chat_id=job.chat_id,
-                                    tg_message_id=msg.message_id)
+            try:
+                clips_store.update_clip(clip_id, tg_chat_id=job.chat_id, tg_message_id=msg.message_id)
+            except Exception:
+                log.exception("Клип отправлен, но не удалось записать ID сообщения")
         except Exception as exc:
             log.exception("Клип не отправлен")
-            await self._safe_edit(job, f"❌ Клип {meta['index'] + 1} не отправлен: {exc}")
+            job.failed += 1
+            job.last_error = sanitize_diagnostic_text(str(exc))[:300]
+            await self._safe_edit(job, f"❌ Клип {meta['index'] + 1} не отправлен: {job.last_error}")
+            return
         finally:
             if compressed:
                 send_path.unlink(missing_ok=True)
@@ -201,7 +210,7 @@ class Worker:
 
     def _compress(self, path: Path, duration: float) -> Path:
         # Сжатая копия - на диск хранения, оригинал клипа не трогаем.
-        out = paths.TEMP_DIR / (path.stem + "_tg.mp4")
+        out = paths.TEMP_DIR / (f"{path.stem}_tg_{secrets.token_hex(6)}.mp4")
         return compress_video_for_telegram(
             path,
             out,
@@ -210,6 +219,7 @@ class Worker:
             encoder=self.sysinfo.encoder,
             audio_bitrate="128k",
             min_bytes=10000,
+            max_bytes=int(self.cfg.max_upload_mb) * 1024 * 1024,
             timeout=max(120.0, duration * 6),
             run_fn=run_hidden,
         )
@@ -244,13 +254,21 @@ class Worker:
                     renderer=self.renderer,
                 )
 
-        result = await asyncio.to_thread(_run_locked)
-        for future in self._pending:
-            try:
-                await asyncio.wrap_future(future)
-            except Exception:
-                log.exception("Отправка клипа упала")
-        await self._safe_edit(job, f"✅ Готово: {len(result.paths)} клип(ов).")
+        try:
+            result = await asyncio.to_thread(_run_locked)
+        finally:
+            # Drain this job's uploads before the next job reuses the pending list.
+            for future in self._pending:
+                try:
+                    await asyncio.wrap_future(future)
+                except Exception as exc:
+                    job.failed += 1
+                    job.last_error = sanitize_diagnostic_text(str(exc))[:300]
+                    log.exception("Отправка клипа упала")
+        summary = f"Создано клипов: {len(result.paths)}. Отправлено: {job.sent}."
+        if job.failed:
+            summary = f"⚠️ {summary} Не отправлено: {job.failed}. {job.last_error}"
+        await self._safe_edit(job, summary)
         if self.cfg.auto_clean and result.temp_files:
             freed = await asyncio.to_thread(self._clean_files, result.temp_files)
             log.info("Автоочистка temp: %.1f МБ", freed)

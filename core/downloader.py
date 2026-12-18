@@ -15,12 +15,14 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
 from core import network, runtime, runtime_rules, source_cache, youtube_auth
+from core.fs_utils import safe_unlink
 from core.youtube_auth import (  # noqa: F401
     detect_installed_browsers,
     format_netscape_cookies,
@@ -382,6 +384,14 @@ _CHROMIUM_DPAPI_BROWSERS = frozenset({
 })
 
 
+def _log_url(url: str) -> str:
+    """Путь и параметры подписанных ссылок могут содержать ключи доступа."""
+    try:
+        return urllib.parse.urlsplit(url).hostname or "источник"
+    except ValueError:
+        return "источник"
+
+
 def _clean_ytdlp_error(raw: str, max_chars: int = 800) -> str:
     """Удаляет повторяющиеся подряд строки и дублирующиеся ERROR:-сообщения yt-dlp."""
     deduped: list[str] = []
@@ -401,6 +411,7 @@ def _clean_ytdlp_error(raw: str, max_chars: int = 800) -> str:
         deduped.append(s)
         prev_norm = norm
     text = "\n".join(deduped).strip()
+    text = re.sub(r"(?i)(?:https?|socks[45]h?)://[^\s]+", lambda m: _log_url(m[0]), text)
     if len(text) > max_chars:
         # Не режем первую строку с причиной по середине слова: сохраняем
         # ERROR:-строки целиком и добавляем хвост технического вывода.
@@ -874,6 +885,8 @@ def _run_ytdlp_cli(
     register_process: Callable[[subprocess.Popen], None] | None = None,
     unregister_process: Callable[[subprocess.Popen], None] | None = None,
 ) -> str:
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelled("Скачивание отменено пользователем")
     proc = subprocess.Popen(
         [ytdlp_exe, *args],
         stdout=subprocess.PIPE,
@@ -934,7 +947,9 @@ def _run_ytdlp_cli(
                 if slow_since is not None and (now - slow_since) > STALL_SECONDS:
                     runtime.kill_process_tree(proc)
                     raise StalledDownload(f"скорость ниже 45 КБ/с больше {STALL_SECONDS:.0f} с")
-                if not in_postprocess and (now - last_progress_t) > max(STALL_SECONDS, 60.0):
+                # Слияние длинного VOD может долго не печатать прогресс.
+                timeout = max(STALL_SECONDS, 1800.0 if in_postprocess else 60.0)
+                if (now - last_progress_t) > timeout:
                     runtime.kill_process_tree(proc)
                     raise StalledDownload("передача данных yt-dlp зависла (нет прогресса)")
                 continue
@@ -976,7 +991,8 @@ def _run_ytdlp_cli(
         rc = proc.wait()
         if cancel_event is not None and cancel_event.is_set():
             raise DownloadCancelled("Скачивание отменено пользователем")
-    except (DownloadCancelled, StalledDownload):
+    except BaseException:
+        # Включая ошибки внешних progress/status_cb: процесс не должен пережить задачу.
         runtime.kill_process_tree(proc)
         raise
     finally:
@@ -1214,8 +1230,8 @@ def download_video(
     if _is_twitch_vod_url(url) and _should_use_twitch_ffmpeg():
         options = _apply_hls_ffmpeg_downloader(options, ffmpeg_location)
     if options.get("proxy"):
-        log(f"Прокси: {options['proxy']}")
-    log(f"Скачивание: {url}")
+        log("Используется прокси")
+    log(f"Скачивание: {_log_url(url)}")
 
     def _do_download() -> Path:
         min_h = _min_expected_height(max_quality) if _is_youtube_url(url) else 0
@@ -1607,7 +1623,7 @@ def _base_options(ffmpeg_location: Path, outtmpl: str, log) -> dict:
         "concurrent_fragment_downloads": 8,
     })
     if options.get("proxy"):
-        log(f"Прокси: {options['proxy']}")
+        log("Используется прокси")
     return options
 
 
@@ -1760,7 +1776,7 @@ def download_audio(
     options["format"] = "ba[abr<=64]/ba[abr<=96]/ba/b[height<=360]/bestaudio/best"
     if _is_twitch_vod_url(url) and _should_use_twitch_ffmpeg():
         options = _apply_hls_ffmpeg_downloader(options, ffmpeg_location)
-    log(f"Скачивание только аудио (экономный режим): {url}")
+    log(f"Скачивание только аудио (экономный режим): {_log_url(url)}")
     try:
         _extract_with_retries(
             url, options, log, cancel_event, progress,
@@ -1774,7 +1790,7 @@ def download_audio(
     except Exception as exc:
         if not _is_twitch_vod_url(url):
             raise
-        log(f"Audio_Only на Twitch не прошёл ({str(exc)[:120]}) — скачиваю минимальный поток с аудио и извлекаю дорожку…")
+        log(f"Audio_Only на Twitch не прошёл ({_clean_ytdlp_error(str(exc), 120)}) — скачиваю минимальный поток с аудио и извлекаю дорожку…")
         for old_f in temp_dir.glob("audio.*"):
             old_f.unlink(missing_ok=True)
         fb_opts = _base_options(ffmpeg_location, str(temp_dir / "audio_src.%(ext)s"), log)
@@ -1793,31 +1809,35 @@ def download_audio(
         src_media = max(src_cands, key=lambda p: p.stat().st_size)
         out_m4a = temp_dir / "audio.m4a"
         ff_bin = _ffmpeg_bin(ffmpeg_location)
-        proc = subprocess.run(
-            [ff_bin, "-y", "-v", "error", "-i", str(src_media), "-vn", "-c:a", "copy", str(out_m4a)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=300,
-            **runtime.subprocess_hidden_kwargs(),
-        )
-        if proc.returncode != 0 or not out_m4a.is_file() or out_m4a.stat().st_size < 1024:
-            out_m4a.unlink(missing_ok=True)
+
+        def extract_audio(codec: list[str]) -> tuple[int, str]:
+            cmd = [ff_bin, "-y", "-nostdin", "-v", "error", "-i", str(src_media), "-vn",
+                   "-c:a", *codec, str(out_m4a)]
+            if cancel_event is not None or register_process is not None or unregister_process is not None:
+                return _run_ffmpeg_cancellable(
+                    cmd, timeout_sec=300, cancel_event=cancel_event,
+                    register_process=register_process, unregister_process=unregister_process,
+                )
             proc = subprocess.run(
-                [ff_bin, "-y", "-v", "error", "-i", str(src_media), "-vn", "-c:a", "aac", "-b:a", "128k", str(out_m4a)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=300,
-                **runtime.subprocess_hidden_kwargs(),
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=300, **runtime.subprocess_hidden_kwargs(),
             )
-        for sf in src_cands:
-            sf.unlink(missing_ok=True)
-        if proc.returncode != 0 or not out_m4a.is_file() or out_m4a.stat().st_size == 0:
-            raise RuntimeError(f"FFmpeg не смог извлечь аудио из Twitch VOD: {proc.stderr[:200]}") from exc
-        return out_m4a
+            return proc.returncode, proc.stderr
+
+        try:
+            rc, stderr = extract_audio(["copy"])
+            if rc != 0 or not out_m4a.is_file() or out_m4a.stat().st_size < 1024:
+                safe_unlink(out_m4a)
+                rc, stderr = extract_audio(["aac", "-b:a", "128k"])
+            if rc != 0 or not out_m4a.is_file() or out_m4a.stat().st_size == 0:
+                raise RuntimeError(f"FFmpeg не смог извлечь аудио из Twitch VOD: {stderr[:200]}") from exc
+            return out_m4a
+        except BaseException:
+            safe_unlink(out_m4a)
+            raise
+        finally:
+            for sf in src_cands:
+                safe_unlink(sf)
 
     candidates = [p for p in temp_dir.glob("audio.*")
                   if p.suffix not in (".part", ".ytdl")]

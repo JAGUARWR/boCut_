@@ -68,6 +68,7 @@ class TestCudaPreflight(unittest.TestCase):
             mock.patch.dict(transcriber._MODELS, {}, clear=True),
             mock.patch.object(transcriber, "_cuda_runtime_problem", return_value="cublas64_12.dll"),
             mock.patch.object(transcriber, "_extract_whisper_wav", return_value=None),
+            mock.patch("core.models_manager.resolve_bundled_whisper_dir", return_value="offline-fixture"),
             mock.patch("faster_whisper.WhisperModel", side_effect=fake_ctor),
         ):
             words = transcriber.transcribe_words(
@@ -93,6 +94,7 @@ class TestCudaPreflight(unittest.TestCase):
             mock.patch.dict(transcriber._MODELS, {}, clear=True),
             mock.patch.object(transcriber, "_cuda_runtime_problem", return_value=None),
             mock.patch.object(transcriber, "_extract_whisper_wav", return_value=None),
+            mock.patch("core.models_manager.resolve_bundled_whisper_dir", return_value="offline-fixture"),
             mock.patch("faster_whisper.WhisperModel", side_effect=fake_ctor),
         ):
             transcriber.transcribe_words("audio.wav", model_size="small", device="cuda", duration=30.0)

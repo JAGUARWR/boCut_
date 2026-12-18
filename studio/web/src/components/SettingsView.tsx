@@ -130,12 +130,13 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   };
 
   const hasDownloadingModels = Boolean(
-    modelBusyKey !== null || modelsInfo?.models.some((m) => m.status === "downloading")
+    modelBusyKey !== null || modelsInfo?.models?.some((m) => m.status === "downloading")
   );
 
   useEffect(() => {
     if (!hasDownloadingModels) return;
     const t = window.setInterval(() => {
+      if (document.hidden) return;
       api.getModels().then((m) => setModelsInfo(m)).catch(() => {});
     }, 800);
     return () => window.clearInterval(t);
@@ -144,6 +145,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   const startRepairPolling = useCallback(() => {
     stopRepairPolling();
     repairPollRef.current = window.setInterval(() => {
+      if (document.hidden) return;
       void api
         .repairStatus()
         .then(async (st) => {

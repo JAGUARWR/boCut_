@@ -183,12 +183,12 @@ export const api = {
     }
     return data as { ok: boolean; uploaded: BannerAsset; banners: BannerAsset[] };
   },
-  uploadClipOverlay: async (projectId: string, clipId: string, file: File) => {
+  uploadClipOverlay: async (projectId: string, clipId: string, file: File, draft = false) => {
     await initSession();
     const fd = new FormData();
     fd.append("file", file);
     const resp = await fetch(
-      `/api/projects/${encodeURIComponent(projectId)}/clips/${encodeURIComponent(clipId)}/overlay-image`,
+      `/api/projects/${encodeURIComponent(projectId)}/clips/${encodeURIComponent(clipId)}/overlay-image${draft ? "?draft=true" : ""}`,
       {
         method: "POST",
         credentials: "same-origin",

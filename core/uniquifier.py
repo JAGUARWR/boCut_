@@ -302,6 +302,23 @@ def _format_ass_time(seconds: float) -> str:
     return f"{hh}:{mm:02d}:{ss:02d}.{cs:02d}"
 
 
+def _adjust_karaoke(text: str, start: float, end: float, trim: float, speed: float) -> str:
+    r"""Метки \k в ASS задают длительности в сотых долях секунды внутри Dialogue."""
+    cursor = start
+    boundary = round(max(0.0, start - trim) * 100 / speed)
+
+    def adjust(match: re.Match[str]) -> str:
+        nonlocal cursor, boundary
+        cursor += int(match[1]) / 100
+        # Округляем границы, чтобы не накапливать ошибку от слова к слову.
+        new_boundary = round(max(0.0, min(cursor, end) - trim) * 100 / speed)
+        duration = new_boundary - boundary
+        boundary = new_boundary
+        return r"{\k" + str(duration) + "}"
+
+    return re.sub(r"\{\\k(\d+)\}", adjust, text)
+
+
 def adjust_ass_text(text: str, plan: UniquifyPlan | None) -> str:
     """Сдвигает/сжимает таймкоды Dialogue под trim_start и speed."""
     if plan is None or not plan.active or not text:
@@ -348,6 +365,8 @@ def adjust_ass_text(text: str, plan: UniquifyPlan | None) -> str:
                 continue
             parts[start_idx] = _format_ass_time(new_start)
             parts[end_idx] = _format_ass_time(new_end)
+            if len(parts) == 10 and r"{\k" in parts[9]:
+                parts[9] = _adjust_karaoke(parts[9], start, min(end, end_limit), trim, speed)
             out.append(f"{head}:{','.join(parts)}")
             continue
         out.append(line)

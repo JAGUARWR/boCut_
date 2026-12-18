@@ -1,4 +1,5 @@
-﻿import React, { useEffect } from "react";
+import { useDialog } from "../../hooks/useDialog";
+﻿import React from "react";
 import { X } from "lucide-react";
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -123,15 +124,7 @@ export const Drawer: React.FC<{
   title: string;
   children: React.ReactNode;
 }> = ({ open, onClose, title, children }) => {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
+  const dialogRef = useDialog(open, onClose);
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -140,7 +133,7 @@ export const Drawer: React.FC<{
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative z-10 w-full max-w-[360px] h-full bg-[#111113] border-l border-white/[0.07] flex flex-col overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} className="relative z-10 w-full max-w-[360px] h-full bg-[#111113] border-l border-white/[0.07] flex flex-col overflow-hidden">
         <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
           <span className="text-[13px] font-medium text-[#F4F4F5]">{title}</span>
           <button

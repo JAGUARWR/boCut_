@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 from pathlib import Path
@@ -163,7 +164,7 @@ def _as_int(value: Any, default: int | None) -> int | None:
     try:
         # "50.0" и 50.0 тоже принимаем: старые пресеты могли хранить float-строки.
         return int(float(str(value).strip()))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -171,7 +172,8 @@ def _as_float(value: Any, default: float | None) -> float | None:
     if value is None or isinstance(value, bool):
         return default
     try:
-        return float(str(value).strip())
+        parsed = float(str(value).strip())
+        return parsed if math.isfinite(parsed) else default
     except (TypeError, ValueError):
         return default
 

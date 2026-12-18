@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import secrets
 import shutil
 import threading
@@ -31,8 +30,9 @@ from core.downloader import DownloadCancelled
 from core.fs_utils import safe_unlink
 from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer, SplitSettings, render_clips, split_heights
-from studio.server.config_bridge import build_job_config, merge_studio_config
+from studio.server.config_bridge import RETENTION_KEYS, build_job_config, merge_studio_config
 from studio.server.db import StudioDB
+from utils.diagnostics import sanitize_diagnostic_text
 from utils.system_check import check_system, run_hidden
 
 log = logging.getLogger("studio.jobs")
@@ -82,13 +82,6 @@ def _project_work_dir(project_id: str, proj: dict | None = None) -> Path:
     return paths.TEMP_DIR / f"studio_{project_id}"
 
 
-_CRED_RE = re.compile(r"(https?|socks5h?)://[^:@\s]+:[^@\s]+@", re.IGNORECASE)
-
-
-def sanitize_diagnostic_text(text: str) -> str:
-    return _CRED_RE.sub(r"\1://***:***@", text or "")
-
-
 def write_last_error_log(
     project_id: str,
     title: str,
@@ -112,7 +105,7 @@ def write_last_error_log(
             f"---\n"
             f"{sanitize_diagnostic_text(tb_text).rstrip()}\n"
         )
-        err_path.write_text(body, encoding="utf-8")
+        err_path.write_text(sanitize_diagnostic_text(body), encoding="utf-8")
         return err_path
     except Exception:
         return None
@@ -369,7 +362,8 @@ class JobManager:
 
     def __init__(self, db: StudioDB) -> None:
         self.db = db
-        self._lock = threading.Lock()
+        # Приоритизация уже активного проекта вызывает get_queue_snapshot под _cond.
+        self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._stop_event = threading.Event()
         self._cancelled_tokens: set[tuple[str, int]] = set()
@@ -400,6 +394,7 @@ class JobManager:
 
     def _start_worker_thread(self) -> threading.Thread:
         t = threading.Thread(target=self._worker_loop, daemon=True, name="studio-proj")
+        self._worker = t
         t.start()
         return t
 
@@ -679,7 +674,7 @@ class JobManager:
 
     def _append_log(self, project_id: str, message: str) -> None:
         ts = time.strftime("%H:%M:%S")
-        line = f"[{ts}] {message}"
+        line = f"[{ts}] {sanitize_diagnostic_text(message)}"
         with self._lock:
             buf = self._logs.setdefault(project_id, deque(maxlen=150))
             buf.append(line)
@@ -945,33 +940,35 @@ class JobManager:
                 pid for pid, _ in self._pending_queue
                 if pid != active_id and not str(pid).startswith(("rr:", "sr:"))
             ]
+            # API показывает и очищает только ожидающие проекты. У рендеров
+            # клипов собственная отмена — нельзя тихо удалять их из очереди.
+            cleared_set = set(cleared_ids)
             for key in self._pending_queue:
-                if key[0] != active_id:
-                    ev = self._cancel_events.get(key)
+                if key[0] in cleared_set:
+                    ev = self._cancel_events.pop(key, None)
                     if ev is not None:
                         ev.set()
-                    self._batch_rerender_payloads.pop(key, None)
-                    self._single_rerender_payloads.pop(key, None)
-            self._pending_queue = [item for item in self._pending_queue if item[0] == active_id]
+                    self._resume_flags.pop(key, None)
+            self._pending_queue = [item for item in self._pending_queue if item[0] not in cleared_set]
+            all_queued_db = [
+                p["id"]
+                for p in self.db.list_projects()
+                if p["status"] == "queued" and p["id"] != active_id
+            ]
+            all_cleared = list(dict.fromkeys([*cleared_ids, *all_queued_db]))
+            for pid in all_cleared:
+                self.db.update_project(
+                    pid,
+                    status="cancelled",
+                    stage="Убрано из очереди",
+                    queue_order=0,
+                )
+            self.db.sync_queue_orders([])
             self._cond.notify_all()
 
         self._kill_targets(kill_evs, kill_renderers, kill_procs)
         self._ensure_worker_alive()
 
-        all_queued_db = [
-            p["id"]
-            for p in self.db.list_projects()
-            if p["status"] == "queued" and p["id"] != active_id
-        ]
-        all_cleared = list(dict.fromkeys([*cleared_ids, *all_queued_db]))
-        for pid in all_cleared:
-            self.db.update_project(
-                pid,
-                status="cancelled",
-                stage="Убрано из очереди",
-                queue_order=0,
-            )
-        self.db.sync_queue_orders([])
         log.info("[queue] clear_queue active=%s cleared=%d", active_id, len(all_cleared))
         return all_cleared
 
@@ -1203,6 +1200,9 @@ class JobManager:
         while not self._stop_event.is_set():
             try:
                 with self._cond:
+                    # После принудительной замены прежний поток больше не владеет очередью.
+                    if self._worker is not threading.current_thread():
+                        return
                     # Страховка: если слот остался от инвалидированного запуска,
                     # снимаем его до ожидания, иначе очередь уснёт навсегда.
                     if self._active_token is not None and self._run_tokens.get(self._active_token[0]) != self._active_token[1]:
@@ -1214,6 +1214,8 @@ class JobManager:
                         self._active_token = None
                         self._cond.notify_all()
                         self._cond.wait(timeout=0.5)
+                        if self._worker is not threading.current_thread():
+                            return
                     if self._stop_event.is_set():
                         break
                     key = self._pending_queue.pop(0)
@@ -1225,7 +1227,11 @@ class JobManager:
                     self._active_token = key
                     log.info("[queue] dequeue & slot_acquired project_id=%s token=%s remaining=%d", project_id, run_token, len(self._pending_queue))
                     self._cond.notify_all()
-                self.db.sync_queue_orders(snapshot)
+                try:
+                    self.db.sync_queue_orders(snapshot)
+                except Exception:
+                    # queue_order — метаданные UI, их сбой не должен терять уже извлечённую задачу.
+                    log.exception("Не удалось обновить порядок очереди")
                 try:
                     if batch_payload is not None:
                         real_pid = str(project_id).removeprefix("rr:")
@@ -1246,7 +1252,7 @@ class JobManager:
                                 project_id,
                                 status="error",
                                 stage="Ошибка",
-                                error_text=str(exc)[:600],
+                                error_text=sanitize_diagnostic_text(str(exc))[:600],
                                 queue_order=0,
                             )
                 finally:
@@ -1628,7 +1634,7 @@ class JobManager:
                     tb_text=tb_str,
                 )
                 self._append_log(project_id, f"Ошибка: {exc}")
-                err_msg = str(exc)[:600]
+                err_msg = sanitize_diagnostic_text(str(exc))[:600]
                 if isinstance(exc, _dl.YouTubeBotCheckError) or getattr(exc, "code", "") == "youtube_auth_required":
                     err_msg = f"[youtube_auth_required] {err_msg}"
                 self.db.update_project(project_id, status="error", stage="Ошибка", error_text=err_msg, queue_order=0)
@@ -1645,9 +1651,6 @@ class JobManager:
         clip = self.db.get_clip(clip_id)
         if not clip:
             raise KeyError("Клип не найден")
-        merged_overrides = dict(clip.get("overrides") or {})
-        if overrides:
-            merged_overrides.update(overrides)
         self._ensure_worker_alive()
         ev = threading.Event()
         rend = Renderer()
@@ -1669,7 +1672,7 @@ class JobManager:
             self._single_rerender_targets[clip_id] = (ev, rend)
             self._single_rerender_payloads[q_item] = (ev, rend)
             self._pending_queue.append(q_item)
-            updated = self.db.update_clip(clip_id, status=init_status, overrides=merged_overrides, error_text="")
+            updated = self.db.update_clip(clip_id, status=init_status, overrides_patch=overrides, error_text="")
             self._cond.notify_all()
         return updated
 
@@ -1688,12 +1691,14 @@ class JobManager:
                     kept.append(it)
             self._pending_queue = kept
             self._cond.notify_all()
-        clip = self.db.get_clip(clip_id)
-        if clip and clip.get("status") in ("rendering", "queued"):
-            mp4 = str(clip.get("mp4_path") or "").strip()
-            new_st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
-            return self.db.update_clip(clip_id, status=new_st, error_text="Перерендер отменён")
-        return clip
+            if self._active_project_id != sr_key:
+                self._single_rerender_targets.pop(clip_id, None)
+            clip = self.db.get_clip(clip_id)
+            if clip and clip.get("status") in ("rendering", "queued"):
+                mp4 = str(clip.get("mp4_path") or "").strip()
+                new_st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
+                return self.db.update_clip(clip_id, status=new_st, error_text="Перерендер отменён")
+            return clip
 
     def _do_rerender_clip(
         self,
@@ -1701,6 +1706,13 @@ class JobManager:
         cancel_event: threading.Event | None = None,
         renderer: Renderer | None = None,
     ) -> None:
+        def _set_status(**fields) -> None:
+            # Завершение старого запуска не должно снимать статус новой задачи.
+            with self._cond:
+                current = self._single_rerender_targets.get(clip_id)
+                if current is None or current[0] is cancel_event:
+                    self.db.update_clip(clip_id, **fields)
+
         clip: dict | None = None
         proj: dict | None = None
         try:
@@ -1709,7 +1721,7 @@ class JobManager:
                 return
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError("Перерендер отменён")
-            self.db.update_clip(clip_id, status="rendering", error_text="")
+            _set_status(status="rendering", error_text="")
             proj = self.db.get_project(clip["project_id"])
             if not proj:
                 raise RuntimeError("Проект клипа не найден")
@@ -1723,9 +1735,9 @@ class JobManager:
             with runtime.render_lock(
                 lock_dir=self.db.db_path.parent,
                 cancel_event=cancel_event,
-                on_wait=lambda: self.db.update_clip(clip_id, status="queued"),
+                on_wait=lambda: _set_status(status="queued"),
             ):
-                self.db.update_clip(clip_id, status="rendering", error_text="")
+                _set_status(status="rendering", error_text="")
                 self._rerender_single_clip_atomic(
                     proj,
                     clip,
@@ -1738,7 +1750,7 @@ class JobManager:
         except CancelledError:
             mp4 = str((clip or {}).get("mp4_path") or "").strip()
             st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
-            self.db.update_clip(clip_id, status=st, error_text="Перерендер отменён")
+            _set_status(status=st, error_text="Перерендер отменён")
         except Exception as exc:
             log.exception("Ошибка перерендера клипа %s", clip_id)
             write_last_error_log(
@@ -1748,23 +1760,21 @@ class JobManager:
                 mode="rerender",
                 tb_text=traceback.format_exc(),
             )
-            self.db.update_clip(clip_id, status="error", error_text=str(exc)[:500])
+            _set_status(status="error", error_text=sanitize_diagnostic_text(str(exc))[:500])
         finally:
-            try:
-                cur_clip = self.db.get_clip(clip_id)
-                if cur_clip and cur_clip.get("status") in ("rendering", "queued"):
-                    mp4 = str(cur_clip.get("mp4_path") or "").strip()
-                    st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
-                    self.db.update_clip(
-                        clip_id,
-                        status=st,
-                        error_text="" if st == "ready" else "Перерендер прерван",
-                    )
-            finally:
-                with self._cond:
-                    cur = self._single_rerender_targets.get(clip_id)
-                    if cur is not None and cur[0] is cancel_event:
-                        self._single_rerender_targets.pop(clip_id, None)
+            with self._cond:
+                cur = self._single_rerender_targets.get(clip_id)
+                if cur is None or cur[0] is cancel_event:
+                    self._single_rerender_targets.pop(clip_id, None)
+                    cur_clip = self.db.get_clip(clip_id)
+                    if cur_clip and cur_clip.get("status") in ("rendering", "queued"):
+                        mp4 = str(cur_clip.get("mp4_path") or "").strip()
+                        st = "ready" if (mp4 and Path(mp4).is_file()) else "error"
+                        self.db.update_clip(
+                            clip_id,
+                            status=st,
+                            error_text="" if st == "ready" else "Перерендер прерван",
+                        )
 
     def test_render_preview(
         self,
@@ -2389,9 +2399,10 @@ class JobManager:
         if config_overrides:
             merged_cfg.update(config_overrides)
         merged_ov = dict(clip.get("overrides") or {})
+        batch_patch = {}
         if config_overrides:
             for k in (
-                "crop_mode", "layout", "split", "webcam_region", "cam_top", "cam_pct", "separator", "sep_color",
+                "crop_mode", "layout", "split", "webcam_region", "webcam_locked", "cam_top", "cam_pct", "separator", "sep_color",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
                 "banner_key_mode", "banner_bg_mode", "banner_key_color",
                 "banner_key_similarity", "banner_key_blend",
@@ -2413,6 +2424,7 @@ class JobManager:
             ):
                 if k in config_overrides:
                     merged_ov.pop(k, None)
+                    batch_patch[k] = config_overrides[k]
 
         if not processor.has_video_stream(sysinfo.ffprobe, src_media):
             raise RuntimeError(
@@ -2610,12 +2622,11 @@ class JobManager:
                 progress=_on_rr_progress,
                 log=lambda m: self._append_log(proj["id"], m),
             )
-            if newly_computed:
-                clip_ov.update(newly_computed)
-                self.db.update_clip(clip["id"], overrides=clip_ov)
             if not rendered or not rendered[0].is_file() or rendered[0].stat().st_size <= 0:
                 raise RuntimeError("FFmpeg вернул пустой файл при перерендере")
             shutil.move(str(rendered[0]), str(tmp_target))
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Перерендер отменён")
             os.replace(tmp_target, target)
         except BaseException:
             tmp_target.unlink(missing_ok=True)
@@ -2625,13 +2636,17 @@ class JobManager:
 
         thumb_path = out_dir / "thumbs" / f"clip_{int(clip['index_num']) + 1:03d}.png"
         thumb = _make_thumb(sysinfo.ffmpeg, target, thumb_path, clip_dur)
-        self.db.update_clip(
-            clip["id"],
-            status="ready",
-            mp4_path=str(target),
-            thumb_path=thumb or clip.get("thumb_path", ""),
-            error_text="",
-        )
+        with self._cond:
+            current = self._single_rerender_targets.get(clip["id"])
+            status = {} if current and current[0] is not cancel_event else {"status": "ready", "error_text": ""}
+            self.db.update_clip(
+                clip["id"],
+                mp4_path=str(target),
+                thumb_path=thumb or clip.get("thumb_path", ""),
+                overrides_patch={**batch_patch, **newly_computed},
+                overrides_snapshot=clip_ov,
+                **status,
+            )
         self._append_log(
             proj["id"],
             f"Клип #{clip_no} готов за {time.monotonic() - rr_started:.1f} сек",
@@ -2669,6 +2684,8 @@ class JobManager:
             if was_queued:
                 st["status"] = "cancelled"
                 st["stage"] = "Отменено в очереди"
+                self._batch_rerender_renderers.pop(project_id, None)
+                self._batch_rerender_cancels.pop(project_id, None)
             else:
                 st["stage"] = "Отмена перерендера…"
             self._cond.notify_all()
@@ -2708,12 +2725,9 @@ class JobManager:
         clean_ov = {
             k: v
             for k, v in (overrides or {}).items()
-            if v is not None or k == "subtitle_y_pct"
+            if v is not None or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end")
+            or k in RETENTION_KEYS
         }
-        if clean_ov:
-            merged_cfg = dict(proj.get("config") or {})
-            merged_cfg.update(clean_ov)
-            self.db.update_project(project_id, config=merged_cfg)
 
         self._ensure_worker_alive()
         rr_key = f"rr:{project_id}"
@@ -2721,6 +2735,10 @@ class JobManager:
             cur = self._batch_rerender_jobs.get(project_id)
             if cur and cur.get("status") in ("queued", "running", "restoring"):
                 raise RuntimeError("Пакетный перерендер этого проекта уже выполняется")
+            if clean_ov:
+                merged_cfg = dict(proj.get("config") or {})
+                merged_cfg.update(clean_ov)
+                self.db.update_project(project_id, config=merged_cfg)
             ev = threading.Event()
             renderer = Renderer()
             busy_now = self._active_project_id is not None or bool(self._pending_queue)
@@ -2848,8 +2866,10 @@ class JobManager:
                 st = self._batch_rerender_jobs.get(project_id)
                 if st:
                     st["status"] = "cancelled" if ev.is_set() else "error"
-                    st["error_text"] = str(exc)[:400]
-                    st["stage"] = f"Ошибка перерендера: {str(exc)[:180]}"
+                    st["error_text"] = sanitize_diagnostic_text(str(exc))[:400]
+                    st["stage"] = f"Ошибка перерендера: {st['error_text'][:180]}"
         finally:
             with self._lock:
-                self._batch_rerender_renderers.pop(project_id, None)
+                if self._batch_rerender_cancels.get(project_id) is ev:
+                    self._batch_rerender_renderers.pop(project_id, None)
+                    self._batch_rerender_cancels.pop(project_id, None)

@@ -35,6 +35,7 @@ export const CudaCard: React.FC = () => {
   const startPolling = useCallback(() => {
     stopPolling();
     timer.current = window.setInterval(() => {
+      if (document.hidden) return;
       void load().then((res) => {
         if (res && !res.installing) {
           stopPolling();

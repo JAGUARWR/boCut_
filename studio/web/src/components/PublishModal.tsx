@@ -1,4 +1,5 @@
-﻿import React, { useEffect, useState } from "react";
+import { useDialog } from "../hooks/useDialog";
+import React, { useEffect, useState } from "react";
 import { CalendarClock, CheckCircle2, Loader2, RefreshCw, Send, Sparkles, X } from "lucide-react";
 import { api } from "../api";
 import type { Clip, ZernioAccount } from "../types";
@@ -73,6 +74,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
     loadAccounts(false);
   }, [clip]);
 
+  const dialogRef = useDialog(Boolean(clip), () => { if (!submitting) onClose(); });
   if (!clip) return null;
 
   const handleGenerateCaption = async () => {
@@ -137,7 +139,7 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75  flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Публикация клипа" className="w-full max-w-xl max-h-[calc(var(--ui-vh)-32px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -149,13 +151,14 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
           <button
             type="button"
             onClick={onClose}
+            aria-label="Закрыть"
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333] transition"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-4 space-y-3.5 max-h-[75vh] overflow-y-auto">
+        <div className="p-4 space-y-3.5 min-h-0 overflow-y-auto">
           {/* Instagram Account */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">

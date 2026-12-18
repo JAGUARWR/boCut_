@@ -36,6 +36,10 @@ for _stream in (sys.stdout, sys.stderr):
 
 FORBIDDEN_NAMES = {
     ".env",
+    "agent_report.txt",
+    "studio.db",
+    "studio.db-wal",
+    "studio.db-shm",
     "youtube_cookies.txt",
     "config.local.json",
     "bot_last_settings.json",
@@ -46,7 +50,7 @@ FORBIDDEN_NAMES = {
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".gif"}
 TEXT_EXTS = {
     ".py", ".ps1", ".cmd", ".bat", ".toml", ".txt", ".md", ".json", ".ts", ".tsx",
-    ".js", ".jsx", ".html", ".css", ".yml", ".yaml", ".iss", ".cfg", ".ini", ".sh",
+    ".js", ".jsx", ".cjs", ".html", ".css", ".yml", ".yaml", ".iss", ".spec", ".env", ".example", ".psm1", ".cfg", ".ini", ".sh",
 }
 SECRET_PATTERNS = [
     ("OpenAI/DashScope key", re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}")),
@@ -104,17 +108,27 @@ BINARY_SIZE_LIMIT = 2 * 1024 * 1024
 BINARY_ALLOW_PREFIXES = ("assets/fonts/", "assets/models/", "studio/web/dist/")
 
 
+_GIT_ENV_OVERRIDES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX",
+)
+
+
+def _clean_git_env() -> dict[str, str]:
+    """Убирает унаследованные GIT_* override, чтобы ls-files всегда смотрел REPO_ROOT."""
+    env = os.environ.copy()
+    for key in _GIT_ENV_OVERRIDES:
+        env.pop(key, None)
+    return env
+
+
 def export_files() -> list[Path]:
     out = subprocess.run(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
-        cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=str(REPO_ROOT), env=_clean_git_env(), capture_output=True, check=True,
     ).stdout
-    files = []
-    for line in out.splitlines():
-        line = line.strip()
-        if line:
-            files.append(REPO_ROOT / line)
-    return files
+    # Git quotes Cyrillic names without -z. Preserve whitespace in valid names.
+    return [REPO_ROOT / name.decode("utf-8") for name in out.split(b"\0") if name]
 
 
 def export_files_from_dir(directory: Path) -> list[Path]:
@@ -168,20 +182,20 @@ def check_personal_paths(rel: str, text: str, violations: list[str]) -> None:
                 continue
             if not marker_re.search(line):
                 continue
-            violations.append(f"ПУТЬ ЭТОЙ МАШИНЫ в {rel}:{line_no}: {line.strip()[:90]}")
+            violations.append(f"ПУТЬ ЭТОЙ МАШИНЫ в {rel}:{line_no}")
             matched_private_marker = True
             break
         if matched_private_marker:
             continue
         if private_re.search(line):
-            violations.append(f"ЛИЧНЫЙ ПУТЬ РАЗРАБОТЧИКА в {rel}:{line_no}: {line.strip()[:90]}")
+            violations.append(f"ЛИЧНЫЙ ПУТЬ РАЗРАБОТЧИКА в {rel}:{line_no}")
             continue
         if is_test:
             continue
         for m in abs_matches:
             if _is_allowed_abs_path(m.group(0)):
                 continue
-            violations.append(f"АБСОЛЮТНЫЙ ПУТЬ WINDOWS в {rel}:{line_no}: {m.group(0)[:70]}")
+            violations.append(f"АБСОЛЮТНЫЙ ПУТЬ WINDOWS в {rel}:{line_no}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -221,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
             violations.append(f"ЗАПРЕЩЁННЫЙ СИМЛИНК (symlink): {rel} -> {target[:160]}")
             continue
         name = path.name.lower()
-        if name in FORBIDDEN_NAMES:
+        if name in FORBIDDEN_NAMES or (name.startswith(".env.") and name != ".env.example"):
             violations.append(f"ЗАПРЕЩЁННЫЙ ФАЙЛ: {rel}")
             continue
         if rel.startswith("assets/banners/") and path.suffix.lower() in VIDEO_EXTS:
@@ -236,16 +250,15 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
-                text = ""
+                violations.append(f"ОШИБКА ЧТЕНИЯ: {rel}")
+                continue
             if text:
                 check_personal_paths(rel, text, violations)
             if not is_test and text:
                 for label, pattern in SECRET_PATTERNS:
                     for m in pattern.finditer(text):
                         line_no = text.count("\n", 0, m.start()) + 1
-                        snippet = m.group(0)
-                        masked = snippet[:6] + "…" + snippet[-4:] if len(snippet) > 12 else snippet
-                        violations.append(f"СЕКРЕТ ({label}) в {rel}:{line_no}: {masked}")
+                        violations.append(f"СЕКРЕТ ({label}) в {rel}:{line_no}")
 
         # Крупные бинарники/артефакты: шрифты, onnx-модели и фронтенд-dist разрешены.
         if path.is_file() and not rel.startswith(BINARY_ALLOW_PREFIXES):

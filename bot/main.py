@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from bot.config import BotConfigError, load_bot_config
 from core import paths, runtime
 from core.downloader import _system_proxy
+from utils.diagnostics import SafeFormatter, sanitize_diagnostic_text
 from utils.system_check import SystemCheckError, check_system
 
 BOT_DESCRIPTION = (
@@ -46,7 +47,7 @@ async def set_bot_descriptions(bot) -> None:
 def _setup_logging() -> None:
     logs = runtime.logs_dir()
     logs.mkdir(parents=True, exist_ok=True)
-    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    formatter = SafeFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     file_handler = RotatingFileHandler(
         logs / "bot.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")
     file_handler.setFormatter(formatter)
@@ -70,7 +71,7 @@ async def handle_bot_error(event) -> bool:
         )
     else:
         logger.error("Необработанная ошибка Telegram-бота без exception")
-    reason = " ".join(str(exception or "").split())[:180]
+    reason = " ".join(sanitize_diagnostic_text(str(exception or "")).split())[:180]
     if not reason and exception is not None:
         reason = type(exception).__name__
     if not reason:
@@ -122,7 +123,7 @@ async def _amain() -> None:
     # как и у YouTube; aiohttp сам системный прокси Windows не читает.
     proxy = _system_proxy()
     if proxy:
-        logging.getLogger("bot").info("Telegram через прокси: %s", proxy)
+        logging.getLogger("bot").info("Telegram через прокси: %s", sanitize_diagnostic_text(proxy))
         session = AiohttpSession(timeout=300, proxy=proxy)
     else:
         session = AiohttpSession(timeout=300)
@@ -150,8 +151,12 @@ async def _amain() -> None:
     try:
         await dp.start_polling(bot)
     finally:
+        worker.cancel_current()
         worker_task.cancel()
-        await bot.session.close()
+        try:
+            await asyncio.gather(worker_task, return_exceptions=True)
+        finally:
+            await bot.session.close()
 
 
 def main() -> None:

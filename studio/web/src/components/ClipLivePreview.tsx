@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
+import { karaokeLayout, overlayBox, webcamBox } from "../utils/clipPreview";
 import { authHeaders } from "../api";
 import type { AssetsInfo, StudioConfig } from "../types";
 import {
-  estimateTextBlockHeight,
+  splitHeights,
   hasRetentionSelection,
   isRetentionMode,
   normalizeHexColor,
@@ -23,6 +24,7 @@ interface Props {
   videoUrl?: string | null;
   videoRef?: React.RefObject<HTMLVideoElement>;
   onVideoTimeUpdate?: () => void;
+  onVideoLoaded?: () => void;
   onVideoEnded?: () => void;
   isReadyClipVideo?: boolean;
   liveSubtitleWords?: { word: string; active?: boolean; censored?: boolean }[] | null;
@@ -52,6 +54,7 @@ export const ClipLivePreview: React.FC<Props> = ({
   videoUrl,
   videoRef,
   onVideoTimeUpdate,
+  onVideoLoaded,
   onVideoEnded,
   isReadyClipVideo = false,
   liveSubtitleWords,
@@ -61,6 +64,8 @@ export const ClipLivePreview: React.FC<Props> = ({
   onOverlayPositionChange,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const [overlaySize, setOverlaySize] = useState<{ src: string; width: number; height: number }>();
+  const [videoAspect, setVideoAspect] = useState(16 / 9);
   const [draggingBadge, setDraggingBadge] = useState(false);
   const [draggingBanner, setDraggingBanner] = useState(false);
   const [draggingHook, setDraggingHook] = useState(false);
@@ -87,9 +92,6 @@ export const ClipLivePreview: React.FC<Props> = ({
   const retentionMode = isRetentionMode(config.crop_mode);
   const retentionEnabled = config.retention_enabled !== false;
   const hasRetention = retentionEnabled && retentionMode && hasRetentionSelection(config);
-  const retention = hasRetention
-    ? (assets?.retention_presets || []).find((r) => r.id === config.retention_preset)
-    : undefined;
   const isFullRetention = config.crop_mode === "full_retention" && hasRetention;
   const retHeightPct = Math.max(35, Math.min(65, Math.round(safeNum(config.retention_height_pct, 50))));
   const retList = Array.isArray(assets?.retentions) ? assets.retentions : [];
@@ -124,20 +126,14 @@ export const ClipLivePreview: React.FC<Props> = ({
   // Верхняя зона — реальная вебка только если её выбрали/нашли. Иначе
   // показываем полный кадр, как его рендерит FFmpeg (без кропа в угол).
   const splitHasWebcam = isSplitCam && Boolean(config.webcam_locked);
-  const camCropStyle = (() => {
-    const reg = config.webcam_region;
-    if (!splitHasWebcam || !Array.isArray(reg) || reg.length !== 4) return undefined;
-    const [x, y, w, h] = reg.map(Number);
-    if (!(w > 0) || !(h > 0)) return undefined;
-    return {
-      position: "absolute" as const,
-      width: `${100 / w}%`,
-      height: `${100 / h}%`,
-      left: `${-(x / w) * 100}%`,
-      top: `${-(y / h) * 100}%`,
-      objectFit: "cover" as const,
-    };
-  })();
+  const camHeight = splitHeights(config.cam_pct)[0];
+  const camPct = camHeight / 1920 * 100;
+  const blurWebcam = config.crop_mode === "webcam_blur" ||
+    (config.crop_mode === "webcam_retention" && !hasRetention);
+  const region = config.webcam_region;
+  const camCropStyle = splitHasWebcam && region?.[2] > 0 && region?.[3] > 0
+    ? webcamBox(region, videoAspect, 1080 / (blurWebcam ? 1200 : camHeight), blurWebcam)
+    : undefined;
 
   const subFontSize = Number(config.sub_size || (config.sub_style === "Караоке" ? 96 : 72));
   const baseMarginV = Math.max(40, Math.min(1800, Number(config.sub_margin_v ?? 400)));
@@ -148,10 +144,12 @@ export const ClipLivePreview: React.FC<Props> = ({
     hasRetention,
     fontSize: subFontSize,
   });
-  const previewFontPx = Math.max(
-    9,
-    Math.min(48, Math.round((Number(config.sub_size || 96) / 1080) * (compact ? 210 : 260)))
-  );
+  // Container units track the actual width under UI zoom and compact layouts.
+  const karaokeTokens = config.sub_style === "Караоке"
+    ? (liveSubtitleWords || []).map(w => w.censored ? "***" : config.sub_caps ? w.word.toUpperCase() : w.word)
+    : [];
+  const karaoke = karaokeLayout(karaokeTokens, subFontSize);
+  const previewFont = `${karaoke.size * 100 / 1080}cqw`;
 
   const sampleWords = config.sub_caps
     ? ["ЭТО", "ЛУЧШИЙ", "МОМЕНТ"]
@@ -430,14 +428,15 @@ export const ClipLivePreview: React.FC<Props> = ({
     hasRetention,
     hookFontSize: hookBaseFont,
   });
-  const hookFontPx = Math.max(10, Math.round((safeNum(config.hook_font_size ?? config.hook_size, 58) / 1080) * (compact ? 210 : 260)));
+  const hookFont = `${safeNum(hookBaseFont, 58) * 100 / 1080}cqw`;
+  const hookVisible = previewTimeSec == null || previewTimeSec < safeNum(config.hook_duration_sec, 3.5);
   const hookBgStyle = config.hook_bg_style || "dark_box";
   const hookBgOpacity = Math.max(0, Math.min(1, safeNum(config.hook_bg_opacity, 0.75)));
   const hookMaxWidthPct = Math.max(50, Math.min(96, safeNum(config.hook_max_width_pct, 84)));
   const hookDisplayRaw =
     (sampleHookText && sampleHookText.trim()) ||
     config.hook_text?.trim() ||
-    "Почему этот момент все пересматривают?";
+    (previewTimeSec == null ? "Почему этот момент все пересматривают?" : "");
   const hookDisplayText = config.hook_uppercase ? hookDisplayRaw.toUpperCase() : hookDisplayRaw;
 
   const updateHookFromPointer = (clientX: number, clientY: number) => {
@@ -454,9 +453,7 @@ export const ClipLivePreview: React.FC<Props> = ({
   };
 
   // Позиция субтитров: ручная (subtitle_y_pct) или авто по MarginV текущей раскладки.
-  // Для ASS с an2 центр текстового блока = H - MarginV - blockHeight/2.
-  const subBlockH = estimateTextBlockHeight(subFontSize, 2);
-  const autoSubPct = Math.max(6, Math.min(92, ((1920 - marginV - subBlockH / 2) / 1920) * 100));
+  const autoSubPct = (1920 - marginV) / 1920 * 100;
   const subtitleYPct =
     config.subtitle_y_pct == null
       ? autoSubPct
@@ -477,6 +474,9 @@ export const ClipLivePreview: React.FC<Props> = ({
   const overlayX = Math.max(0, Math.min(1, safeNum(config.overlay_x, 0.5)));
   const overlayY = Math.max(0, Math.min(1, safeNum(config.overlay_y, 0.65)));
   const overlayScale = Math.max(0.1, Math.min(1, safeNum(config.overlay_scale, 0.65)));
+  const overlayStyle = overlaySize && overlaySize.src === overlayImageUrl
+    ? overlayBox(overlaySize.width, overlaySize.height, overlayX, overlayY, overlayScale)
+    : { opacity: 0 };
   const overlayStart = config.overlay_start ?? null;
   const overlayEnd = config.overlay_end ?? null;
   const overlayTimeVisible =
@@ -556,6 +556,7 @@ export const ClipLivePreview: React.FC<Props> = ({
           setDraggingOverlay(false);
         }}
         style={{
+          containerType: "inline-size",
           width: compact
             ? "clamp(150px, calc((var(--ui-vh) - 220px) * 0.5625), 210px)"
             : "clamp(170px, calc((var(--ui-vh) - 250px) * 0.5625), 260px)",
@@ -563,7 +564,16 @@ export const ClipLivePreview: React.FC<Props> = ({
         className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-[#09090B] border border-white/[0.1] select-none shrink-0"
       >
         {/* Основной кадр */}
-        <div className="absolute inset-0 z-0 flex flex-col">
+        <div
+          className="absolute inset-0 z-0 flex flex-col"
+          onLoadedMetadataCapture={(event) => {
+            const video = event.target;
+            if (video instanceof HTMLVideoElement && video === videoRef?.current && video.videoHeight) {
+              setVideoAspect(video.videoWidth / video.videoHeight);
+              onVideoLoaded?.();
+            }
+          }}
+        >
           {videoUrl && isReadyClipVideo ? (
             <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden">
               <video
@@ -644,10 +654,10 @@ export const ClipLivePreview: React.FC<Props> = ({
                 )}
               </div>
             </>
-          ) : config.crop_mode === "split" && !hasRetention && Boolean(config.webcam_locked) ? (
+          ) : config.crop_mode === "split" && !hasRetention && splitHasWebcam ? (
             <>
               <div
-                style={{ height: `${Math.max(20, Math.min(60, config.cam_pct || 35))}%` }}
+                style={{ height: `${camPct}%` }}
                 className={`${
                   config.cam_top ? "order-1" : "order-2"
                 } relative bg-[#1D222D] flex items-center justify-center border-white/10 overflow-hidden ${
@@ -675,7 +685,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                   </div>
                 )}
                 <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/50 text-[12.5px] text-[#9CA3AF] tabular-nums">
-                  {config.cam_pct || 35}%
+                  {Math.round(camPct)}%
                 </span>
               </div>
               <div
@@ -718,7 +728,7 @@ export const ClipLivePreview: React.FC<Props> = ({
             </>
           ) : hasRetention ? (() => {
             const topPct = splitHasWebcam
-              ? Math.max(20, Math.min(60, config.cam_pct || 35))
+              ? camPct
               : 100 - retHeightPct;
             const botPct = 100 - topPct;
             return (
@@ -758,7 +768,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                         : config.source_mode === "movies"
                         ? "Фильм (без чёрных полос)"
                         : config.crop_mode === "auto"
-                        ? "Умный кроп (лицо)"
+                        ? "Слежение за лицом"
                         : config.crop_mode === "blur"
                         ? "16:9 на размытом фоне"
                         : "Основное видео"}
@@ -771,10 +781,13 @@ export const ClipLivePreview: React.FC<Props> = ({
                 style={{ height: `${botPct}%` }}
                 className="relative bg-[#0A0C10] flex items-center justify-center overflow-hidden"
               >
-                {config.retention_preset && (
+                {retVideoUrl ? (
+                  <video key={retVideoUrl} src={retVideoUrl} muted loop autoPlay playsInline
+                    className="w-full h-full object-contain" />
+                ) : retPresetId && (
                   <div className="absolute inset-0">
                     <RetentionLiveCanvas
-                      preset={config.retention_preset}
+                      preset={retPresetId}
                       aspect="half"
                       seed={42}
                       showControls={false}
@@ -783,66 +796,45 @@ export const ClipLivePreview: React.FC<Props> = ({
                   </div>
                 )}
                 <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[12.5px] text-[#D1D5DB] tabular-nums">
-                  {botPct}%
+                  {Math.round(botPct)}%
                 </span>
                 <div className="absolute inset-x-2 bottom-2 px-2 py-1 rounded bg-black/65 text-[12.5px] text-[#E5E7EB] text-center truncate">
-                  Залипалка: {retention?.name || config.retention_preset}
+                  Залипалка: {retPreset?.name || retKey}
                 </div>
               </div>
             </>
             );
-          })() : config.crop_mode === "webcam_retention" ? (
-            <div className="flex-1 flex flex-col">
-              <div
-                style={{ height: `${Math.max(20, Math.min(60, config.cam_pct || 35))}%` }}
-                className="relative bg-[#161922] border-b border-white/10 overflow-hidden flex items-center justify-center"
-              >
-                {videoUrl && splitHasWebcam && camCropStyle ? (
-                  <div className="absolute inset-0 overflow-hidden">
-                    <video src={videoUrl} muted playsInline style={camCropStyle} className="pointer-events-none" />
-                  </div>
-                ) : (
-                  <span className="text-[13px] text-[#D1D5DB]">Вебка</span>
-                )}
-              </div>
-              <div className="flex-1 bg-[#0A0C10] flex items-center justify-center text-center px-3">
-                <span className="text-[12.5px] text-[#9CA3AF]">Выберите залипалку на шаге 2</span>
-              </div>
-            </div>
-          ) : config.crop_mode === "webcam_blur" ? (
+          })() : blurWebcam && camCropStyle ? (
             <div className="flex-1 relative bg-[#0B0D12] overflow-hidden">
               {videoUrl ? (
                 <>
                   <video
+                    ref={camVideoRef}
                     src={videoUrl}
                     muted
                     playsInline
                     aria-hidden="true"
-                    className="absolute inset-0 w-full h-full object-cover blur-2xl brightness-75 scale-110 pointer-events-none"
+                    style={webcamBox(region, videoAspect, 1080 / 1920)}
+                    className="blur-xl brightness-75 pointer-events-none"
+                    onLoadedMetadata={event => {
+                      if (videoRef?.current) event.currentTarget.currentTime = videoRef.current.currentTime;
+                    }}
                   />
                   <div className="absolute inset-0 flex items-center justify-center">
-                    <div
-                      style={{ height: `${(1200 / 1920) * 100}%` }}
-                      className="relative w-full overflow-hidden rounded-md border border-white/10"
-                    >
-                      {splitHasWebcam && camCropStyle ? (
-                        <video
-                          ref={videoRef}
-                          src={videoUrl}
-                          onTimeUpdate={onVideoTimeUpdate}
-                          onEnded={onVideoEnded}
-                          style={camCropStyle}
-                          className="pointer-events-none"
-                        />
-                      ) : (
-                        <video
-                          ref={videoRef}
-                          src={videoUrl}
-                          onTimeUpdate={onVideoTimeUpdate}
-                          onEnded={onVideoEnded}
-                          className="w-full h-full object-cover"
-                        />
-                      )}
+                    <div className="relative w-full h-[62.5%] overflow-hidden">
+                      <video
+                        ref={videoRef}
+                        src={videoUrl}
+                        onTimeUpdate={onVideoTimeUpdate}
+                        onPlay={() => camVideoRef.current?.play().catch(() => {})}
+                        onPause={() => camVideoRef.current?.pause()}
+                        onSeeked={event => {
+                          if (camVideoRef.current) camVideoRef.current.currentTime = event.currentTarget.currentTime;
+                        }}
+                        onEnded={onVideoEnded}
+                        style={camCropStyle}
+                        className="pointer-events-none"
+                      />
                     </div>
                   </div>
                 </>
@@ -856,7 +848,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                 </div>
               )}
             </div>
-          ) : config.crop_mode === "blur" ? (
+          ) : config.crop_mode === "blur" || blurWebcam || config.crop_mode === "full_retention" ? (
             <div className="flex-1 relative bg-[#12151C] flex items-center justify-center overflow-hidden">
               <div className="absolute inset-0 bg-[#1B1F2A]/60" />
               {videoUrl ? (
@@ -892,7 +884,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                     <span className="text-[12.5px] text-[#A1A1AA]">9:16</span>
                   </div>
                   <div className="text-[13px] font-medium text-[#E5E7EB]">
-                    {config.crop_mode === "auto" ? "Умный кроп (трекинг лица)" : "Центральный кроп"}
+                    {config.crop_mode === "auto" ? "Слежение за лицом" : "Обрезка по центру"}
                   </div>
                   <div className="text-[12.5px] text-[#9CA3AF] mt-0.5">Полный вертикальный кадр</div>
                 </div>
@@ -905,10 +897,10 @@ export const ClipLivePreview: React.FC<Props> = ({
         {!isReadyClipVideo && (
           <>
         {/* Разделитель */}
-        {config.separator && ((isSplitCam && config.webcam_locked) || hasRetention) && (
+        {config.separator && splitHasWebcam && !blurWebcam && (
           <div
-            className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] z-[5]"
-            style={{ backgroundColor: config.sep_color || "#FFFFFF" }}
+            className="absolute inset-x-0 -translate-y-1/2 h-[0.3125%] z-[5]"
+            style={{ top: `${hasRetention || config.cam_top ? camPct : 100 - camPct}%`, backgroundColor: config.sep_color || "#FFFFFF" }}
           />
         )}
 
@@ -932,7 +924,7 @@ export const ClipLivePreview: React.FC<Props> = ({
         )}
 
         {/* Заголовок-хук (перетаскиваемый мышкой) */}
-        {config.hook_enabled && (
+        {config.hook_enabled && hookVisible && hookDisplayText && (
           <div
             onPointerDown={(e) => {
               if (!onChange) return;
@@ -946,7 +938,7 @@ export const ClipLivePreview: React.FC<Props> = ({
               top: `${hookYPct}%`,
               maxWidth: `${hookMaxWidthPct}%`,
               transform: "translate(-50%, -50%)",
-              fontSize: `${hookFontPx}px`,
+              fontSize: hookFont,
               fontFamily: config.hook_font_name || "Montserrat ExtraBold, sans-serif",
               color: config.hook_text_color || config.hook_color || "#FFFFFF",
               backgroundColor:
@@ -973,6 +965,10 @@ export const ClipLivePreview: React.FC<Props> = ({
         {overlayImageUrl && overlayTimeVisible && (
           <img
             src={overlayImageUrl}
+            onLoad={event => {
+              const { naturalWidth, naturalHeight } = event.currentTarget;
+              setOverlaySize({ src: overlayImageUrl, width: naturalWidth, height: naturalHeight });
+            }}
             alt="Картинка поверх клипа"
             draggable={false}
             onPointerDown={(e) => {
@@ -982,18 +978,13 @@ export const ClipLivePreview: React.FC<Props> = ({
               e.currentTarget.setPointerCapture(e.pointerId);
               setDraggingOverlay(true);
             }}
-            onPointerMove={(e) => {
-              if (draggingOverlay) updateOverlayFromPointer(e.clientX, e.clientY);
-            }}
             onPointerUp={() => setDraggingOverlay(false)}
             onPointerCancel={() => setDraggingOverlay(false)}
             style={{
-              left: `${overlayX * 100}%`,
-              top: `${overlayY * 100}%`,
-              width: `${overlayScale * 100}%`,
+              ...overlayStyle,
               maxHeight: "100%",
               transform: "translate(-50%, -50%)",
-              zIndex: 25,
+              zIndex: 15,
             }}
             className={`absolute max-h-full object-contain select-none ${
               onOverlayPositionChange
@@ -1127,9 +1118,9 @@ export const ClipLivePreview: React.FC<Props> = ({
             }}
             style={{
               top: `${subtitleYPct}%`,
-              transform: "translateY(-50%)",
+              transform: config.subtitle_y_pct == null ? "translateY(-100%)" : "translateY(-50%)",
               fontFamily: config.sub_font || "sans-serif",
-              fontSize: `${previewFontPx}px`,
+              fontSize: previewFont,
               textShadow: subOutlineShadow,
             }}
             title={onChange ? "Перетащите, чтобы изменить позицию субтитров" : undefined}
@@ -1141,20 +1132,15 @@ export const ClipLivePreview: React.FC<Props> = ({
               liveSubtitleWords.length === 0 ? (
                 <span className="sr-only">Субтитров сейчас нет</span>
               ) : config.sub_style === "Караоке" ? (
-                <span className="inline-flex flex-wrap justify-center gap-1">
-                  {liveSubtitleWords.map((lw, wi) => {
-                    const txt = lw.censored ? "***" : (config.sub_caps ? lw.word.toUpperCase() : lw.word);
-                    return (
-                      <span
-                        key={`${lw.word}_${wi}`}
-                        style={{
-                          color: lw.active && highlightEnabled ? accentHex : subTextHex,
-                        }}
-                      >
-                        {txt}
+                <span>
+                  {liveSubtitleWords.map((lw, wi) => (
+                    <React.Fragment key={wi}>
+                      {wi === karaoke.split && wi > 0 ? <br /> : wi > 0 ? " " : null}
+                      <span style={{ color: lw.active && highlightEnabled ? accentHex : subTextHex }}>
+                        {karaokeTokens[wi]}
                       </span>
-                    );
-                  })}
+                    </React.Fragment>
+                  ))}
                 </span>
               ) : (
                 <span style={{ color: subTextHex }}>

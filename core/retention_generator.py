@@ -18,6 +18,7 @@ import threading
 import time
 import wave
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -26,8 +27,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from core import runtime
-from core.fs_utils import safe_replace_file, safe_unlink
+from core import paths, runtime
+from core.fs_utils import safe_replace_file
 
 GENERATOR_VERSION = "2.0"
 PREVIEW_SIZES: dict[str, tuple[int, int]] = {
@@ -2001,22 +2002,7 @@ def part_path_for(out_path: Path) -> Path:
 
 def cleanup_partial_outputs(out_path: Path) -> None:
     """Удаляет все недописанные `.part`-файлы этой генерации."""
-    p = Path(out_path)
-    candidates = [
-        part_path_for(p),
-        p.with_name(f".{p.stem}.video.part"),
-        p.with_name(f".{p.stem}.audio.part.wav"),
-    ]
-    for cand in candidates:
-        try:
-            cand.unlink(missing_ok=True)
-        except OSError:
-            pass
-    try:
-        for extra in p.parent.glob(f"{p.name}.*.part*"):
-            extra.unlink(missing_ok=True)
-    except OSError:
-        pass
+    paths.cleanup_retention_parts(out_path)
 
 
 def _drain_stderr(proc: subprocess.Popen, chunks: list[str]) -> None:
@@ -2037,6 +2023,47 @@ def _close_proc_pipes(proc: subprocess.Popen) -> None:
             pipe.close()
         except (OSError, ValueError):
             pass
+
+
+@contextmanager
+def _scene_ffmpeg(cmd: list[str], cancel_event: threading.Event | None, *, frames: bool):
+    """Отмена прерывает и блокирующую запись в pipe, и ожидание финального mux."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise RetentionGenerationCancelled("Генерация залипалки отменена")
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if frames else subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        **runtime.subprocess_hidden_kwargs(),
+    )
+    chunks: list[str] = []
+    reader = threading.Thread(target=_drain_stderr, args=(proc, chunks), daemon=True)
+    done = threading.Event()
+
+    def watch_cancel() -> None:
+        while not done.wait(0.1):
+            if cancel_event is not None and cancel_event.is_set():
+                runtime.kill_process_tree(proc)
+                return
+
+    watcher = threading.Thread(target=watch_cancel, daemon=True)
+    try:
+        reader.start()
+        if cancel_event is not None:
+            watcher.start()
+        yield proc, chunks
+    finally:
+        done.set()
+        if watcher.is_alive():
+            watcher.join(timeout=5)
+        if proc.poll() is None:
+            runtime.kill_process_tree(proc)
+        if reader.is_alive():
+            reader.join(timeout=5)
+        _close_proc_pipes(proc)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RetentionGenerationCancelled("Генерация залипалки отменена")
 
 
 def render_scene_video(
@@ -2129,55 +2156,25 @@ def render_scene_video(
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
             "-f", "mp4", str(video_part),
         ]
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            **runtime.subprocess_hidden_kwargs(),
-        )
-        stderr_chunks: list[str] = []
-        reader = threading.Thread(target=_drain_stderr, args=(proc, stderr_chunks), daemon=True)
-        reader.start()
-        last_pct = -1
-        try:
+        with _scene_ffmpeg(cmd, cancel_event, frames=True) as (proc, stderr_chunks):
+            last_pct = -1
             assert proc.stdin is not None
-            for idx in range(total_frames):
-                if cancel_event is not None and cancel_event.is_set():
-                    runtime.kill_process_tree(proc)
-                    raise RetentionGenerationCancelled("Генерация залипалки отменена")
-                frame = sim.step(dt)
-                proc.stdin.write(frame.tobytes())
-                pct = int((idx + 1) * 92 / total_frames)
-                if pct != last_pct:
-                    last_pct = pct
-                    _progress(pct)
-            proc.stdin.close()
-        except (BrokenPipeError, OSError) as exc:
             try:
-                rc = proc.wait(timeout=15)
-            except Exception:
-                runtime.kill_process_tree(proc)
-                rc = -1
-            reader.join(timeout=5)
-            _close_proc_pipes(proc)
-            raise RuntimeError(
-                f"FFmpeg прервал приём кадров залипалки (код {rc}): {''.join(stderr_chunks)[-300:]}"
-            ) from exc
-        except RetentionGenerationCancelled:
-            reader.join(timeout=3)
-            _close_proc_pipes(proc)
-            raise
-        try:
-            rc = proc.wait(timeout=max(120.0, dur * 8.0))
-        except subprocess.TimeoutExpired as exc:
-            runtime.kill_process_tree(proc)
-            serr = ""
-            reader.join(timeout=3)
-            _close_proc_pipes(proc)
-            raise RuntimeError(f"FFmpeg не завершил рендер залипалки за {max(120.0, dur * 8.0):.0f} с{serr}") from exc
-        reader.join(timeout=10)
-        _close_proc_pipes(proc)
+                for idx in range(total_frames):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RetentionGenerationCancelled("Генерация залипалки отменена")
+                    frame = sim.step(dt)
+                    proc.stdin.write(memoryview(np.ascontiguousarray(frame)).cast("B"))
+                    pct = int((idx + 1) * 92 / total_frames)
+                    if pct != last_pct:
+                        last_pct = pct
+                        _progress(pct)
+                proc.stdin.close()
+                rc = proc.wait(timeout=max(120.0, dur * 8.0))
+            except OSError as exc:
+                raise RuntimeError(f"FFmpeg прервал приём кадров залипалки: {''.join(stderr_chunks)[-300:]}") from exc
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f"FFmpeg не завершил рендер залипалки за {max(120.0, dur * 8.0):.0f} с") from exc
         stderr_data = "".join(stderr_chunks)
         if rc != 0 or not video_part.is_file() or video_part.stat().st_size < 1000:
             raise RuntimeError(f"FFmpeg сбой при рендере залипалки (код {rc}): {stderr_data[-300:]}")
@@ -2203,27 +2200,11 @@ def render_scene_video(
                 "-movflags", "+faststart",
                 "-f", "mp4", str(staged),
             ]
-            mux = subprocess.Popen(
-                mux_cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                **runtime.subprocess_hidden_kwargs(),
-            )
-            mux_chunks: list[str] = []
-            mux_reader = threading.Thread(target=_drain_stderr, args=(mux, mux_chunks), daemon=True)
-            mux_reader.start()
-            try:
-                if cancel_event is not None and cancel_event.is_set():
-                    runtime.kill_process_tree(mux)
-                    raise RetentionGenerationCancelled("Генерация залипалки отменена")
-                mux_rc = mux.wait(timeout=max(120.0, dur * 4.0))
-            except subprocess.TimeoutExpired as exc:
-                runtime.kill_process_tree(mux)
-                raise RuntimeError("FFmpeg не успел смешать звук залипалки") from exc
-            finally:
-                _close_proc_pipes(mux)
-            mux_reader.join(timeout=10)
+            with _scene_ffmpeg(mux_cmd, cancel_event, frames=False) as (mux, mux_chunks):
+                try:
+                    mux_rc = mux.wait(timeout=max(120.0, dur * 4.0))
+                except subprocess.TimeoutExpired as exc:
+                    raise RuntimeError("FFmpeg не успел смешать звук залипалки") from exc
             if mux_rc != 0 or not staged.is_file() or staged.stat().st_size < 1000:
                 raise RuntimeError(
                     f"FFmpeg сбой при смешивании звука залипалки (код {mux_rc}): {''.join(mux_chunks)[-300:]}"
@@ -2233,34 +2214,13 @@ def render_scene_video(
             source_file = video_part
         if cancel_event is not None and cancel_event.is_set():
             raise RetentionGenerationCancelled("Генерация залипалки отменена")
-        try:
-            safe_replace_file(source_file, out_path)
-        except OSError:
-            if not out_path.is_file() or out_path.stat().st_size < 1000:
-                raise
+        safe_replace_file(source_file, out_path)
         _progress(100.0)
         if log:
             log(f"Залипалка готова: {out_path.name} ({w}x{h}, {dur:.1f} с, {fps_val} fps)")
         return out_path
-    except RetentionGenerationCancelled:
-        cleanup_partial_outputs(out_path)
-        raise
-    except BaseException:
-        cleanup_partial_outputs(out_path)
-        raise
     finally:
         cleanup_partial_outputs(out_path)
-        try:
-            if staged.exists() and staged.resolve() != out_path.resolve():
-                safe_unlink(staged)
-        except OSError:
-            pass
-        for p in (video_part, audio_part):
-            try:
-                if p.exists() and p.resolve() != out_path.resolve():
-                    safe_unlink(p)
-            except OSError:
-                pass
 
 
 def ensure_generated_preview_png(

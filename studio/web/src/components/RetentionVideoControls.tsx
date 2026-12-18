@@ -3,8 +3,11 @@ import { Check, Sparkles, Trash2, Upload } from "lucide-react";
 import { api } from "../api";
 import type { RetentionPreset, RetentionVideoItem, StudioConfig } from "../types";
 import { EMPTY_RETENTION, safeNum } from "../utils/configNorm";
-import { RetentionGeneratorModal } from "./RetentionGeneratorModal";
 import { RetentionLiveCanvas } from "./RetentionLiveCanvas";
+
+const RetentionGeneratorModal = React.lazy(() =>
+  import("./RetentionGeneratorModal").then(m => ({ default: m.RetentionGeneratorModal }))
+);
 
 interface Props {
   retentionVideo: string;
@@ -139,17 +142,19 @@ export function RetentionVideoControls({
     onPreviewChange?.(item.name);
   };
 
-  const generatorModal = (
-    <RetentionGeneratorModal
-      open={generatorOpen}
-      onClose={() => setGeneratorOpen(false)}
-      onGenerated={(_item, all) => {
-        onRetentionsUpdated?.(all);
-      }}
-      onUse={(item) => {
-        useGeneratedRetention(item);
-      }}
-    />
+  const generatorModal = generatorOpen && (
+    <React.Suspense fallback={<span role="status">Загрузка генератора…</span>}>
+      <RetentionGeneratorModal
+        open={generatorOpen}
+        onClose={() => setGeneratorOpen(false)}
+        onGenerated={(_item, all) => {
+          onRetentionsUpdated?.(all);
+        }}
+        onUse={(item) => {
+          useGeneratedRetention(item);
+        }}
+      />
+    </React.Suspense>
   );
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {

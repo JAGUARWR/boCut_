@@ -2052,7 +2052,10 @@ def merge_broken_tokens(words: list[Word]) -> list[Word]:
         text = w.text.strip()
         if not text:
             continue
-        if out and (text[0] in "-." or (out[-1].text[-1] in "-." and text[0].isdigit())):
+        # Видимый суффикс не должен возвращать в ASS скрытое в редакторе слово.
+        if out and out[-1].hidden == w.hidden and (
+            text[0] in "-." or (out[-1].text[-1] in "-." and text[0].isdigit())
+        ):
             prev = out[-1]
             out[-1] = Word(
                 prev.start,

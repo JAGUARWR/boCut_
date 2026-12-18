@@ -62,7 +62,7 @@ export const ProjectsView: React.FC<Props> = ({
           <div>
             <h1 className="text-lg font-bold text-white">История проектов</h1>
             <p className="text-[13px] text-slate-400">
-              Проекты, нарезки и распознанные субтитры хранятся в studio.db
+              Откройте готовые клипы или продолжите прерванную обработку.
             </p>
           </div>
           <button
@@ -236,7 +236,15 @@ export const ProjectsView: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteProject(p.id)}
+                      onClick={async () => {
+                        if (!window.confirm("Удалить проект «" + p.title + "» из истории? Его обработка остановится. Видеофайлы останутся на диске.")) return;
+                        setRenameErr("");
+                        try {
+                          await onDeleteProject(p.id);
+                        } catch (e) {
+                          setRenameErr(e instanceof Error ? e.message : "Не удалось удалить проект");
+                        }
+                      }}
                       className="p-2 rounded-xl bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-slate-400 hover:text-[#E57373]"
                       title="Удалить проект"
                     >

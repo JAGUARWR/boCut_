@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -16,6 +16,9 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { useDialog } from "../hooks/useDialog";
+import { WebcamPickerModal } from "./WebcamPickerModal";
+import { subtitleCues } from "../utils/clipPreview";
 import { api } from "../api";
 import type { AssetsInfo, Clip, ClipWord, StudioConfig } from "../types";
 import { isProfaneRu } from "../utils/profanity";
@@ -38,6 +41,7 @@ interface Props {
   clipId: string | null;
   globalConfig: StudioConfig;
   projectConfig?: Partial<StudioConfig> | null;
+  projectSource?: string;
   projectSourceMode?: string | null;
   assets?: AssetsInfo | null;
   aiEnabled?: boolean;
@@ -50,6 +54,8 @@ interface Props {
 function cropPreviewKey(cfg: Partial<StudioConfig>): string {
   return JSON.stringify({
     crop_mode: cfg.crop_mode ?? null,
+    webcam_region: cfg.webcam_region,
+    webcam_locked: cfg.webcam_locked,
     retention_enabled: cfg.retention_enabled ?? null,
     retention_preset: cfg.retention_preset ?? null,
     retention_videos: cfg.retention_videos ?? null,
@@ -58,7 +64,7 @@ function cropPreviewKey(cfg: Partial<StudioConfig>): string {
 }
 
 function fmtMmSsDec(seconds: number): string {
-  const s = Math.max(0, seconds);
+  const s = Math.round(Math.max(0, seconds) * 10) / 10;
   const mins = Math.floor(s / 60);
   const rem = s - mins * 60;
   return `${String(mins).padStart(2, "0")}:${rem.toFixed(1).padStart(4, "0")}`;
@@ -83,6 +89,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   clipId,
   globalConfig,
   projectConfig,
+  projectSource = "",
   projectSourceMode,
   assets,
   aiEnabled = false,
@@ -127,10 +134,19 @@ export const ClipEditorModal: React.FC<Props> = ({
   const [useSourceVideo, setUseSourceVideo] = useState(true);
   const [projectId, setProjectId] = useState("");
   const [overlayPreviewUrl, setOverlayPreviewUrl] = useState<string | null>(null);
-  const [overlayBusy, setOverlayBusy] = useState(false);
+  const [pendingOverlay, setPendingOverlay] = useState<File | null>(null);
   const overlayFileRef = useRef<HTMLInputElement | null>(null);
-  const uploadSeqRef = useRef(0);
-  const overlayActiveRef = useRef(0);
+  const [webcamTime, setWebcamTime] = useState<number | null>(null);
+  const webcamOpen = webcamTime !== null;
+  const uploadedOverlay = useRef<{ file: File; path: string } | null>(null);
+  const [clipHook, setClipHook] = useState("");
+  useEffect(() => {
+    uploadedOverlay.current = null;
+    if (!clipId || !pendingOverlay) return;
+    const url = URL.createObjectURL(pendingOverlay);
+    setOverlayPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [clipId, pendingOverlay]);
   const clipTranscript = useMemo(
     () =>
       words
@@ -154,7 +170,10 @@ export const ClipEditorModal: React.FC<Props> = ({
   const [editingWordText, setEditingWordText] = useState("");
 
   useEffect(() => {
-    if (!clipId) return;
+    if (!clipId) {
+      setPendingOverlay(null);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError("");
@@ -164,6 +183,8 @@ export const ClipEditorModal: React.FC<Props> = ({
     setEditingWordIdx(null);
     setPlaying(false);
     setPreviewRetention("");
+    setPendingOverlay(null);
+    setWebcamTime(null);
     setOverlayPreviewUrl(null);
     setProjectId("");
     setActiveTab("text");
@@ -177,6 +198,7 @@ export const ClipEditorModal: React.FC<Props> = ({
         const loadedWords = data.words || [];
         const loadedOv = { ...(data.overrides || {}) };
         setTitle(loadedTitle);
+        setClipHook(data.clip.hook_text || "");
         setStartSec(data.start_sec);
         setEndSec(data.end_sec);
         setStartText(fmtMmSsDec(data.start_sec));
@@ -225,16 +247,20 @@ export const ClipEditorModal: React.FC<Props> = ({
     };
   }, [clipId, reloadTick]);
 
-  useEffect(() => {
-    if (!clipId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || saving || editingWordIdx !== null) return;
-      e.preventDefault();
+  const currentSnapshot = useMemo(
+    () => JSON.stringify({ title, startSec, endSec, words, overrides }),
+    [title, startSec, endSec, words, overrides]
+  );
+  const isDirty = !loading && Boolean(initialSnapshotRef.current) &&
+    (Boolean(pendingOverlay) || currentSnapshot !== initialSnapshotRef.current);
+  const closeEditor = () => {
+    if (!saving && (!isDirty || window.confirm("Закрыть редактор и потерять несохранённые изменения?"))) {
       onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clipId, saving, editingWordIdx, onClose]);
+    }
+  };
+  const dialogRef = useDialog(Boolean(clipId), () => {
+    if (!webcamOpen && editingWordIdx === null) closeEditor();
+  });
 
   const overridesCropKey = cropPreviewKey(overrides);
 
@@ -272,21 +298,6 @@ export const ClipEditorModal: React.FC<Props> = ({
       v.currentTime = mediaTarget;
     }
   };
-
-  const startSecRef = useRef(startSec);
-  startSecRef.current = startSec;
-  const syncSeekRef = useRef(syncSeek);
-  syncSeekRef.current = syncSeek;
-
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v || !activePlayerUrl) return;
-    const onLoaded = () => {
-      syncSeekRef.current(startSecRef.current);
-    };
-    v.addEventListener("loadedmetadata", onLoaded);
-    return () => v.removeEventListener("loadedmetadata", onLoaded);
-  }, [activePlayerUrl, fragOffset, loading]);
 
   const handleTimeUpdate = () => {
     const v = videoRef.current;
@@ -327,12 +338,12 @@ export const ClipEditorModal: React.FC<Props> = ({
     const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
     const t = Number((minStart + ratio * (maxEnd - minStart)).toFixed(2));
     if (dragEdge === "left") {
-      const next = Math.min(t, endSec - 2.0);
+      const next = Math.min(t, endSec - 1);
       const clamped = Math.max(minStart, next);
       setStartSec(clamped);
       setStartText(fmtMmSsDec(clamped));
     } else {
-      const next = Math.max(t, startSec + 2.0);
+      const next = Math.max(t, startSec + 1);
       const clamped = Math.min(maxEnd, next);
       setEndSec(clamped);
       setEndText(fmtMmSsDec(clamped));
@@ -347,37 +358,16 @@ export const ClipEditorModal: React.FC<Props> = ({
       return;
     }
     if (edge === "left") {
-      const next = Math.max(minStart, Math.min(endSec - 2.0, val));
+      const next = Math.max(minStart, Math.min(endSec - 1, val));
       setStartSec(next);
       setStartText(fmtMmSsDec(next));
       syncSeek(next);
     } else {
-      const next = Math.min(maxEnd, Math.max(startSec + 2.0, val));
+      const next = Math.min(maxEnd, Math.max(startSec + 1, val));
       setEndSec(next);
       setEndText(fmtMmSsDec(next));
     }
   };
-
-  const visiblePhrase = useMemo(() => {
-    const activeWords = words.filter(
-      (w) => !w.hidden && w.end > startSec && w.start < endSec
-    );
-    const activeIdx = activeWords.findIndex(
-      (w) => playTimeProj >= w.start - 0.05 && playTimeProj <= w.end + 0.15
-    );
-    if (activeIdx === -1) return [];
-    const blockStart = Math.floor(activeIdx / 4) * 4;
-    return activeWords.slice(blockStart, blockStart + 4);
-  }, [words, startSec, endSec, playTimeProj]);
-
-  const liveSubtitleWords = useMemo(() => {
-    if (!visiblePhrase.length) return null;
-    return visiblePhrase.map((w) => ({
-      word: w.word,
-      censored: Boolean(w.censored),
-      active: playTimeProj >= w.start - 0.05 && playTimeProj <= w.end + 0.1,
-    }));
-  }, [visiblePhrase, playTimeProj]);
 
   const previewConfig = useMemo(() => {
     const merged = normalizeStudioConfig({ ...safeGlobal, ...overrides });
@@ -386,6 +376,15 @@ export const ClipEditorModal: React.FC<Props> = ({
     }
     return merged;
   }, [safeGlobal, overrides]);
+  const cues = useMemo(
+    () => subtitleCues(words, startSec, endSec, previewConfig.sub_style === "Караоке"),
+    [words, startSec, endSec, previewConfig.sub_style]
+  );
+  const liveSubtitleWords = useMemo(() => {
+    const cue = cues.find(c => playTimeProj >= c.start && playTimeProj < c.end);
+    // ASS \k keeps the accent colour on all words already sung.
+    return cue?.words.map(w => ({ ...w, active: playTimeProj >= w.start })) ?? [];
+  }, [cues, playTimeProj]);
   const retentionError = useMemo(
     () => retentionValidationError(previewConfig),
     [previewConfig]
@@ -401,58 +400,43 @@ export const ClipEditorModal: React.FC<Props> = ({
     const start = pick(rawStart);
     const end = pick(rawEnd);
     if (start !== null && (!Number.isFinite(start) || start < 0)) {
-      return "Время начала показа оверлея должно быть неотрицательным.";
+      return "Укажите начало показа картинки в секундах от нуля.";
     }
     if (end !== null && (!Number.isFinite(end) || end < 0)) {
-      return "Время окончания показа оверлея должно быть неотрицательным.";
+      return "Укажите конец показа картинки в секундах от нуля.";
     }
     if (start !== null && end !== null && start >= end) {
-      return "Время начала показа оверлея должно быть меньше времени окончания.";
+      return "Картинка должна исчезнуть позже, чем появится.";
     }
     return null;
   }, [overrides.overlay_start, overrides.overlay_end, safeGlobal.overlay_start, safeGlobal.overlay_end]);
 
-  const uploadOverlayFile = useCallback(
-    async (file: File) => {
-      if (!clipId) return;
-      if (!projectId) {
-        setNotice("Дождитесь загрузки редактора, затем повторите вставку картинки.");
-        return;
-      }
-      if (!file.type.startsWith("image/")) {
-        setError("Поддерживаются только PNG, JPG и WEBP.");
-        return;
-      }
-      const seq = ++uploadSeqRef.current;
-      overlayActiveRef.current += 1;
-      setOverlayBusy(true);
-      setError("");
-      try {
-        const res = await api.uploadClipOverlay(projectId, clipId, file);
-        if (seq !== uploadSeqRef.current) return;
-        setOverrides((prev) => ({
-          ...prev,
-          overlay_image_path: res.path,
-          overlay_x: prev.overlay_x ?? 0.5,
-          overlay_y: prev.overlay_y ?? 0.65,
-          overlay_scale: prev.overlay_scale ?? 0.65,
-        }));
-        setOverlayPreviewUrl(res.url);
-        setNotice("Картинка добавлена поверх клипа.");
-      } catch (e) {
-        if (seq === uploadSeqRef.current) {
-          setError(e instanceof Error ? e.message : String(e));
-        }
-      } finally {
-        overlayActiveRef.current = Math.max(0, overlayActiveRef.current - 1);
-        if (overlayActiveRef.current === 0) setOverlayBusy(false);
-      }
-    },
-    [clipId, projectId]
-  );
+  const selectOverlay = useCallback((file: File) => {
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setError("Поддерживаются только PNG, JPG и WEBP.");
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setError("Картинка должна быть не больше 15 МБ.");
+      return;
+    }
+    setError("");
+    setPendingOverlay(file);
+    if (sourceVideoUrl) setUseSourceVideo(true);
+    setNotice("Картинка выбрана. Сохраните изменения, чтобы добавить её к клипу.");
+  }, [sourceVideoUrl]);
+
+  const prepareOverrides = async () => {
+    if (!pendingOverlay || !clipId) return overrides;
+    if (uploadedOverlay.current?.file !== pendingOverlay) {
+      const { path } = await api.uploadClipOverlay(projectId, clipId, pendingOverlay, true);
+      uploadedOverlay.current = { file: pendingOverlay, path };
+    }
+    return { ...overrides, overlay_image_path: uploadedOverlay.current.path };
+  };
 
   useEffect(() => {
-    if (!clipId) return;
+    if (!clipId || !projectId || webcamOpen || saving) return;
     const onPaste = (event: ClipboardEvent) => {
       const target = event.target as HTMLElement | null;
       const activeEl = (typeof document !== "undefined" ? document.activeElement : null) as HTMLElement | null;
@@ -470,11 +454,11 @@ export const ClipEditorModal: React.FC<Props> = ({
       const file = imageItem?.getAsFile();
       if (!file) return;
       event.preventDefault();
-      void uploadOverlayFile(file);
+      selectOverlay(file);
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [clipId, uploadOverlayFile]);
+  }, [clipId, projectId, webcamOpen, saving, selectOverlay]);
 
   const commitInlineEdit = () => {
     if (editingWordIdx === null) return;
@@ -516,16 +500,10 @@ export const ClipEditorModal: React.FC<Props> = ({
   };
 
   const handleAutoCensorMat = () => {
-    let count = 0;
-    setWords((prev) =>
-      prev.map((w) => {
-        if (w.end > startSec && w.start < endSec && isProfaneRu(w.word)) {
-          count += 1;
-          return { ...w, censored: true };
-        }
-        return w;
-      })
-    );
+    const matches = words.filter(w => w.end > startSec && w.start < endSec && isProfaneRu(w.word));
+    const count = matches.length;
+    const flagged = new Set(matches);
+    setWords(words.map(w => flagged.has(w) ? { ...w, censored: true } : w));
     setNotice(
       count > 0
         ? `Отмечено слов для запикивания: ${count}`
@@ -558,7 +536,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   };
 
   const handleSave = async (rerender: boolean) => {
-    if (!clipId) return;
+    if (!clipId || !projectId || saving) return;
     if (retentionError) {
       setError(retentionError);
       return;
@@ -574,12 +552,13 @@ export const ClipEditorModal: React.FC<Props> = ({
     setSaving(true);
     setError("");
     try {
+      const prepared = await prepareOverrides();
       if (rerender) {
         const isMovies = safeGlobal.source_mode === "movies";
         // Отправляем только разреженные overrides клипа, а не весь глобальный конфиг:
         // иначе после перерендера клип перестаёт наследовать настройки проекта.
         const rerenderOverrides: Partial<StudioConfig> = {
-          ...overrides,
+          ...prepared,
           ...(isMovies
             ? {}
             : {
@@ -600,7 +579,7 @@ export const ClipEditorModal: React.FC<Props> = ({
           start_sec: startSec,
           end_sec: endSec,
           words,
-          overrides,
+          overrides: prepared,
         });
         onSaved(res.clip, false);
       }
@@ -625,9 +604,6 @@ export const ClipEditorModal: React.FC<Props> = ({
     (w) => w.censored && w.end > startSec && w.start < endSec
   ).length;
 
-  const currentSnapshot = JSON.stringify({ title, startSec, endSec, words, overrides });
-  const isDirty =
-    !loading && Boolean(initialSnapshotRef.current) && currentSnapshot !== initialSnapshotRef.current;
   const validationMessage =
     retentionError ||
     overlayError ||
@@ -642,23 +618,24 @@ export const ClipEditorModal: React.FC<Props> = ({
   const loadFailed = !loading && !initialSnapshotRef.current && Boolean(error);
   const previewSubSize = Math.max(56, Math.min(136, Math.round(Number(previewConfig.sub_size ?? 96))));
   const tabs: Array<{ id: "text" | "subs" | "frame" | "hook"; label: string; hint: string }> = [
-    { id: "text", label: "Текст и слова", hint: "Тайминги и правка слов" },
+    { id: "text", label: "Текст и слова", hint: "Время и правка слов" },
     { id: "subs", label: "Стиль субтитров", hint: "Шрифт, цвета и эффекты" },
     { id: "frame", label: "Кадр и фон", hint: "Режим, вебка и залипалка" },
-    { id: "hook", label: "Хук и картинка", hint: "Заголовок и оверлей" },
+    { id: "hook", label: "Хук и картинка", hint: "Текст и изображение" },
   ];
   const subtitleLabelState = (enabled: boolean) => (enabled ? " · вкл" : " · выкл");
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Редактор клипа"
-        className="w-full max-w-6xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-6xl max-h-[calc(var(--ui-vh)-32px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="modal-compact-head px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-3">
+        <div className="modal-compact-head shrink-0 px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <Pencil className="w-4 h-4 text-[#F4F4F5] shrink-0" />
             <span className="text-sm font-semibold text-white shrink-0">Изменить клип</span>
@@ -667,12 +644,15 @@ export const ClipEditorModal: React.FC<Props> = ({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Название клипа"
+              aria-label="Название клипа"
+              disabled={loading || saving || !projectId}
               className="ml-2 min-w-0 flex-1 max-w-sm bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] rounded-lg px-2.5 py-1 text-[13px] text-slate-100 outline-none"
             />
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={saving}
+            onClick={closeEditor}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333] transition shrink-0"
             aria-label="Закрыть редактор"
           >
@@ -700,7 +680,7 @@ export const ClipEditorModal: React.FC<Props> = ({
             </button>
           </div>
         ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-4">
+          <fieldset disabled={saving} className="flex-1 min-w-0 min-h-0 overflow-y-auto lg:overflow-hidden p-4">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-full min-h-0">
               {/* Left: fixed 9:16 live preview */}
               <div className="lg:col-span-5 flex flex-col items-center gap-2.5 bg-[#09090B] border border-white/[0.07] rounded-xl p-3 min-h-0 lg:overflow-y-auto">
@@ -718,16 +698,20 @@ export const ClipEditorModal: React.FC<Props> = ({
                   videoUrl={activePlayerUrl}
                   videoRef={videoRef}
                   onVideoTimeUpdate={handleTimeUpdate}
+                  onVideoLoaded={() => {
+                    setPlaying(false);
+                    syncSeek(Math.max(startSec, Math.min(endSec, playTimeProj)));
+                  }}
                   onVideoEnded={() => setPlaying(false)}
                   isReadyClipVideo={Boolean(!useSourceVideo && videoUrl)}
                   liveSubtitleWords={liveSubtitleWords}
-                  hideSampleSubtitles={playing}
+                  sampleHookText={previewConfig.hook_text?.trim() || clipHook}
                   overlayImageUrl={overlayPreviewUrl}
                   previewTimeSec={Math.max(0, playTimeProj - startSec)}
-                  onOverlayPositionChange={(x, y) =>
+                  onOverlayPositionChange={saving ? undefined : (x, y) =>
                     setOverrides((prev) => ({ ...prev, overlay_x: x, overlay_y: y }))
                   }
-                  onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                  onChange={saving ? undefined : patch => setOverrides(prev => ({ ...prev, ...patch }))}
                 />
 
                 <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[13px]">
@@ -1060,6 +1044,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                                         e.preventDefault();
                                         commitInlineEdit();
                                       } else if (e.key === "Escape") {
+                                        e.preventDefault();
                                         setEditingWordIdx(null);
                                       }
                                     }}
@@ -1399,14 +1384,28 @@ export const ClipEditorModal: React.FC<Props> = ({
                           }}
                           className="w-full px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.09] text-[13px] text-slate-100"
                         >
-                          <option value="auto">Умный кроп — следит за лицом говорящего</option>
-                          <option value="center">Центр 9:16 — быстрый кроп по центру</option>
+                          <option value="auto">Автокадрирование — следит за лицом говорящего</option>
+                          <option value="center">Центр 9:16 — обрезка по центру</option>
                           <option value="blur">16:9 на размытом фоне</option>
                           <option value="split">Игра + вебка — сверху вебка, снизу экран</option>
                           <option value="webcam_retention">Вебка + залипалка — сверху вебка, снизу ролик</option>
                           <option value="webcam_blur">Вебка на размытом фоне</option>
                           <option value="full_retention">Весь кадр + залипалка — сверху видео целиком, снизу ролик</option>
                         </select>
+                        {previewConfig.source_mode !== "movies" &&
+                          ["split", "webcam_retention", "webcam_blur"].includes(previewConfig.crop_mode) && (
+                            <button
+                              type="button"
+                              className="block rounded-lg px-3 py-2 bg-[#242A3E] text-[13px] text-slate-100 hover:bg-[#303852]"
+                              onClick={() => {
+                                videoRef.current?.pause();
+                                setPlaying(false);
+                                setWebcamTime(playTimeProj);
+                              }}
+                            >
+                              {previewConfig.webcam_locked ? "Изменить область вебки" : "Выбрать вебку на кадре"}
+                            </button>
+                          )}
                         <p className="text-[12px] text-slate-500">
                           Выберите, как расположить исходное видео и дополнительные слои в вертикальном кадре.
                         </p>
@@ -1561,7 +1560,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                           <option value="light_no_zoom">Лёгкая (без зума)</option>
                         </select>
                         <p className="text-[12px] text-slate-500 leading-snug">
-                          Меняет технические параметры файла, чтобы ролик меньше походил на исходный рендер.
+                          Меняет технические параметры файла, чтобы ролик меньше походил на исходный клип.
                         </p>
                       </div>
 
@@ -1664,26 +1663,24 @@ export const ClipEditorModal: React.FC<Props> = ({
                               onChange={(e) => {
                                 const file = e.currentTarget.files?.[0];
                                 e.currentTarget.value = "";
-                                if (file) void uploadOverlayFile(file);
+                                if (file) selectOverlay(file);
                               }}
                             />
                             <button
                               type="button"
-                              disabled={overlayBusy || !projectId}
+                              disabled={saving || !projectId}
                               onClick={() => overlayFileRef.current?.click()}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-slate-200 disabled:opacity-40"
                             >
-                              {overlayBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <ImagePlus className="w-3.5 h-3.5" />
-                              )}
-                              Загрузить
+                              <ImagePlus className="w-3.5 h-3.5" />
+                              Выбрать
                             </button>
                             <button
                               type="button"
                               onClick={() => {
                                 setOverrides((prev) => ({ ...prev, overlay_image_path: null }));
+                                setPendingOverlay(null);
+                                setNotice("");
                                 setOverlayPreviewUrl(null);
                               }}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-slate-400 hover:text-[#E57373]"
@@ -1788,13 +1785,13 @@ export const ClipEditorModal: React.FC<Props> = ({
 
               </div>
             </div>
-          </div>
+          </fieldset>
         )}
 
         {/* Always-visible footer actions */}
-        <div className="modal-compact-foot px-4 py-3 border-t border-white/[0.07] bg-[#111113] space-y-2">
+        <div className="modal-compact-foot shrink-0 px-4 py-3 border-t border-white/[0.07] bg-[#111113] space-y-2">
           {!loadFailed && (validationMessage || error) ? (
-            <div className="text-[12.5px] text-[#E57373] bg-[#18181B] border border-[#E57373]/30 rounded-lg px-3 py-2 leading-relaxed">
+            <div role="alert" className="max-h-20 overflow-y-auto break-words text-[12.5px] text-[#E57373] bg-[#18181B] border border-[#E57373]/30 rounded-lg px-3 py-2 leading-relaxed">
               {validationMessage || error}
             </div>
           ) : !loadFailed && notice ? (
@@ -1807,13 +1804,14 @@ export const ClipEditorModal: React.FC<Props> = ({
               {onApplyToAll && (
                 <button
                   type="button"
-                  disabled={saving || loading || Boolean(validationMessage)}
+                  disabled={saving || loading || !projectId || Boolean(validationMessage)}
                   onClick={async () => {
+                    if (!window.confirm("Применить оформление ко всем клипам и начать повторную обработку? Изменения названия, времени и слов останутся в редакторе.")) return;
                     setSaving(true);
                     setError("");
                     try {
-                      await onApplyToAll(overrides);
-                      onClose();
+                      await onApplyToAll(await prepareOverrides());
+                      setNotice("Повторная обработка запущена. Изменения названия, времени и слов сохраняются отдельно.");
                     } catch (e) {
                       setError(e instanceof Error ? e.message : String(e));
                     } finally {
@@ -1821,7 +1819,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                     }
                   }}
                   className="px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-slate-200 disabled:opacity-40 transition"
-                  title="Применить только оформление (цвета, шрифт, эффекты) к остальным клипам"
+                  title="Применить настройки кадра, текста и картинки ко всем клипам проекта"
                 >
                   Оформление ко всем клипам
                 </button>
@@ -1836,14 +1834,15 @@ export const ClipEditorModal: React.FC<Props> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
+                disabled={saving}
+                onClick={closeEditor}
                 className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
               >
                 Отмена
               </button>
               <button
                 type="button"
-                disabled={saving || loading || Boolean(validationMessage)}
+                disabled={saving || loading || !projectId || Boolean(validationMessage)}
                 onClick={() => handleSave(false)}
                 className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#1B2235] hover:bg-[#252E47] border border-[#2F3A56] text-slate-100 disabled:opacity-40 flex items-center gap-1.5 transition"
               >
@@ -1852,17 +1851,32 @@ export const ClipEditorModal: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                disabled={saving || loading || Boolean(validationMessage)}
+                disabled={saving || loading || !projectId || Boolean(validationMessage)}
                 onClick={() => handleSave(true)}
                 className="px-4 py-1.5 rounded-lg text-[12.5px] font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 flex items-center gap-1.5 transition"
               >
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                Сохранить и перерендерить
+                Сохранить и пересобрать клип
               </button>
             </div>
           </div>
         </div>
       </div>
+      {webcamOpen && (
+        <WebcamPickerModal
+          open
+          source={projectSource}
+          projectId={projectId}
+          initialTime={webcamTime}
+          initialRegion={previewConfig.webcam_region}
+          initialFrameUrl={null}
+          onClose={() => setWebcamTime(null)}
+          onApply={(region) => {
+            setOverrides(prev => ({ ...prev, webcam_region: region, webcam_locked: true }));
+            setWebcamTime(null);
+          }}
+        />
+      )}
     </div>
   );
 };

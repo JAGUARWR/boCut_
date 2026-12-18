@@ -1,4 +1,5 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useDialog } from "../hooks/useDialog";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Loader2,
@@ -58,9 +59,13 @@ export const SendToBotModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!open || !job || job.status !== "running") return;
+    let pending = false;
     const timer = window.setInterval(async () => {
+      if (pending || document.hidden) return;
+      pending = true;
       try {
         const res = await api.botExportStatus(job.job_id);
+        if (pollRef.current !== timer) return;
         setJob(res.job);
         if (res.job.status !== "running") {
           window.clearInterval(timer);
@@ -71,13 +76,16 @@ export const SendToBotModal: React.FC<Props> = ({
           }
         }
       } catch {
-        // ignore transient polling errors
+        // retry on next tick
+      } finally {
+        pending = false;
       }
     }, 1000);
     pollRef.current = timer;
-    return () => window.clearInterval(timer);
+    return () => { window.clearInterval(timer); pollRef.current = null; };
   }, [open, job?.job_id, job?.status]);
 
+  const dialogRef = useDialog(open && Boolean(project), () => { if (!starting) onClose(); });
   if (!open || !project) return null;
 
   const isRunning = job?.status === "running";
@@ -124,7 +132,7 @@ export const SendToBotModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75  flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl rounded-2xl bg-[#141722] border border-[#2A3044] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Отправка в Telegram" className="w-full max-w-2xl rounded-2xl bg-[#141722] border border-[#2A3044] shadow-2xl overflow-hidden flex flex-col max-h-[calc(var(--ui-vh)-32px)]">
         <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/40 flex items-center justify-center text-sky-400">
@@ -133,13 +141,14 @@ export const SendToBotModal: React.FC<Props> = ({
             <div>
               <h3 className="text-sm font-semibold text-white">Отправить проект в Telegram-бота</h3>
               <p className="text-[13px] text-slate-400">
-                Сохраняет клипы в «📂 Мои проекты» бота и мгновенно выгружает их по Bot API
+                Клипы появятся в разделе «Мои проекты» бота. Файлы больше 49 МБ будут сжаты.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Закрыть"
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#1D2232]"
           >
             <X className="w-4 h-4" />
@@ -278,7 +287,7 @@ export const SendToBotModal: React.FC<Props> = ({
                   {job.status === "done" && <CheckCircle2 className="w-4 h-4 text-[#D4D4D8]" />}
                   {job.status === "running" && <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />}
                   {job.status === "done"
-                    ? `Отправлено в Telegram (${job.tag})`
+                    ? `Отправлено в Telegram ${job.done}/${job.total} (${job.tag})`
                     : job.status === "cancelled"
                     ? "Отправка остановлена"
                     : job.status === "error"
@@ -293,7 +302,7 @@ export const SendToBotModal: React.FC<Props> = ({
                     job.status === "error"
                       ? "bg-red-500"
                       : job.status === "done"
-                      ? "bg-[#18181B]"
+                      ? "bg-emerald-500"
                       : "bg-sky-500"
                   }`}
                   style={{ width: `${pct}%` }}

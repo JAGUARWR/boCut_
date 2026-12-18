@@ -1,4 +1,5 @@
-﻿import React, { useEffect, useState } from "react";
+import { useDialog } from "../hooks/useDialog";
+import React, { useEffect, useState } from "react";
 import { CheckCircle2, Cpu, FolderUp, HardDrive, Loader2, Rocket } from "lucide-react";
 import { api, nativePickFolder } from "../api";
 import type { HealthInfo, StorageDriveInfo } from "../types";
@@ -6,10 +7,11 @@ import type { HealthInfo, StorageDriveInfo } from "../types";
 interface Props {
   open: boolean;
   health: HealthInfo | null;
+  onDefer: () => void;
   onCompleted: () => Promise<void> | void;
 }
 
-export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) => {
+export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, onDefer }) => {
   const [drives, setDrives] = useState<StorageDriveInfo[]>([]);
   const [storageRoot, setStorageRoot] = useState("");
   const [loadingDrives, setLoadingDrives] = useState(false);
@@ -36,6 +38,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
       .finally(() => setLoadingDrives(false));
   }, [open, health?.storage_root]);
 
+  const dialogRef = useDialog(open, () => { if (!saving) onDefer(); });
   if (!open) return null;
 
   const hw = health?.hardware;
@@ -55,7 +58,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80  flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl overflow-hidden flex flex-col">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Первоначальная настройка" className="w-full max-w-2xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl overflow-hidden flex flex-col">
         <div className="modal-compact-head px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <HardDrive className="w-5 h-5 text-[#F4F4F5]" />
@@ -189,6 +192,9 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted }) 
         </div>
 
         <div className="px-5 py-3.5 border-t border-white/[0.07] bg-[#111113] flex items-center justify-end gap-2">
+          <button type="button" disabled={saving} onClick={onDefer} className="px-3 py-2 text-sm text-slate-300 hover:text-white">
+            Настроить позже
+          </button>
           <button
             type="button"
             disabled={saving || !storageRoot.trim()}

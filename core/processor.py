@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from concurrent.futures import CancelledError as FutureCancelledError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime, uniquifier
@@ -1198,7 +1198,11 @@ def _prepare_ascii_subtitle(sub_path: Path | str | None) -> tuple[Path | str | N
     tmp_dir = runtime.ascii_cache_dir() / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     tmp_sub = tmp_dir / f"sub_{uuid.uuid4().hex[:10]}{p.suffix or '.ass'}"
-    shutil.copy2(p, tmp_sub)
+    try:
+        shutil.copy2(p, tmp_sub)
+    except BaseException:
+        safe_unlink(tmp_sub)
+        raise
     return tmp_sub, tmp_sub
 
 
@@ -1332,6 +1336,19 @@ def normalize_censor_intervals(
     return [(round(s, 3), round(e, 3)) for s, e in merged]
 
 
+def _pause_duration(banner: BannerSettings | None, window: tuple[float, float] | None) -> float:
+    if banner is None or not banner.pause_video or window is None:
+        return 0.0
+    return max(0.2, float(window[1]) - float(window[0]))
+
+
+def _timeline_plan(plan: uniquifier.UniquifyPlan | None, pause: float) -> uniquifier.UniquifyPlan | None:
+    # Видео, звук и события ASS уже содержат паузу в момент применения trim/speed.
+    if plan is not None and pause:
+        return replace(plan, source_duration=plan.source_duration + pause)
+    return plan
+
+
 def build_command(
     ffmpeg: str,
     input_path,
@@ -1383,6 +1400,9 @@ def build_command(
     plan = uniquify_plan
     if plan is None and uniquifier.normalize_mode(uniquify_mode) != "off":
         plan = uniquifier.make_plan(uniquify_mode, segment.duration)
+    banner_dur = _pause_duration(banner, timed_plan)
+    pause_mode = banner_dur > 0
+    plan = _timeline_plan(plan, banner_dur)
     uniq_af = uniquifier.audio_filters(plan)
 
     next_idx = 1
@@ -1427,9 +1447,6 @@ def build_command(
     if banner is not None and banner_utils.normalize_bg_mode(banner.key_mode) == "green":
         resolved_key_color = banner.key_color or banner_utils.detect_green_key_color(banner.path, ffmpeg=ffmpeg)
 
-    pause_mode = bool(timed_plan is not None and banner is not None and banner.pause_video)
-    banner_dur = max(0.2, float(timed_plan[1]) - float(timed_plan[0])) if pause_mode and timed_plan else 0.0
-
     source_size = (
         probe_video_frame_size(ffprobe, input_path)
         if crop_mode in ("split", "webcam_retention", "webcam_blur")
@@ -1473,7 +1490,11 @@ def build_command(
 
     def _main_audio_filter() -> str:
         base = audio_filter or build_audio_filter(None, segment.duration)
-        return f"{base},{uniq_af},{_async_audio}" if uniq_af else f"{base},{_async_audio}"
+        return f"{base},{_async_audio}"
+
+    # Цензура, пауза и озвучка заданы в исходных секундах. Меняем темп
+    # только после сборки дорожки, синхронно с общей видеодорожкой.
+    audio_out = f",{uniq_af}[a_out]" if uniq_af else "[a_out]"
 
     if has_censor:
         main_af = _main_audio_filter()
@@ -1481,7 +1502,7 @@ def build_command(
             f"volume=enable='between(t,{s:.3f},{e:.3f})':volume=0" for s, e in cens_list
         )
         beep_expr = "+".join(f"between(t,{s:.3f},{e:.3f})" for s, e in cens_list)
-        cens_out = "[a_cens]" if (mix_audio or pause_mode) else "[a_out]"
+        cens_out = "[a_cens]" if (mix_audio or pause_mode) else audio_out
         graph += (
             f";[{a_spec}]{main_af},{mute_chain}[a_muted]"
             f";sine=frequency=1000:duration={segment.duration:.3f},"
@@ -1521,7 +1542,7 @@ def build_command(
                 f";anullsrc=r=48000:cl=stereo,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                 f"atrim=0:{banner_dur:.3f},asetpts=PTS-STARTPTS[a_seg2]"
             )
-        graph += ";[a_seg1][a_seg2][a_seg3]concat=n=3:v=0:a=1[a_out]"
+        graph += f";[a_seg1][a_seg2][a_seg3]concat=n=3:v=0:a=1{audio_out}"
     elif mix_audio:
         # Основной звук (после loudnorm и возможного запикивания) приглушается на окне вставки,
         # озвучка баннера задерживается на старт и мешается без normalize.
@@ -1544,10 +1565,11 @@ def build_command(
         graph += (
             duck_chain
             + f";[{banner_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"volume={banner_audio_volume:.3f},loudnorm=I=-14:TP=-1.5:LRA=11,"
+            f"atrim=0:{end_s - start_s:.3f},asetpts=PTS-STARTPTS,"
+            f"loudnorm=I=-14:TP=-1.5:LRA=11,volume={banner_audio_volume:.3f},"
             f"adelay=delays={start_ms}:all=1[a_del]"
             f";[a_duck][a_del]amix=inputs=2:duration=first:dropout_transition=0:"
-            f"normalize=0,alimiter=limit=0.95[a_out]"
+            f"normalize=0,alimiter=limit=0.95{audio_out}"
         )
     args += [
         "-filter_complex", graph,
@@ -1586,10 +1608,10 @@ def build_command(
     base_duration = segment.duration
     out_duration = base_duration + banner_dur
     if plan is not None and plan.active:
-        trimmed = max(0.1, base_duration - plan.trim_start - plan.trim_end)
+        trimmed = max(0.1, out_duration - plan.trim_start - plan.trim_end)
         # trim/atrim уже точно ограничивают потоки. Выходной -t должен быть
         # в шкале после setpts= PTS/speed, иначе замедленный клип обрежется.
-        out_duration = trimmed / max(0.01, plan.speed) + banner_dur + 0.05
+        out_duration = trimmed / max(0.01, plan.speed) + 0.05
     args += uniquifier.metadata_args(plan)
     args += [
         "-pix_fmt", "yuv420p",
@@ -1998,7 +2020,8 @@ def render_clips(
     results: dict[int, Path] = {}
     errors: list[str] = []
     state = {"done": 0, "cancelled": False, "hw_failed": False}
-    audio_probe_cache: dict[tuple[str, int | None], bool] = {}
+    probe_cache: dict[Path, tuple[bool, bool]] = {}
+    probe_locks: dict[Path, threading.Lock] = {}
     lock = threading.Lock()
     uniq_mode = uniquifier.normalize_mode(uniquify_mode)
     uniq_base_seed = uniquify_seed
@@ -2035,18 +2058,23 @@ def render_clips(
         ffprobe_bin = str(Path(ffmpeg).with_name("ffprobe.exe"))
         if not Path(ffprobe_bin).is_file():
             ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
-        if has_audio is not None:
-            source_has_audio = bool(has_audio)
-        else:
-            probe_key = (str(source), audio_stream_index)
-            if probe_key not in audio_probe_cache:
-                audio_probe_cache[probe_key] = has_audio_stream(
+        # Отдельная блокировка: два воркера одного файла не запускают
+        # одинаковые ffprobe параллельно и не задерживают отмену через lock.
+        with lock:
+            probe_lock = probe_locks.setdefault(source, threading.Lock())
+        with probe_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Рендер отменён пользователем")
+            if source not in probe_cache:
+                audio_ok = bool(has_audio) if has_audio is not None else has_audio_stream(
                     ffprobe_bin, source, audio_stream_index
                 )
-            source_has_audio = audio_probe_cache[probe_key]
-        if run_preflight and not has_video_stream(
-            ffprobe_bin, source, cancel_event=cancel_event
-        ):
+                video_ok = not run_preflight or has_video_stream(
+                    ffprobe_bin, source, cancel_event=cancel_event
+                )
+                probe_cache[source] = audio_ok, video_ok
+            source_has_audio, source_has_video = probe_cache[source]
+        if not source_has_video:
             raise RuntimeError(
                 f"Входной файл не содержит видеопотока ({source.name}) — требуется скачивание видеосегмента."
             )
@@ -2070,7 +2098,9 @@ def render_clips(
             if (measured_loudness_list is not None and index < len(measured_loudness_list))
             else None
         )
-        if cached_m is not None:
+        if not source_has_audio:
+            measured = None
+        elif cached_m is not None:
             measured = cached_m
         else:
             measured = measure_loudness(
@@ -2090,7 +2120,8 @@ def render_clips(
             if plan_i is None:
                 banner_i = None  # вставка не помещается по правилам партнёрки
         # Staged-файл рядом с выходом: при сбое старый MP4 остаётся доступен.
-        staged = out_dir / f".staged_{index + 1:03d}.mp4"
+        # Отменённый воркер ещё может удалять свой файл при старте повторного рендера.
+        staged = out_dir / f".staged_{index + 1:03d}_{uuid.uuid4().hex[:10]}.mp4"
 
         def clip_progress(f: float) -> None:
             if progress:
@@ -2104,44 +2135,46 @@ def render_clips(
             cens_i = censor_intervals_list[index] if censor_intervals_list else None
             raw_sub = subtitle_paths[index] if subtitle_paths else None
             uniq_sub: Path | None = None
-            if uniq_plan is not None and uniq_plan.active and raw_sub is not None:
-                uniq_sub = out_dir / f".uniq_sub_{index:03d}_{uuid.uuid4().hex[:6]}.ass"
-                uniquifier.adjust_ass_file(raw_sub, uniq_plan, uniq_sub)
-            safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(uniq_sub or raw_sub)
-            safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
-            # Пользовательский мультивыбор приоритетнее одиночного пресета
-            # во всех режимах, а не только в full_retention.
-            clip_ret_video = resolve_retention_video_for_clip(
-                retention_video,
-                retention_videos,
-                clip_index=index,
-                shuffled_pool=shuffled_ret_pool,
-            ) or retention_video_path
-            if mode_i == "full_retention" and clip_ret_video is None:
-                log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
-            cmd = build_command(
-                ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
-                subtitles=safe_sub,
-                audio_filter=audio_filter, fonts_dir=safe_fonts, crop_path=path_i,
-                split=split, timed_plan=plan_i, banner_has_audio=banner_has_audio,
-                duck_volume=duck_volume, banner_audio_volume=banner_audio_volume,
-                ffmpeg_threads=ffmpeg_threads, ffmpeg_preset=preset_name,
-                censor_intervals=cens_i,
-                pre_crop=pre_crop,
-                retention_video=clip_ret_video,
-                audio_stream_index=audio_stream_index,
-                retention_height_pct=retention_height_pct,
-                retention_random_start=retention_random_start,
-                uniquify_plan=uniq_plan,
-                overlay_image_path=overlay_image_path,
-                overlay_x=overlay_x,
-                overlay_y=overlay_y,
-                overlay_scale=overlay_scale,
-                overlay_start=overlay_start,
-                overlay_end=overlay_end,
-                has_audio=source_has_audio,
-            )
+            tmp_sub_cleanup: Path | None = None
             try:
+                if uniq_plan is not None and uniq_plan.active and raw_sub is not None:
+                    uniq_sub = out_dir / f".uniq_sub_{index:03d}_{uuid.uuid4().hex[:6]}.ass"
+                    ass_plan = _timeline_plan(uniq_plan, _pause_duration(banner_i, plan_i))
+                    uniquifier.adjust_ass_file(raw_sub, ass_plan, uniq_sub)
+                safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(uniq_sub or raw_sub)
+                safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
+                # Пользовательский мультивыбор приоритетнее одиночного пресета
+                # во всех режимах, а не только в full_retention.
+                clip_ret_video = resolve_retention_video_for_clip(
+                    retention_video,
+                    retention_videos,
+                    clip_index=index,
+                    shuffled_pool=shuffled_ret_pool,
+                ) or retention_video_path
+                if mode_i == "full_retention" and clip_ret_video is None:
+                    log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
+                cmd = build_command(
+                    ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
+                    subtitles=safe_sub,
+                    audio_filter=audio_filter, fonts_dir=safe_fonts, crop_path=path_i,
+                    split=split, timed_plan=plan_i, banner_has_audio=banner_has_audio,
+                    duck_volume=duck_volume, banner_audio_volume=banner_audio_volume,
+                    ffmpeg_threads=ffmpeg_threads, ffmpeg_preset=preset_name,
+                    censor_intervals=cens_i,
+                    pre_crop=pre_crop,
+                    retention_video=clip_ret_video,
+                    audio_stream_index=audio_stream_index,
+                    retention_height_pct=retention_height_pct,
+                    retention_random_start=retention_random_start,
+                    uniquify_plan=uniq_plan,
+                    overlay_image_path=overlay_image_path,
+                    overlay_x=overlay_x,
+                    overlay_y=overlay_y,
+                    overlay_scale=overlay_scale,
+                    overlay_start=overlay_start,
+                    overlay_end=overlay_end,
+                    has_audio=source_has_audio,
+                )
                 renderer.render_clip(
                     cmd, segment.duration, progress=clip_progress,
                     cancel_event=cancel_event, below_normal=below_normal,

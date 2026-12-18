@@ -1,27 +1,29 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, nativePickVideo } from "./api";
 import { normalizeStudioConfig, retentionPatchFromPreset } from "./utils/configNorm";
-import { BatchReelsModal } from "./components/BatchReelsModal";
-import { ClipEditorModal } from "./components/ClipEditorModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ClipPlayerModal } from "./components/ClipPlayerModal";
 import { ClipsGrid } from "./components/ClipsGrid";
-import { DownloaderView } from "./components/DownloaderView";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { ProjectsView } from "./components/ProjectsView";
 import { PublishModal } from "./components/PublishModal";
 import { RepairModal } from "./components/RepairModal";
 import { SendToBotModal } from "./components/SendToBotModal";
-import { SettingsView } from "./components/SettingsView";
-import { SetupWizardModal } from "./components/SetupWizardModal";
 import { type NavTab, SidebarConfig } from "./components/SidebarConfig";
-import { StreamersView } from "./components/StreamersView";
 import { Drawer } from "./components/ui";
 import { WebcamPickerModal } from "./components/WebcamPickerModal";
 import { useUpdateStatus } from "./hooks/useUpdateStatus";
 import { applyUiScale, isEditableTarget, loadUiScale, persistUiScale, stepUiScale } from "./utils/uiScale";
 import { WysiwygPreview } from "./components/WysiwygPreview";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, RepairResult, StudioConfig } from "./types";
+
+const ClipEditorModal = React.lazy(() => import("./components/ClipEditorModal").then(m => ({ default: m.ClipEditorModal })));
+const SetupWizardModal = React.lazy(() => import("./components/SetupWizardModal").then(m => ({ default: m.SetupWizardModal })));
+const BatchReelsModal = React.lazy(() => import("./components/BatchReelsModal").then(m => ({ default: m.BatchReelsModal })));
+const StreamersView = React.lazy(() => import("./components/StreamersView").then(m => ({ default: m.StreamersView })));
+const SettingsView = React.lazy(() => import("./components/SettingsView").then(m => ({ default: m.SettingsView })));
+const DownloaderView = React.lazy(() => import("./components/DownloaderView").then(m => ({ default: m.DownloaderView })));
+const loadingPanel = <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/70 text-white">Загрузка…</div>;
 
 const FALLBACK_CONFIG: StudioConfig = {
   source_mode: "video",
@@ -248,17 +250,22 @@ export default function App() {
     if (queuedJobs.length > 0) return true;
     if (batchRerender && (batchRerender.status === "running" || batchRerender.status === "restoring")) return true;
     if (!activeProject) return false;
-    if (activeProject.status === "queued" || activeProject.status === "running") return true;
+    if (["queued", "running", "downloading", "transcribing", "scoring", "rendering"].includes(activeProject.status)) return true;
     return clips.some((c) => c.status === "rendering" || c.status === "pending" || c.status === "queued");
   }, [activeProject, clips, queuedJobs.length, batchRerender]);
 
   useEffect(() => {
     const pid = activeProject?.id;
     if (!shouldPoll) return;
-    const timer = setInterval(async () => {
+    let stale = false;
+    let inFlight = false;
+    const poll = async () => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
       try {
         if (pid) {
           const res = await api.getProject(pid);
+          if (stale) return;
           setActiveProject(res.project);
           setClips(res.clips);
           if (res.logs) setProjectLogs(res.logs);
@@ -280,9 +287,17 @@ export default function App() {
         }
       } catch {
         /* ignore transient background polling error */
+      } finally {
+        inFlight = false;
       }
-    }, 1200);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(poll, 1200);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      stale = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, [shouldPoll, activeProject?.id]);
 
   const patchConfig = (patch: Partial<StudioConfig>) => {
@@ -549,7 +564,14 @@ export default function App() {
     }
   };
 
-  const effectiveWebcamSource = source.trim() || activeProject?.source_url_or_path || "";
+  const pickingProject = wizardOpen && wizardMode === "rerender";
+  const effectiveWebcamSource = pickingProject
+    ? activeProject?.source_url_or_path || ""
+    : source.trim() || activeProject?.source_url_or_path || "";
+  const webcamDraft = useRef<{
+    region: StudioConfig["webcam_region"];
+    apply: (region: StudioConfig["webcam_region"]) => void;
+  } | null>(null);
   const effectiveProjectId =
     activeProject && activeProject.source_url_or_path === effectiveWebcamSource
       ? activeProject.id
@@ -675,6 +697,7 @@ export default function App() {
     }
   };
 
+  const [deferSetup, setDeferSetup] = useState(false);
   const [repairModalOpen, setRepairModalOpen] = useState(false);
   const [repairBusy, setRepairBusy] = useState(false);
   const [repairResult, setRepairResult] = useState<RepairResult | null>(null);
@@ -843,7 +866,11 @@ export default function App() {
           />
       )}
 
-      {tab === "downloader" && <DownloaderView aiEnabled={Boolean(health?.ai_enabled)} />}
+      {tab === "downloader" && (
+        <React.Suspense fallback={loadingPanel}>
+          <DownloaderView aiEnabled={Boolean(health?.ai_enabled)} />
+        </React.Suspense>
+      )}
 
       {tab === "projects" && (
         <ProjectsView
@@ -866,23 +893,27 @@ export default function App() {
       )}
 
       {tab === "streamers" && (
-        <StreamersView
-          presets={presets}
-          assets={assets}
-          currentConfig={config}
-          onProjectQueued={(proj) => {
-            void refreshProjects();
-            setActiveProject(proj);
-            setClips([]);
-            setProjectLogs([]);
-            setSelectedClipId(null);
-            setTab("studio");
-          }}
-        />
+        <React.Suspense fallback={loadingPanel}>
+          <StreamersView
+            presets={presets}
+            assets={assets}
+            currentConfig={config}
+            onProjectQueued={(proj) => {
+              void refreshProjects();
+              setActiveProject(proj);
+              setClips([]);
+              setProjectLogs([]);
+              setSelectedClipId(null);
+              setTab("studio");
+            }}
+          />
+        </React.Suspense>
       )}
 
       {tab === "settings" && (
-        <SettingsView health={health} onHealthRefresh={refreshHealth} update={updater} />
+        <React.Suspense fallback={loadingPanel}>
+          <SettingsView health={health} onHealthRefresh={refreshHealth} update={updater} />
+        </React.Suspense>
       )}
 
       <Drawer
@@ -907,47 +938,52 @@ export default function App() {
         onReset={() => setWizardOpen(false)}
         resetLabel="Закрыть окно"
       >
-        <SetupWizardModal
-          open={wizardOpen}
-          mode={wizardMode}
-          targetClipCount={selectedBatchIds.length > 0 ? selectedBatchIds.length : clips.length}
-          source={wizardMode === "rerender" ? (activeProject?.title || source) : source}
-          initialConfig={normalizeStudioConfig(
-            wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config
-          )}
-          assets={assets}
-          presets={presets}
-          activePresetId={activePresetId}
-          onSelectPresetId={setActivePresetId}
-          onClose={() => setWizardOpen(false)}
-          onOpenWebcamPicker={() => {
-            void handleOpenWebcamPicker();
-          }}
-          onUploadBanner={handleUploadBanner}
-          onSavePreset={async (name, cfgToSave) => {
-            const res = await api.savePreset(name, cfgToSave);
-            setPresets(res.presets);
-            return res.preset;
-          }}
-          onLaunch={async (cfgToLaunch) => {
-            const cleanCfg: StudioConfig =
-              cfgToLaunch.source_mode === "movies"
-                ? cfgToLaunch
-                : { ...cfgToLaunch, part_badge_enabled: false, movie_part_badge: false };
-            setConfig(cleanCfg);
-            if (wizardMode === "rerender" && activeProject) {
-              const res = await api.rerenderAllClips(
-                activeProject.id,
-                selectedBatchIds.length > 0 ? selectedBatchIds : null,
-                cleanCfg
-              );
-              setBatchRerender(res.batch);
-            } else {
-              await handleStartProjectWithConfig(cleanCfg);
-            }
-            setWizardOpen(false);
-          }}
-        />
+        {wizardOpen && (
+          <React.Suspense fallback={loadingPanel}>
+            <SetupWizardModal
+              open={wizardOpen}
+              mode={wizardMode}
+              targetClipCount={selectedBatchIds.length > 0 ? selectedBatchIds.length : clips.length}
+              source={wizardMode === "rerender" ? (activeProject?.title || source) : source}
+              initialConfig={normalizeStudioConfig(
+                wizardMode === "rerender" ? { ...FALLBACK_CONFIG, ...(activeProject?.config || config) } : config
+              )}
+              assets={assets}
+              presets={presets}
+              activePresetId={activePresetId}
+              onSelectPresetId={setActivePresetId}
+              onClose={() => setWizardOpen(false)}
+              onOpenWebcamPicker={(region, apply) => {
+                webcamDraft.current = { region, apply };
+                handleOpenWebcamPicker();
+              }}
+              onUploadBanner={handleUploadBanner}
+              onSavePreset={async (name, cfgToSave) => {
+                const res = await api.savePreset(name, cfgToSave);
+                setPresets(res.presets);
+                return res.preset;
+              }}
+              onLaunch={async (cfgToLaunch) => {
+                const cleanCfg: StudioConfig =
+                  cfgToLaunch.source_mode === "movies"
+                    ? cfgToLaunch
+                    : { ...cfgToLaunch, part_badge_enabled: false, movie_part_badge: false };
+                setConfig(cleanCfg);
+                if (wizardMode === "rerender" && activeProject) {
+                  const res = await api.rerenderAllClips(
+                    activeProject.id,
+                    selectedBatchIds.length > 0 ? selectedBatchIds : null,
+                    cleanCfg
+                  );
+                  setBatchRerender(res.batch);
+                } else {
+                  await handleStartProjectWithConfig(cleanCfg);
+                }
+                setWizardOpen(false);
+              }}
+            />
+          </React.Suspense>
+        )}
       </ErrorBoundary>
 
       <ClipPlayerModal
@@ -977,10 +1013,16 @@ export default function App() {
         open={webcamPickerOpen}
         source={effectiveWebcamSource}
         projectId={effectiveProjectId}
-        initialRegion={config.webcam_region}
-        initialFrameUrl={webcamFrameUrl}
-        onClose={() => setWebcamPickerOpen(false)}
+        initialRegion={webcamDraft.current?.region ?? config.webcam_region}
+        initialFrameUrl={wizardOpen ? null : webcamFrameUrl}
+        onClose={() => { webcamDraft.current = null; setWebcamPickerOpen(false); }}
         onApply={(region, frameUrl) => {
+          if (webcamDraft.current) {
+            webcamDraft.current.apply(region);
+            webcamDraft.current = null;
+            setWebcamPickerOpen(false);
+            return;
+          }
           patchConfig({ webcam_region: region, webcam_locked: true });
           if (frameUrl) setWebcamFrameUrl(frameUrl);
           setWebcamStatus(`Вебка выбрана вручную: ${region.map((v) => v.toFixed(2)).join(", ")}`);
@@ -1001,19 +1043,23 @@ export default function App() {
         }}
       />
 
-      <BatchReelsModal
-        open={batchOpen}
-        clips={batchClips}
-        onClose={() => setBatchOpen(false)}
-        onOpenSettings={() => {
-          setBatchOpen(false);
-          setTab("settings");
-        }}
-        onUpdated={(summary) => {
-          void refreshActiveProject();
-          if (summary) setPublishNotice(summary);
-        }}
-      />
+      {batchOpen && (
+        <React.Suspense fallback={loadingPanel}>
+          <BatchReelsModal
+            open={batchOpen}
+            clips={batchClips}
+            onClose={() => setBatchOpen(false)}
+            onOpenSettings={() => {
+              setBatchOpen(false);
+              setTab("settings");
+            }}
+            onUpdated={(summary) => {
+              void refreshActiveProject();
+              if (summary) setPublishNotice(summary);
+            }}
+          />
+        </React.Suspense>
+      )}
 
       <SendToBotModal
         open={sendToBotOpen}
@@ -1035,30 +1081,35 @@ export default function App() {
         onReset={() => setEditorClipId(null)}
         resetLabel="Закрыть редактор"
       >
-        <ClipEditorModal
-          clipId={editorClipId}
-          globalConfig={config}
-          projectConfig={activeProject?.config}
-          projectSourceMode={activeProject?.source_mode}
-          assets={assets}
-          aiEnabled={Boolean(health?.ai_enabled)}
-          onClose={() => setEditorClipId(null)}
-          onSaved={(updatedClip, rerendering) => {
-            setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
-            setSelectedClipId(updatedClip.id);
-            if (rerendering) {
-              setPreviewUrl(null);
-            }
-          }}
-          onApplyToAll={async (overrides) => {
-            if (!activeProject) return;
-            const res = await api.rerenderAllClips(activeProject.id, null, overrides);
-            setBatchRerender(res.batch);
-          }}
-          onRetentionsUpdated={(items) =>
-            setAssets((prev) => (prev ? { ...prev, retentions: items } : prev))
-          }
-        />
+        {editorClipId && (
+          <React.Suspense fallback={loadingPanel}>
+            <ClipEditorModal
+              clipId={editorClipId}
+              globalConfig={config}
+              projectConfig={activeProject?.config}
+              projectSourceMode={activeProject?.source_mode}
+              projectSource={activeProject?.source_url_or_path}
+              assets={assets}
+              aiEnabled={Boolean(health?.ai_enabled)}
+              onClose={() => setEditorClipId(null)}
+              onSaved={(updatedClip, rerendering) => {
+                setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
+                setSelectedClipId(updatedClip.id);
+                if (rerendering) {
+                  setPreviewUrl(null);
+                }
+              }}
+              onApplyToAll={async (overrides) => {
+                if (!activeProject) return;
+                const res = await api.rerenderAllClips(activeProject.id, null, overrides);
+                setBatchRerender(res.batch);
+              }}
+              onRetentionsUpdated={(items) =>
+                setAssets((prev) => (prev ? { ...prev, retentions: items } : prev))
+              }
+            />
+          </React.Suspense>
+        )}
       </ErrorBoundary>
 
       <RepairModal
@@ -1071,7 +1122,8 @@ export default function App() {
       />
 
       <OnboardingModal
-        open={Boolean(health?.needs_onboarding)}
+        open={Boolean(health?.needs_onboarding) && !deferSetup}
+        onDefer={() => setDeferSetup(true)}
         health={health}
         onCompleted={async () => {
           await refreshHealth(false);
