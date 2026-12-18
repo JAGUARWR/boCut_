@@ -33,7 +33,7 @@ class TelegramAudit(unittest.TestCase):
         self.assertEqual(len(requests), 1)
         for response in (httpx.Response(200, text="html"), httpx.Response(403, text="secret123")):
             with self.assertRaises(StudioApiError) as error:
-                self.client(lambda req: response)._sync_request("GET", "/test")
+                self.client(lambda req, response=response: response)._sync_request("GET", "/test")
             self.assertNotIn("secret123", str(error.exception))
 
     def test_failed_download_preserves_previous_clip(self):
@@ -41,7 +41,7 @@ class TelegramAudit(unittest.TestCase):
             dest = Path(tmp) / "clip.mp4"
             dest.write_bytes(b"old")
             for code in (404, 200, 307):
-                client = self.client(lambda req: httpx.Response(code))
+                client = self.client(lambda req, code=code: httpx.Response(code))
                 with self.assertRaises(StudioApiError):
                     client._download_clip_sync("1", dest)
                 self.assertEqual(dest.read_bytes(), b"old")
