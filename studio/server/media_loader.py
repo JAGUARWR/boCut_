@@ -157,14 +157,32 @@ def _youtube_client_attempts(
     quality: str | None = None,
 ) -> list[dict[str, Any]]:
     """Шаги цепочки: клиенты YouTube + (для max) смена формата при 403."""
-    chain = tuple(getattr(downloader, "_YOUTUBE_VIDEO_CHAIN", ()) or ())
+    chain = list(tuple(getattr(downloader, "_YOUTUBE_VIDEO_CHAIN", ()) or ()))
     is_max = quality is not None and str(quality).strip().lower() in ("max", "")
     attempts: list[dict[str, Any]] = []
+    tail: list[dict[str, Any]] = []
+    if chain and isinstance(chain[-1], dict) and not chain[-1].get("player_client"):
+        tail.append(chain.pop())
     for step in chain:
         opts = dict(base_opts)
         clients = step.get("player_client") if isinstance(step, dict) else None
         if clients:
             opts["extractor_args"] = {"youtube": {"player_client": list(clients)}}
+        if is_max and isinstance(step, dict) and step.get("format"):
+            opts["format"] = str(step["format"])
+        attempts.append(opts)
+    for _label, clients in getattr(downloader, "YOUTUBE_ANTIBOT_PROFILES", ()):
+        if tuple(clients) == ("android_vr",) or any(
+            tuple(a.get("player_client") or ()) == tuple(clients) for a in attempts
+        ):
+            continue
+        opts = dict(base_opts)
+        opts.pop("cookiefile", None)
+        opts.pop("cookiesfrombrowser", None)
+        opts["extractor_args"] = {"youtube": {"player_client": list(clients)}}
+        attempts.append(opts)
+    for step in tail:
+        opts = dict(base_opts)
         if is_max and isinstance(step, dict) and step.get("format"):
             opts["format"] = str(step["format"])
         attempts.append(opts)
@@ -344,12 +362,12 @@ def _build_download_request(
 
     if eff_mode == "video":
         if eff_quality == "max":
-            opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+            opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[vcodec!=none]"
         else:
             max_h = int(eff_quality.rstrip("p"))
             opts["format"] = (
                 f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]/"
-                f"bestvideo[height<={max_h}]+bestaudio/best[height<={max_h}]/best"
+                f"bestvideo[height<={max_h}]+bestaudio/best[height<={max_h}][vcodec!=none]/best[vcodec!=none]"
             )
         opts["merge_output_format"] = "mp4"
     elif eff_mode == "audio":

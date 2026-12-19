@@ -862,6 +862,7 @@ export default function App() {
             audioTracks={audioTracks}
             audioTracksLoading={audioTracksLoading}
             errorMsg={errorMsg}
+            onOpenSettings={() => setTab("settings")}
             aiEnabled={Boolean(health?.ai_enabled)}
           />
       )}

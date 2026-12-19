@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from core import ai, local_analyze, paths, runtime, source_cache, splitter, time_range
+from core import ai, local_analyze, paths, processor, runtime, source_cache, splitter, time_range
 from core.downloader import (
     DownloadCancelled,
     cut_local_section,
@@ -47,6 +47,58 @@ from core.transcriber import (
     write_ass_hook,
     write_ass_karaoke,
 )
+
+VIDEO_STREAM_MISSING_MSG = (
+    "Скачанный файл не содержит видеодорожки (видеопотока) "
+    "(возможно, Twitch/сайт отдал только аудио). "
+    "Попробуйте другой формат или перекачайте источник."
+)
+
+
+class VideoStreamMissingError(RuntimeError):
+    """После загрузки и одного жёсткого повтора в файле так и нет видео."""
+
+
+def _ensure_downloaded_video(
+    path: Path,
+    *,
+    ffprobe: str,
+    log: Callable[[str], None],
+    redownload_once: Callable[[], Path],
+    label: str = "Видео",
+) -> Path:
+    if processor.has_video_stream(ffprobe, path):
+        return path
+    log(
+        f"{label}: скачанный файл без видеодорожки — повторяю загрузку "
+        "с жёстким видео-селектором (vcodec!=none)…"
+    )
+    retry_path = redownload_once()
+    if processor.has_video_stream(ffprobe, retry_path):
+        return retry_path
+    raise VideoStreamMissingError(VIDEO_STREAM_MISSING_MSG)
+
+
+def _ensure_video_segments(
+    paths_list: list[Path],
+    *,
+    ffprobe: str,
+    log: Callable[[str], None],
+    redownload_once: Callable[[], list[Path]],
+) -> list[Path]:
+    def _bad() -> bool:
+        return any(not processor.has_video_stream(ffprobe, p) for p in (paths_list or []))
+
+    if not _bad():
+        return paths_list
+    log(
+        "Скачанный фрагмент не содержит видеодорожки — повторяю загрузку "
+        "с жёстким видео-селектором (vcodec!=none)…"
+    )
+    retry_paths = redownload_once()
+    if any(not processor.has_video_stream(ffprobe, p) for p in (retry_paths or [])):
+        raise VideoStreamMissingError(VIDEO_STREAM_MISSING_MSG)
+    return retry_paths
 
 
 def assign_random_clip_styles(metas: list[dict], *, fonts=None, rng=None) -> list[dict]:
@@ -610,32 +662,64 @@ def run_job(
         on_progress("Скачивание видео…", 0.02)
         section_range = _section_range(config)
         media_timeline = "full_source"
-        try:
-            video_path = download_video(
+
+        def _download_main_video(force_video: bool = False) -> Path:
+            extra: dict[str, Any] = {}
+            if force_video:
+                extra["force_video_selector"] = True
+            return download_video(
                 src, job_temp, ffmpeg_dir,
                 log=log, cancel_event=cancel_event,
                 status_cb=lambda msg, frac: on_progress(msg, 0.02 + (frac or 0.0) * 0.18),
                 register_process=register_process,
                 unregister_process=unregister_process,
                 max_quality=config.max_quality,
-                use_cache=not range_active,
+                use_cache=(not range_active and not force_video),
                 section_range=section_range,
+                **extra,
+            )
+
+        try:
+            video_path = _download_main_video(False)
+            video_path = _ensure_downloaded_video(
+                video_path,
+                ffprobe=config.ffprobe,
+                log=log,
+                label="Скачанное видео",
+                redownload_once=lambda: _download_main_video(True),
             )
             media_timeline = "section_local" if section_range is not None else "full_source"
         except DownloadCancelled:
+            raise
+        except VideoStreamMissingError:
             raise
         except Exception as exc:
             if section_range is None:
                 raise
             log(f"Не удалось скачать секцию видео ({exc}); качаю целиком и режу через FFmpeg.")
-            video_path = download_video(
-                src, job_temp, ffmpeg_dir,
-                log=log, cancel_event=cancel_event,
-                status_cb=lambda msg, frac: on_progress(msg, 0.02 + (frac or 0.0) * 0.15),
-                register_process=register_process,
-                unregister_process=unregister_process,
-                max_quality=config.max_quality,
-                use_cache=False,
+
+            def _download_fallback_video(force_video: bool = False) -> Path:
+                extra: dict[str, Any] = {}
+                if force_video:
+                    extra["force_video_selector"] = True
+                return download_video(
+                    src, job_temp, ffmpeg_dir,
+                    log=log, cancel_event=cancel_event,
+                    status_cb=lambda msg, frac: on_progress(msg, 0.02 + (frac or 0.0) * 0.15),
+                    register_process=register_process,
+                    unregister_process=unregister_process,
+                    max_quality=config.max_quality,
+                    use_cache=False,
+                    **extra,
+                )
+
+            video_path = _download_fallback_video(False)
+            video_path = _ensure_downloaded_video(
+                video_path,
+                ffprobe=config.ffprobe,
+                log=log,
+                label="Резервное видео",
+                redownload_once=lambda: _download_fallback_video(True),
             )
             cut_path = job_temp / "range_video.mp4"
             video_path = cut_local_section(
@@ -1142,16 +1226,36 @@ def run_job(
         _local_ranges, abs_ranges, localized_segments = _stream_range_plan(
             segments, duration, range_offset
         )
-        try:
-            clip_sources = download_sections(
-                src, job_temp, ffmpeg_dir, abs_ranges,
+        def _download_stream_sections(
+            force_video: bool = False,
+            target_dir: Path | None = None,
+        ) -> list[Path]:
+            extra: dict[str, Any] = {}
+            if force_video:
+                extra["force_video_selector"] = True
+            return download_sections(
+                src, target_dir or job_temp, ffmpeg_dir, abs_ranges,
                 log=log, cancel_event=cancel_event,
                 status_cb=lambda msg, frac: on_progress(msg, 0.65 + (frac or 0.0) * 0.15),
                 register_process=register_process,
                 unregister_process=unregister_process,
                 max_quality=config.max_quality,
+                **extra,
+            )
+
+        try:
+            clip_sources = _download_stream_sections(False)
+            clip_sources = _ensure_video_segments(
+                clip_sources,
+                ffprobe=config.ffprobe,
+                log=log,
+                redownload_once=lambda: _download_stream_sections(
+                    True, job_temp / "sections_retry"
+                ),
             )
         except DownloadCancelled:
+            raise
+        except VideoStreamMissingError:
             raise
         except Exception as exc:
             log(
@@ -1180,14 +1284,29 @@ def run_job(
                 fallback_dir = job_temp / "stream_fallback_full"
                 fallback_dir.mkdir(parents=True, exist_ok=True)
                 log("Локальный источник без видео — скачиваю полный видеофайл для фолбэка.")
-                fallback_source = download_video(
-                    src, fallback_dir, ffmpeg_dir,
-                    log=log, cancel_event=cancel_event,
-                    status_cb=lambda msg, frac: on_progress(msg, 0.65 + (frac or 0.0) * 0.10),
-                    register_process=register_process,
-                    unregister_process=unregister_process,
-                    max_quality=config.max_quality,
-                    use_cache=False,
+
+                def _download_fallback_full(force_video: bool = False) -> Path:
+                    extra: dict[str, Any] = {}
+                    if force_video:
+                        extra["force_video_selector"] = True
+                    return download_video(
+                        src, fallback_dir, ffmpeg_dir,
+                        log=log, cancel_event=cancel_event,
+                        status_cb=lambda msg, frac: on_progress(msg, 0.65 + (frac or 0.0) * 0.10),
+                        register_process=register_process,
+                        unregister_process=unregister_process,
+                        max_quality=config.max_quality,
+                        use_cache=False,
+                        **extra,
+                    )
+
+                fallback_source = _download_fallback_full(False)
+                fallback_source = _ensure_downloaded_video(
+                    fallback_source,
+                    ffprobe=config.ffprobe,
+                    log=log,
+                    label="Резервное видео",
+                    redownload_once=lambda: _download_fallback_full(True),
                 )
                 temp_files.append(fallback_source)
                 cut_ranges = list(abs_ranges)
@@ -1205,6 +1324,14 @@ def run_job(
                         unregister_process=unregister_process,
                     )
                 )
+            clip_sources = _ensure_video_segments(
+                clip_sources,
+                ffprobe=config.ffprobe,
+                log=log,
+                redownload_once=lambda: _download_stream_sections(
+                    True, job_temp / "sections_retry"
+                ),
+            )
         temp_files.extend(clip_sources)
         segments = localized_segments
         log(f"Фрагменты скачаны: {len(clip_sources)} шт. (экономный режим)")

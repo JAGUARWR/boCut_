@@ -181,18 +181,82 @@ def detect_installed_browsers() -> list[str]:
     return found
 
 
+def validate_netscape_cookies_text(text: str) -> bool:
+    """Проверяет, что текст похож на Netscape HTTP Cookie File (без раскрытия содержимого)."""
+    raw = str(text or "").lstrip("\ufeff")
+    if not raw.strip():
+        return False
+    rows = 0
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or (s.startswith("#") and not s.startswith("#HttpOnly_")):
+            continue
+        parts = s.split("\t")
+        if len(parts) < 7:
+            continue
+        domain = parts[0]
+        if domain.startswith("#HttpOnly_"):
+            domain = domain[len("#HttpOnly_"):]
+        domain = domain.strip().lstrip(".")
+        if not domain or "." not in domain:
+            continue
+        if parts[1].strip().upper() not in ("TRUE", "FALSE") or parts[3].strip().upper() not in ("TRUE", "FALSE"):
+            continue
+        try:
+            int(float(parts[4].strip() or "0"))
+        except ValueError:
+            continue
+        if not parts[5].strip():
+            continue
+        rows += 1
+    return rows > 0
+
+
+def _auto_cookie_candidates() -> tuple[Path, ...]:
+    return (runtime.cookies_txt_path(), runtime.youtube_cookies_path())
+
+
+def cookies_file_exists() -> bool:
+    """True, если есть непустой активный/загруженный файл cookies.txt."""
+    return active_youtube_cookies_file() is not None
+
+
+def delete_cookies_file() -> bool:
+    """Удаляет загруженный cookies.txt и legacy youtube_cookies.txt, не логируя содержимое."""
+    removed = False
+    for path in _auto_cookie_candidates():
+        try:
+            if path.is_file():
+                path.unlink()
+                removed = True
+        except OSError:
+            pass
+    try:
+        if (os.environ.get("YTDLP_COOKIES_FILE") or "").strip():
+            from utils import env_file
+
+            env_file.update_env_file({"YTDLP_COOKIES_FILE": ""}, sync_environ=True)
+            os.environ.pop("YTDLP_COOKIES_FILE", None)
+    except Exception:
+        pass
+    return removed
+
+
 def active_youtube_cookies_file() -> Path | None:
-    """Возвращает активный Netscape файл cookies (явный YTDLP_COOKIES_FILE или youtube_cookies.txt)."""
+    """Возвращает активный Netscape файл cookies (явный YTDLP_COOKIES_FILE или cookies.txt)."""
     raw = (os.environ.get("YTDLP_COOKIES_FILE") or "").strip()
     if raw:
         p = Path(raw)
         if p.is_file() and p.stat().st_size > 0:
             return p
-    auto_file = runtime.youtube_cookies_path()
-    if auto_file.is_file() and auto_file.stat().st_size > 0 and (
-        has_youtube_auth_cookies(auto_file) or count_netscape_cookies(auto_file) > 0
-    ):
-        return auto_file
+    for auto_file in _auto_cookie_candidates():
+        try:
+            if auto_file.is_file() and auto_file.stat().st_size > 0 and (
+                has_youtube_auth_cookies(auto_file) or count_netscape_cookies(auto_file) > 0
+            ):
+                return auto_file
+        except OSError:
+            continue
     return None
 
 
@@ -215,16 +279,10 @@ def youtube_auth_status() -> dict:
 
 
 def logout_youtube(env_path: Path | None = None) -> None:
-    """Удаляет youtube_cookies.txt, очищает YTDLP_COOKIES_FILE и папку yt_auth_profile."""
+    """Удаляет cookies.txt/youtube_cookies.txt, очищает YTDLP_COOKIES_FILE и папку yt_auth_profile."""
     from utils import env_file
 
-    cpath = runtime.youtube_cookies_path()
-    try:
-        if cpath.is_file():
-            cpath.unlink()
-    except OSError:
-        pass
-
+    delete_cookies_file()
     prof = runtime.yt_auth_profile_dir()
     if prof.exists():
         shutil.rmtree(prof, ignore_errors=True)

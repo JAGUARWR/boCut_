@@ -64,6 +64,7 @@ class TestYoutubeFallbackChain(unittest.TestCase):
                 mock.patch.object(downloader, "_run_ytdlp_cli", side_effect=fake_cli),
                 mock.patch.object(downloader, "_ensure_ffmpeg_path"),
                 mock.patch("core.runtime.find_ffprobe", return_value=None),
+                mock.patch.object(downloader, "_cached_youtube_clients", return_value=None),
             ):
                 downloader.download_video(
                     "https://www.youtube.com/watch?v=abc",
@@ -76,10 +77,12 @@ class TestYoutubeFallbackChain(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertIn("tv,android_vr", " ".join(calls[0]))
         self.assertIn("android_vr", " ".join(calls[1]))
-        # Формат остаётся мердж-селектором качества, а не одиночным 360p «best».
+        # Формат остаётся мердж-селектором качества с обязательным видео-потоком,
+        # а не одиночным 360p «best»/audio-only.
         fmt_idx = calls[2].index("-f") + 1
         self.assertNotEqual(calls[2][fmt_idx], "best")
-        self.assertIn("bv*", calls[2][fmt_idx])
+        self.assertIn("bestvideo", calls[2][fmt_idx])
+        self.assertIn("vcodec!=none", calls[2][fmt_idx])
 
 
 class TestRetentionFeedback(unittest.TestCase):

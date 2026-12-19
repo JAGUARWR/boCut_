@@ -559,7 +559,10 @@ class TestStreamRangeAndSections(unittest.TestCase):
                     pipeline, "download_sections", side_effect=RuntimeError("section fail")
                 ),
                 mock.patch.object(pipeline, "download_video", return_value=full_video) as m_vid,
-                mock.patch("core.processor.has_video_stream", return_value=False),
+                mock.patch(
+                    "core.processor.has_video_stream",
+                    side_effect=lambda _ffprobe, p: Path(p).suffix.lower() == ".mp4",
+                ),
                 mock.patch.object(pipeline, "cut_local_section", side_effect=fake_cut) as m_cut,
                 mock.patch.object(splitter, "probe_duration", return_value=60.0),
                 mock.patch.object(

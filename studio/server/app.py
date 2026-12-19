@@ -74,6 +74,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 MAX_OVERLAY_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_BANNER_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_RETENTION_UPLOAD_BYTES = 500 * 1024 * 1024
+MAX_COOKIES_UPLOAD_BYTES = 2 * 1024 * 1024
 OVERLAY_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 IMAGE_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 VIDEO_UPLOAD_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
@@ -2798,6 +2799,51 @@ def create_app(
     @app.get("/api/settings")
     def get_settings() -> dict:
         return {"settings": get_masked_settings()}
+
+    @app.post("/api/settings/cookies-file")
+    async def upload_cookies_file(file: UploadFile = File(...)) -> dict:
+        """Сохраняет загруженный Netscape cookies.txt в DATA_DIR атомарно, не логируя содержимое."""
+        tmp_path, _total = await _stream_upload_to_temp(
+            file, MAX_COOKIES_UPLOAD_BYTES, prefix="cookies_"
+        )
+        dest = runtime.cookies_txt_path()
+        try:
+            try:
+                text = tmp_path.read_text(encoding="utf-8-sig", errors="replace")
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail="Не удалось прочитать cookies.txt.") from exc
+            if not youtube_auth.validate_netscape_cookies_text(text):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Файл не похож на Netscape cookies.txt. Установите расширение "
+                        "«Get cookies.txt LOCALLY», экспортируйте cookies с youtube.com и загрузите файл снова."
+                    ),
+                )
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_dest_name = tempfile.mkstemp(
+                prefix=".cookies_", suffix=".tmp", dir=str(dest.parent)
+            )
+            tmp_dest = Path(tmp_dest_name)
+            try:
+                with os.fdopen(fd, "wb") as out_fh, tmp_path.open("rb") as in_fh:
+                    shutil.copyfileobj(in_fh, out_fh, UPLOAD_CHUNK_BYTES)
+                os.replace(tmp_dest, dest)
+            except BaseException:
+                tmp_dest.unlink(missing_ok=True)
+                raise
+            return {
+                "ok": True,
+                "cookies_file_exists": True,
+                "cookies_count": int(youtube_auth.count_netscape_cookies(dest)),
+            }
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    @app.delete("/api/settings/cookies-file")
+    def delete_cookies_file() -> dict:
+        youtube_auth.delete_cookies_file()
+        return {"ok": True, "cookies_file_exists": False}
 
     @app.put("/api/settings")
     @app.post("/api/settings")

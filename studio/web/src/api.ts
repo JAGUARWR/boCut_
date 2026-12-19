@@ -248,6 +248,26 @@ export const api = {
       errors?: string[];
     };
   },
+  uploadCookiesFile: async (file: File) => {
+    await initSession();
+    const fd = new FormData();
+    fd.append("file", file);
+    const resp = await fetch("/api/settings/cookies-file", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: authHeaders(),
+      body: fd,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new ApiError(data.detail || `Ошибка загрузки cookies.txt (${resp.status})`, data.code);
+    }
+    return data as { ok: boolean; cookies_file_exists: boolean; cookies_count: number };
+  },
+  deleteCookiesFile: () =>
+    req<{ ok: boolean; cookies_file_exists: boolean }>("/api/settings/cookies-file", {
+      method: "DELETE",
+    }),
   deleteRetention: (filename: string) =>
     req<{ ok: boolean; retentions: RetentionVideoItem[] }>(`/api/retentions/${encodeURIComponent(filename)}`, {
       method: "DELETE",

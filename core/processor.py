@@ -2069,14 +2069,21 @@ def render_clips(
                 audio_ok = bool(has_audio) if has_audio is not None else has_audio_stream(
                     ffprobe_bin, source, audio_stream_index
                 )
-                video_ok = not run_preflight or has_video_stream(
-                    ffprobe_bin, source, cancel_event=cancel_event
-                )
+                if not source.is_file():
+                    video_ok = (not run_preflight) or has_video_stream(
+                        ffprobe_bin, source, cancel_event=cancel_event
+                    )
+                else:
+                    video_ok = has_video_stream(
+                        ffprobe_bin, source, cancel_event=cancel_event
+                    )
                 probe_cache[source] = audio_ok, video_ok
             source_has_audio, source_has_video = probe_cache[source]
         if not source_has_video:
             raise RuntimeError(
-                f"Входной файл не содержит видеопотока ({source.name}) — требуется скачивание видеосегмента."
+                "Скачанный файл не содержит видеодорожки (видеопотока) "
+                "(возможно, Twitch/сайт отдал только аудио). "
+                f"Попробуйте другой формат или перекачайте источник. ({source.name})"
             )
         path = crop_paths[index] if (crop_paths and index < len(crop_paths)) else None
         if crop_mode == "auto" and path is None:
