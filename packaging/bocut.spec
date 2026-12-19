@@ -39,8 +39,7 @@ hiddenimports = [
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "socksio",
-    "socksio.sync",
-    "socksio.async_",
+    "core.horizontal_speech",
     "bot",
     "bot.main",
     "aiogram",
@@ -52,14 +51,16 @@ for pkg in ("webview", "faster_whisper", "ctranslate2", "onnxruntime", "tokenize
         datas.extend(d)
         binaries.extend(b)
         hiddenimports.extend(h)
-    except Exception:
-        pass
+    except Exception as exc:
+        if pkg in {"webview", "faster_whisper", "ctranslate2", "onnxruntime", "tokenizers"}:
+            raise RuntimeError(f"Cannot collect required runtime package {pkg}") from exc
+        print(f"Warning: collect_all({pkg}) failed: {exc}")
 
 for sub_pkg in ("uvicorn", "fastapi", "starlette", "pydantic", "aiogram", "aiohttp", "aiohttp_socks", "aiofiles", "httpx", "httpcore", "socksio", "core", "studio", "bot", "utils"):
     try:
         hiddenimports.extend(collect_submodules(sub_pkg))
-    except Exception:
-        pass
+    except Exception as exc:
+        raise RuntimeError(f"Cannot collect submodules of {sub_pkg}") from exc
 
 for rel_src, rel_dst in (
     ("assets/fonts", "assets/fonts"),

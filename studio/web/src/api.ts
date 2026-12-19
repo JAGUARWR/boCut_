@@ -155,7 +155,57 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface HorizontalSource {
+  id: string;
+  name: string;
+  url: string;
+  duration: number;
+  width: number;
+  height: number;
+  copy_ok: boolean;
+  video_copy_ok: boolean;
+  has_audio: boolean;
+}
+
+export type CensorMode = "beep" | "mute";
+
+export interface HorizontalJob {
+  censor_profanity: boolean;
+  censor_mode: CensorMode;
+  censored_count: number;
+  job_id: string;
+  kind: "source" | "export";
+  status: "running" | "cancelling" | "done" | "error" | "cancelled";
+  progress: number;
+  stage: string;
+  error: string;
+  folder: string | null;
+  files: string[];
+}
+
+export interface HorizontalState {
+  source: HorizontalSource | null;
+  job: HorizontalJob | null;
+}
+
 export const api = {
+  horizontalState: () => req<HorizontalState>("/api/horizontal/state"),
+  horizontalSource: (source: string) => req<HorizontalState>("/api/horizontal/source", {
+    method: "POST", body: JSON.stringify({ source }),
+  }),
+  horizontalExport: (payload: {
+    source_id: string;
+    segments: { start: number; end: number; title: string }[];
+    merge: boolean;
+    stream_copy: boolean;
+    censor_profanity: boolean;
+    censor_mode: CensorMode;
+  }) => req<HorizontalState>("/api/horizontal/export", { method: "POST", body: JSON.stringify(payload) }),
+  horizontalStatus: (id: string) => req<HorizontalState>("/api/horizontal/jobs/" + encodeURIComponent(id)),
+  horizontalCancel: (id: string) =>
+    req<HorizontalState>("/api/horizontal/jobs/" + encodeURIComponent(id) + "/cancel", { method: "POST" }),
+  horizontalFolder: (id: string) =>
+    req<{ path: string }>("/api/horizontal/jobs/" + encodeURIComponent(id) + "/open-folder", { method: "POST" }),
   initSession,
   health: (refreshHw = false) =>
     req<HealthInfo>(`/api/health${refreshHw ? "?refresh_hw=true" : ""}`),

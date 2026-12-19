@@ -31,13 +31,15 @@ import { flushSync } from "react-dom";
 import { api } from "./api";
 import { Drawer } from "./components/ui";
 import { SidebarConfig } from "./components/SidebarConfig";
+import HorizontalCutterView from "./components/HorizontalCutterView";
 import { normalizeUiScale } from "./utils/uiScale";
 ${screens.map(n => 'import {' + n + '} from "./components/' + n + '"').join("\n")}
 const list = { ${screens.join(",")} };
 const config = ${fallback};
 const clip = { id:"1", project_id:"2", status:"ready", title:"Пример клипа", index_num:0,
-  start_sec:0, end_sec:30, duration_sec:30, mp4_path:"test.mp4", score:85 };
+  start_sec:0, end_sec:30, duration_sec:30, mp4_path:"test.mp4", score:85, virality_score:72.4 };
 const project = { id:"2", status:"ready", title:"Пример проекта", source_url_or_path:"test.mp4",
+  checkpoint:{segments_plan:[{score_scale:100, reason:"Вопрос и ответ · Развязка в конце"}]},
   config, created_at:"2026-01-01", updated_at:"2026-01-01" };
 let closed = 0;
 const close = () => closed++;
@@ -65,6 +67,108 @@ window.onerror = msg => issues.push(String(msg));
 window.onunhandledrejection = e => issues.push(String(e.reason));
 const delay = () => new Promise(resolve => setTimeout(resolve, 60));
 const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", cancelable:true}));
+async function checkHorizontal(app, scale) {
+  const root = createRoot(app);
+  const source = {id:"vod", name:"Стрим.mp4", width:1920, height:1080, duration:7200, copy_ok:true, video_copy_ok:true, has_audio:true};
+  let payload, opened, cancelled;
+  const running = {job_id:"working", status:"running", kind:"export", stage:"Поиск мата в отрезке 2/5", progress:42, censor_profanity:true, censor_mode:"beep"};
+  api.horizontalState = async () => ({source, job:null});
+  api.horizontalStatus = async () => ({source, job:running});
+  api.horizontalCancel = async id => {
+    cancelled = id;
+    return {source, job:{...running, status:"cancelled"}};
+  };
+  api.horizontalExport = async request => {
+    if (!cancelled) return {source, job:running};
+    payload = request;
+    return {source, job:{job_id:"export", status:"done", kind:"export", files:["Монтаж.mp4"], censor_profanity:true, censor_mode:"beep", censored_count:3}};
+  };
+  api.horizontalFolder = async id => { opened = id; };
+  const get = selector => app.querySelector(selector);
+  const key = (code, target = window) =>
+    target.dispatchEvent(new KeyboardEvent("keydown", {code, bubbles:true, cancelable:true}));
+  try {
+    flushSync(() => root.render(<div className="flex h-full w-full overflow-hidden">
+      <SidebarConfig tab="horizontal" health={null}/>
+      <div className="flex-1 min-w-0 h-full"><HorizontalCutterView active/></div>
+    </div>));
+    for (let i = 0; i < 20 && !get("video"); i++) await delay();
+    // React attaches the playback shortcuts in a passive effect after mounting video.
+    await delay();
+    const video = get("video");
+    Object.defineProperty(video, "currentTime", {value:0, writable:true});
+    let plays = 0;
+    video.play = async () => { plays++; };
+    key("Space");
+    key("ArrowRight");
+    if (plays !== 1 || video.currentTime !== 5) throw Error("player shortcuts");
+    key("ArrowLeft");
+    if (video.currentTime !== 0) throw Error("seek");
+    const initial = video.getBoundingClientRect();
+    for (let i = 0; i < 6; i++) {
+      video.currentTime = 90 + 100*i;
+      key("KeyI");
+      video.currentTime += 1.25;
+      key("KeyO");
+      await delay();
+      get(".hc-add").click();
+      await delay();
+    }
+    const rect = video.getBoundingClientRect();
+    if (app.querySelectorAll(".hc-cut").length !== 6 || !get(".hc-region")) throw Error("add cuts");
+    if (rect.height < 100 || Math.abs(rect.width - rect.height * 16/9) > 2 || rect.top !== initial.top ||
+        get(".hc-primary").getBoundingClientRect().bottom > innerHeight + 1 ||
+        get(".hc").scrollWidth > get(".hc").clientWidth + 2 ||
+        get(".hc-list").scrollWidth > get(".hc-list").clientWidth + 2) throw Error("player layout");
+    get(".hc-jump").click();
+    key("ArrowRight", get(".hc-title"));
+    if (video.currentTime !== 90) throw Error("jump or input shortcuts");
+    get('.hc-cut [aria-label="Ниже"]').click();
+    await delay();
+    get('.hc-cut [aria-label^="Удалить"]').click();
+    await delay();
+    const type = (selector, value) => {
+      const field = get(selector);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, value);
+      field.dispatchEvent(new Event("input", {bubbles:true}));
+    };
+    type(".hc-cut .hc-time", "95");
+    if (!get(".hc-primary").disabled) throw Error("invalid interval");
+    type(".hc-cut .hc-time", "1:30,125");
+    type(".hc-title", "Вступление");
+    const checkbox = get(".hc-censor input");
+    if (checkbox.checked || checkbox.disabled) throw Error("censor default");
+    checkbox.click();
+    await delay();
+    if (get(".hc-censor select")?.value !== "beep") throw Error("censor mode");
+    for (const [i, el] of app.querySelectorAll(".hc-export > label select").entries()) {
+      el.value = i ? "copy" : "merge";
+      el.dispatchEvent(new Event("change", {bubbles:true}));
+    }
+    await delay();
+    get(".hc-primary").click();
+    await delay();
+    if (get(".hc-progress progress")?.value !== 42 || !get(".hc-add").disabled ||
+        !get(".hc-progress").textContent.includes("Поиск мата") || !checkbox.disabled) throw Error("progress");
+    if (get(".hc-list").clientHeight < 92 || get(".hc-censor").scrollWidth > get(".hc-censor").clientWidth + 2 ||
+        get(".hc-progress").getBoundingClientRect().bottom > innerHeight + 1) throw Error("censor layout");
+    get(".hc-progress button").click();
+    await delay();
+    if (cancelled !== "working" || get(".hc-primary").disabled) throw Error("cancel");
+    get(".hc-primary").click();
+    await delay();
+    if (!payload?.merge || !payload.stream_copy || payload.segments.length !== 5 ||
+        !payload.censor_profanity || payload.censor_mode !== "beep" ||
+        !get(".hc-count")?.textContent.includes("Запикано фрагментов · 3") ||
+        payload.segments[0].start !== 90.125 || payload.segments[0].end !== 91.25 ||
+        payload.segments[0].title !== "Вступление" ||
+        !get(".hc-file")?.textContent.includes("Монтаж.mp4")) throw Error("export");
+    get(".hc-list .hc-secondary").click();
+    if (opened !== "export") throw Error("folder");
+    total++;
+  } catch (e) { issues.push(["HorizontalCutterView", scale, String(e)]); }
+  finally { root.unmount(); }
+}
 async function run() {
   const app = document.getElementById("root");
   if (normalizeUiScale(null) !== 1) issues.push("missing scale");
@@ -94,6 +198,11 @@ async function run() {
               && getComputedStyle(el).overflowX !== "visible")
             issues.push([name, scale, el.className, el.clientWidth, el.scrollWidth]);
         }
+        if (name === "ClipsGrid") {
+          if (!app.querySelector('[aria-label="Оценка отбора 72 из 100"]')
+              || !app.textContent.includes("Вопрос и ответ · Развязка в конце"))
+            throw Error("missing selection score or reason");
+        }
         if (name === "BatchReelsModal") {
           const before = schedules;
           flushSync(() => root.render(<C {...shared} clips={[{...clip}]}/>));
@@ -113,6 +222,7 @@ async function run() {
       } catch (e) { issues.push([name, scale, String(e)]); }
       finally { root.unmount(); }
     }
+    await checkHorizontal(app, scale);
     const root = createRoot(app);
     let outer = 0, inner = 0;
     const render = open => flushSync(() => root.render(
@@ -135,7 +245,7 @@ run();
 `;
 const js = require(path.join(web, "node_modules/esbuild")).buildSync({
   stdin: { contents: code, resolveDir: path.join(web, "src"), loader: "tsx" },
-  bundle: true, define: { "import.meta.env": "{}", "process.env.NODE_ENV": '"production"' },
+  loader: { ".css": "empty" }, bundle: true, define: { "import.meta.env": "{}", "process.env.NODE_ENV": '"production"' },
   write: false, minify: true,
 }).outputFiles[0].text;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bocut-matrix-"));
@@ -152,8 +262,8 @@ try {
     const report = JSON.parse(html.match(/<body>(.*)<\/body>/)[1]);
     console.log(JSON.stringify(report));
     assert.equal(report.w + "," + report.h, size);
-    assert.equal(report.total, screens.length * 3);
     assert.deepEqual(report.issues, []);
+    assert.equal(report.total, (screens.length + 1) * 3);
   }
 } finally {
   fs.rmSync(file, {force:true});

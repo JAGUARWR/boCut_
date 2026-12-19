@@ -147,7 +147,10 @@ class TestWorkerQueue(unittest.TestCase):
             spans.append((config.src, start, time.monotonic()))
             return SimpleNamespace(paths=[], metas=[], temp_files=[], duration=0.0)
 
-        with mock.patch("bot.worker.run_job", side_effect=fake_run_job):
+        # Do not contend for an actual Studio render when running the offline suite.
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch("bot.worker.paths.STORAGE_ROOT", Path(tmp)), \
+                mock.patch("bot.worker.run_job", side_effect=fake_run_job):
             task = asyncio.create_task(worker.run())
             await asyncio.sleep(0.05)
             worker.enqueue(Job(config=JobConfig(src="first"), chat_id=1))

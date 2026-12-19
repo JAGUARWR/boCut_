@@ -17,7 +17,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
@@ -52,7 +52,7 @@ from core import (
 )
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
-from studio.server import live_capture, scheduler, streamers
+from studio.server import horizontal, live_capture, scheduler, streamers
 from studio.server import repair as server_repair
 from studio.server.config_bridge import (
     default_studio_config,
@@ -414,6 +414,19 @@ class PrioritizeReq(BaseModel):
     force_now: bool = False
 
 
+class HorizontalSourceReq(BaseModel):
+    source: str = Field(min_length=1, max_length=8192)
+
+
+class HorizontalExportReq(BaseModel):
+    source_id: str
+    segments: list[dict[str, Any]]
+    merge: bool = Field(default=False, strict=True)
+    stream_copy: bool = Field(default=False, strict=True)
+    censor_profanity: bool = Field(default=False, strict=True)
+    censor_mode: Literal["beep", "mute"] = "beep"
+
+
 class DownloaderProbeReq(BaseModel):
     url: str
 
@@ -592,6 +605,7 @@ def create_app(
     studio_db = db or StudioDB()
     manager = job_manager or JobManager(studio_db)
     exporter = tg_exporter or TgExporter(studio_db)
+    horizontal_jobs = horizontal.HorizontalManager(studio_db.db_path.parent)
     updater = update_manager or core_updater.UpdateManager()
     live_captures = live_capture_manager or live_capture.LiveCaptureManager(studio_db, manager)
 
@@ -862,6 +876,10 @@ def create_app(
         except Exception:
             log.exception("shutdown: ошибка остановки media_loader")
         try:
+            horizontal_jobs.shutdown()
+        except Exception:
+            log.exception("shutdown: ошибка остановки горизонтальной нарезки")
+        try:
             _retgen_cancel_all(timeout=3.0)
         except Exception:
             log.exception("shutdown: ошибка остановки генераторов залипалок")
@@ -963,6 +981,7 @@ def create_app(
     app.state.jobs = manager
     app.state.updater = updater
     app.state.tg_exporter = exporter
+    app.state.horizontal = horizontal_jobs
     app.state.streamer_poller = poller
     app.state.bot_proc = None
     app.state.bot_log = None
@@ -2855,6 +2874,8 @@ def create_app(
 
     # --------------------------------------------------------------- updates
     def _jobs_busy() -> bool:
+        if horizontal_jobs.busy():
+            return True
         try:
             busy = bool(manager.is_busy()) if hasattr(manager, "is_busy") else (
                 getattr(manager, "_active_project_id", None) is not None
@@ -3387,6 +3408,69 @@ def create_app(
 
         threading.Thread(target=_worker, name="vulkan-install", daemon=True).start()
         return {"ok": True, "started": True, **vulkan_status()}
+
+    # ------------------------------------------------------ horizontal editor
+    @app.post("/api/horizontal/source", status_code=202)
+    def horizontal_source(req: HorizontalSourceReq) -> dict:
+        try:
+            return horizontal_jobs.start_source(req.source)
+        except horizontal.BusyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.api_route("/api/media/horizontal/{source_id}", methods=["GET", "HEAD"])
+    def horizontal_media(source_id: str) -> FileResponse:
+        try:
+            video = horizontal_jobs.media(source_id)
+        except (KeyError, OSError, ValueError) as exc:
+            raise HTTPException(404, "Видео недоступно. Откройте источник заново.") from exc
+        # FileResponse handles byte ranges, If-Range, HEAD and 416 without buffering the VOD.
+        mime = "video/webm" if video.suffix.lower() == ".webm" else "video/mp4"
+        return FileResponse(video, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+    @app.post("/api/horizontal/export", status_code=202)
+    def horizontal_export(req: HorizontalExportReq) -> dict:
+        try:
+            return horizontal_jobs.start_export(
+                req.source_id, req.segments, merge=req.merge, copy=req.stream_copy,
+                censor_profanity=req.censor_profanity, censor_mode=req.censor_mode,
+            )
+        except KeyError as exc:
+            raise HTTPException(404, "Откройте источник заново.") from exc
+        except horizontal.BusyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/horizontal/state")
+    def horizontal_state() -> dict:
+        return horizontal_jobs.status()
+
+    @app.get("/api/horizontal/jobs/{job_id}")
+    def horizontal_status(job_id: str) -> dict:
+        try:
+            return horizontal_jobs.status(job_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Задача не найдена.") from exc
+
+    @app.post("/api/horizontal/jobs/{job_id}/cancel")
+    def horizontal_cancel(job_id: str) -> dict:
+        try:
+            return horizontal_jobs.cancel(job_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Задача не найдена.") from exc
+
+    @app.post("/api/horizontal/jobs/{job_id}/open-folder")
+    def horizontal_folder(job_id: str) -> dict:
+        try:
+            folder = horizontal_jobs.folder(job_id)
+        except (KeyError, OSError) as exc:
+            raise HTTPException(404, "Папка экспорта не найдена.") from exc
+        try:
+            return {"path": runtime.open_folder_native(folder)}
+        except OSError as exc:
+            raise HTTPException(500, "Не удалось открыть папку экспорта.") from exc
 
     # ------------------------------------------------------ standalone loader
     @app.post("/api/downloader/probe")

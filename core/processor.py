@@ -1336,6 +1336,42 @@ def normalize_censor_intervals(
     return [(round(s, 3), round(e, 3)) for s, e in merged]
 
 
+def censor_audio_graph(
+    source: str, output: str, intervals: list[tuple[float, float]], duration: float,
+    *, mode: str = "beep", precise: bool = False,
+) -> str:
+    """Apply normalized clip-local intervals. The original editor keeps its frame layout."""
+    if mode not in {"beep", "mute"} or not intervals:
+        raise ValueError("Invalid censor filter")
+    frames = "asetnsamples=n=240:p=0," if precise else ""
+    if len(intervals) > 25:
+        # Keep a constant number of filters and avoid deeply nested expressions on long VODs.
+        def switches(name: str, off: int, on: int) -> str:
+            commands = ";".join(
+                f"{t:.3f} volume@{name} volume {level}"
+                for start, end in intervals for t, level in ((start, on), (end, off))
+            )
+            return f"asendcmd=c='{commands}',volume@{name}={off}"
+
+        mute_chain = switches("voice", 1, 0)
+        beep_chain = switches("tone", 0, 1)
+    else:
+        mute_chain = ",".join(
+            f"volume=enable='between(t,{s:.3f},{e:.3f})':volume=0" for s, e in intervals
+        )
+        beep_expr = "+".join(f"between(t,{s:.3f},{e:.3f})" for s, e in intervals)
+        beep_chain = f"volume='if({beep_expr},1,0)':eval=frame"
+    muted = f"{source},{frames}{mute_chain}"
+    if mode == "mute":
+        return muted + output
+    return (
+        f"{muted}[a_muted];sine=frequency=1000:duration={duration:.3f},"
+        f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+        f"{frames}volume=0.22,{beep_chain}[a_beep]"
+        f";[a_muted][a_beep]amix=inputs=2:duration=first:normalize=0{output}"
+    )
+
+
 def _pause_duration(banner: BannerSettings | None, window: tuple[float, float] | None) -> float:
     if banner is None or not banner.pause_video or window is None:
         return 0.0
@@ -1497,19 +1533,8 @@ def build_command(
     audio_out = f",{uniq_af}[a_out]" if uniq_af else "[a_out]"
 
     if has_censor:
-        main_af = _main_audio_filter()
-        mute_chain = ",".join(
-            f"volume=enable='between(t,{s:.3f},{e:.3f})':volume=0" for s, e in cens_list
-        )
-        beep_expr = "+".join(f"between(t,{s:.3f},{e:.3f})" for s, e in cens_list)
         cens_out = "[a_cens]" if (mix_audio or pause_mode) else audio_out
-        graph += (
-            f";[{a_spec}]{main_af},{mute_chain}[a_muted]"
-            f";sine=frequency=1000:duration={segment.duration:.3f},"
-            f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"volume=0.22,volume='if({beep_expr},1,0)':eval=frame[a_beep]"
-            f";[a_muted][a_beep]amix=inputs=2:duration=first:normalize=0{cens_out}"
-        )
+        graph += ";" + censor_audio_graph(f"[{a_spec}]{_main_audio_filter()}", cens_out, cens_list, segment.duration)
     if pause_mode and timed_plan is not None:
         t_insert = max(0.05, float(timed_plan[0]))
         if has_censor:

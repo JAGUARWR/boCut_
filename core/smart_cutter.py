@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from collections.abc import Callable
@@ -10,7 +11,7 @@ from typing import Protocol
 
 import numpy as np
 
-from core import local_analyze, splitter
+from core import local_analyze, moment_quality
 from core.e5_worker import E5TimeoutError, E5WorkerClient
 from core.runtime import CancelledError
 
@@ -29,12 +30,6 @@ _CONTINUATION_START_RE = re.compile(
     r"^(?:и\s+поэтому|а\s+вот\s+это|так\s+что|потому\s+что|но\s+всё\s+равно|и\s+тут|и\s+тогда)\b",
     re.IGNORECASE,
 )
-_INCOMPLETE_END_WORDS = frozenset({
-    "и", "но", "а", "что", "чтобы", "потому", "который", "которая",
-    "которое", "которые", "если", "когда", "или", "либо", "хотя", "ведь",
-    "для", "про", "без", "при", "на", "в", "к", "с", "у", "о", "об",
-})
-
 HOOK_QUERIES = [
     "интригующее начало, неожиданный факт, провокационный вопрос, начало смешной истории, шок, важный секрет",
     "unexpected confession, shocking twist, funny story setup, intriguing question, dramatic reveal",
@@ -110,11 +105,11 @@ def build_utterances(words: list) -> list[Utterance]:
         if cur_words:
             gap = float(w.start) - float(cur_words[-1].end)
             dur = float(w.end) - float(cur_words[0].start)
-            if gap >= 0.7 or dur >= 14.0 or len(cur_words) >= 30:
+            if gap >= 0.7 or dur > 14.0 or len(cur_words) >= 30:
                 prev_txt = str(getattr(cur_words[-1], "text", "")).strip()
                 _flush(prev_txt.endswith((".", "!", "?")))
         cur_words.append(w)
-        if txt.endswith((".", "!", "?")):
+        if local_analyze._SENT_END.search(txt):
             _flush(True)
         elif idx == len(words) - 1:
             _flush(txt.endswith((".", "!", "?")))
@@ -160,35 +155,6 @@ def detect_topic_boundaries(
                 boundaries.add(pos)
 
     return boundaries
-
-
-def _expand_story_bounds(
-    utterances: list[Utterance],
-    i: int,
-    j: int,
-    topic_bounds: set[int],
-    eff_min: float,
-    eff_max: float,
-) -> tuple[int, int]:
-    """Расширяет окно назад до начала темы/паузы >=0.45с и вперёд до конца предложения."""
-    n = len(utterances)
-    bi, bj = i, j
-    while bi > 0 and bi not in topic_bounds:
-        gap = utterances[bi].start - utterances[bi - 1].end
-        if gap >= 0.45:
-            break
-        if utterances[bj].end - utterances[bi - 1].start > eff_max:
-            break
-        bi -= 1
-    while bj < n - 1 and not utterances[bj].ends_sentence:
-        if (bj + 1) in topic_bounds:
-            break
-        if utterances[bj + 1].end - utterances[bi].start > eff_max:
-            break
-        bj += 1
-    if utterances[bj].end - utterances[bi].start < eff_min:
-        return i, j
-    return bi, bj
 
 
 def extract_hook_text(
@@ -253,30 +219,11 @@ def _hook_penalty_and_bonus(hook_text: str) -> float:
     return score
 
 
-def _ending_score(last_utt: Utterance, next_gap: float) -> float:
-    score = 0.4
-    if last_utt.ends_sentence or last_utt.text.rstrip().endswith((".", "!", "?")):
-        score += 0.45
-    if next_gap >= 0.4:
-        score += 0.15
-    tokens = _clean_word_tokens(last_utt.text)
-    if tokens and tokens[-1] in _INCOMPLETE_END_WORDS and not last_utt.ends_sentence:
-        score -= 0.55
-    return max(0.0, min(1.0, score))
-
-
 def _cos_max(vec: np.ndarray, anchors: np.ndarray) -> float:
     if anchors.shape[0] == 0:
         return 0.0
     sims = anchors @ vec
     return float(np.max(sims))
-
-
-def _make_clip_title(utterances: list[Utterance], i: int, j: int) -> str:
-    joined = " ".join(u.text for u in utterances[i : j + 1]).strip()
-    if len(joined) <= 58:
-        return joined or f"Момент {i + 1}"
-    return joined[:55].rstrip() + "…"
 
 
 def find_smart_clips(
@@ -286,6 +233,7 @@ def find_smart_clips(
     count: int = 5,
     min_len: float = 20.0,
     max_len: float = 65.0,
+    target_len: float | None = None,
     source_mode: str = "video",
     smart_fill_mode: str = "strict",
     min_score: float = 42.0,
@@ -299,8 +247,10 @@ def find_smart_clips(
     """Умный отбор клипов: смысл, хук начала, аудио-арка, чистые границы и центрированная дедупликация."""
     log = log or (lambda _m: None)
     report = progress or (lambda _f: None)
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("Умный поиск отменён пользователем")
     utterances = build_utterances(words)
-    if not utterances:
+    if not utterances or count <= 0:
         return []
     report(0.0)
 
@@ -312,7 +262,6 @@ def find_smart_clips(
             raise E5TimeoutError(f"E5 не уложился в {e5_timeout:.0f} с")
 
     client: E5WorkerClient | None = None
-    owns_embedder = embedder is None
     if embedder is None:
         from core import models_manager
 
@@ -387,218 +336,98 @@ def find_smart_clips(
         pos_anc = _encode(pos_queries, "query: ", 0.47, 0.49, name="positive_queries", kind="query")
         neg_anc = _encode(WATER_NEGATIVE_QUERIES, "query: ", 0.49, 0.50, name="negative_queries", kind="query")
 
-
         # Опциональная аудио-энергия для оценки эмоциональной арки
         energy_curve: list[float] | None = None
         if media is not None:
             log("Анализ моментов E5: считаю аудио-энергию…")
             try:
-                energy_curve = local_analyze._audio_energy_curve(media, duration, step_sec=1.0)
-            except (AttributeError, NameError, TypeError):
+                options = {"cancel_event": cancel_event} if cancel_event is not None else {}
+                energy_curve = local_analyze._audio_energy_curve(media, duration, step_sec=1.0, **options)
+            except (CancelledError, AttributeError, NameError, TypeError):
                 raise
             except Exception as exc:
                 _logger.warning("Ошибка расчёта аудио-энергии в умном нарезчике: %s", exc)
                 log(f"Предупреждение: не удалось рассчитать аудио-энергию ({exc})")
                 energy_curve = None
 
-        n = len(utterances)
-        raw_spans: list[tuple[int, int]] = []
-        eff_min = max(12.0, float(min_len))
-        eff_max = max(eff_min + 10.0, float(max_len))
-
-        for i in range(n):
-            # Старт стараемся ставить на границе темы или конце предыдущего предложения
-            is_clean_start = (i in topic_bounds) or (i == 0) or utterances[i - 1].ends_sentence
-            if not is_clean_start:
-                continue
-            for j in range(i, n):
-                span_dur = utterances[j].end - utterances[i].start
-                if span_dur < eff_min:
-                    continue
-                if span_dur > eff_max:
-                    break
-                if utterances[j].ends_sentence or ((j + 1) in topic_bounds) or (j == n - 1):
-                    raw_spans.append((i, j))
-
-        if not raw_spans:
-            # Фолбэк: любые окна по репликам внутри [eff_min, eff_max]
-            for i in range(n):
-                for j in range(i, n):
-                    span_dur = utterances[j].end - utterances[i].start
-                    if span_dur >= eff_min * 0.7 and span_dur <= eff_max:
-                        raw_spans.append((i, j))
-                        break
-
-        if not raw_spans:
+        eff_min = max(3.0, float(min_len))
+        eff_max = max(eff_min, float(max_len))
+        target = min(eff_max, max(eff_min, target_len or (eff_min + eff_max) / 2))
+        sents = [{"start": u.start, "end": u.end, "text": u.text} for u in utterances]
+        lines = local_analyze.describe_lines(sents)
+        # Compare *relative* affinity to positive vs background anchors. E5 raw
+        # cosines can all be high, even when no part stands out from this VOD.
+        strengths = (utt_vecs @ pos_anc.T).max(axis=1) - (utt_vecs @ neg_anc.T).max(axis=1)
+        baseline = float(np.median(strengths))
+        for line, margin in zip(lines, strengths):
+            line.semantic = moment_quality.unit((float(margin) - baseline) * 9)
+        windows, total = moment_quality.shortlist(
+            lines, energy_curve, 1.0, eff_min, eff_max, target, MAX_E5_CANDIDATES,
+            topics=topic_bounds, cancel_event=cancel_event,
+        )
+        if total > len(windows):
+            log(f"Анализ моментов E5: окон {total} → {len(windows)} (ограничение для длинного видео)")
+        if not windows:
+            report(1.0)
             return []
 
-        total_spans = len(raw_spans)
-        if total_spans > MAX_E5_CANDIDATES:
-            step = total_spans / float(MAX_E5_CANDIDATES)
-            raw_spans = [raw_spans[int(i * step)] for i in range(MAX_E5_CANDIDATES)]
-            log(
-                f"Анализ моментов E5: окон {total_spans} → {len(raw_spans)} "
-                f"(ограничение для длинного видео)"
-            )
+        def passage(w: moment_quality.Window) -> str:
+            # E5 has a token limit. Include the conclusion even for long talking-head clips.
+            text = " ".join(utt_texts[w.i:w.j + 1])
+            return text if len(text) <= 460 else text[:230] + " … " + text[-225:]
 
-        # Оптимизация: батчевое кодирование кандидатов (текст + первые 1-2 реплики как хук)
-        cand_texts = [" ".join(u.text for u in utterances[i : j + 1]) for i, j in raw_spans]
-        hook_texts = [" ".join(u.text for u in utterances[i : min(j + 1, i + 2)]) for i, j in raw_spans]
-        cand_vecs = _encode(cand_texts, "passage: ", 0.50, 0.85, name="candidates")
-        hook_vecs = _encode(hook_texts, "passage: ", 0.85, 0.98, name="hooks")
+        texts = [passage(w) for w in windows]
+        cand_vecs = _encode(texts, "passage: ", 0.50, 0.86, name="candidates")
+        hooks = []
+        for w in windows:
+            first = utterances[w.i]
+            extra = w.i < w.j and first.end - first.start < 2.5
+            hooks.append(first.text + " " + utt_texts[w.i + 1] if extra else first.text)
+        unique = list(dict.fromkeys(hooks))
+        hook_vecs = _encode(unique, "passage: ", .86, .98, name="hooks")
+        hook_by_text = dict(zip(unique, hook_vecs))
         _check_deadline()
-        report(1.0)
 
-        scored: list[tuple[float, int, int, np.ndarray]] = []
-        for idx, (i, j) in enumerate(raw_spans):
+        for idx, w in enumerate(windows):
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError("Умный поиск отменён пользователем")
-            # Если начало слабое (слова-паразиты/обрыв), пробуем сдвинуть старт на 1 реплику
-            best_i = i
-            h_vec = hook_vecs[idx]
-            h_txt = hook_texts[idx]
-            h_pen = _hook_penalty_and_bonus(h_txt)
-            if h_pen < -0.20 and i + 1 <= j and (utterances[j].end - utterances[i + 1].start) >= eff_min:
-                shifted_h_txt = " ".join(u.text for u in utterances[i + 1 : min(j + 1, i + 3)])
-                if _hook_penalty_and_bonus(shifted_h_txt) > h_pen:
-                    best_i = i + 1
-                    h_txt = shifted_h_txt
-                    h_pen = _hook_penalty_and_bonus(h_txt)
-                    h_vec = utt_vecs[best_i]
+            vec = cand_vecs[idx]
+            opening = hook_by_text[hooks[idx]]
+            margin = _cos_max(vec, pos_anc) - _cos_max(vec, neg_anc)
+            hook_margin = _cos_max(opening, hook_anc) - _cos_max(opening, neg_anc)
+            # Saturate large differences, so one semantic match cannot rescue an
+            # unfinished clip. Keep textual quality when all embeddings collapse.
+            semantic = math.tanh(9 * (.7 * margin + .3 * (margin - baseline)))
+            hook = math.tanh(8 * hook_margin)
+            w.score = round(min(100.0, max(0.0, .85 * w.score + 6 + 13 * semantic + 7 * hook)), 2)
+            w.parts.update(engine="e5_smart", semantic_margin=round(margin, 4), hook_margin=round(hook_margin, 4))
+            if semantic > .5 and w.parts["reason"] in ("Связная речь", "Фрагмент речи"):
+                w.parts["reason"] = "Смысловой акцент · " + w.parts["reason"].lower()
 
-            c_vec = cand_vecs[idx]
-            # 1. Хук (~30%)
-            hook_sim = _cos_max(h_vec, hook_anc)
-            hook_water = _cos_max(h_vec, neg_anc)
-            hook_score = max(0.0, min(1.0, (hook_sim - 0.55) * 2.2 + h_pen - max(0.0, hook_water - 0.72) * 1.5))
-
-            # 2. Смысл и анти-вода (~35%)
-            pos_sim = _cos_max(c_vec, pos_anc)
-            neg_sim = _cos_max(c_vec, neg_anc)
-            sem_score = max(0.0, min(1.0, (pos_sim - 0.58) * 2.4 - max(0.0, neg_sim - 0.72) * 2.8))
-
-            # 3. Аудио-арка / кульминация (~20%)
-            t0, t1 = utterances[best_i].start, utterances[j].end
-            if energy_curve:
-                s_idx = max(0, min(len(energy_curve) - 1, int(t0)))
-                e_idx = max(s_idx + 1, min(len(energy_curve), int(t1) + 1))
-                slice_e = energy_curve[s_idx:e_idx]
-                peak_e = max(slice_e) if slice_e else 0.0
-                mean_e = sum(slice_e) / max(1, len(slice_e))
-                mid = max(1, len(slice_e) // 2)
-                first_half = sum(slice_e[:mid]) / mid
-                second_half = sum(slice_e[mid:]) / max(1, len(slice_e) - mid)
-                arc_bonus = 0.25 if second_half > first_half * 1.08 else 0.0
-                audio_score = max(0.0, min(1.0, peak_e * 0.65 + (peak_e - mean_e) * 0.5 + arc_bonus))
-            else:
-                # Текстовый прокси эмоциональной динамики (восклицания/вопросы и плотность речи)
-                full_t = cand_texts[idx]
-                ex_cnt = full_t.count("!") + full_t.count("?")
-                audio_score = min(1.0, 0.35 + ex_cnt * 0.15)
-
-            # 4. Завершённость концовки (~15%)
-            next_gap = (utterances[j + 1].start - utterances[j].end) if (j + 1 < n) else 1.5
-            end_score = _ending_score(utterances[j], next_gap)
-
-            total_01 = 0.30 * hook_score + 0.35 * sem_score + 0.20 * audio_score + 0.15 * end_score
-            # Бонус за законченную арку: завязка/вопрос + кульминация/вывод
-            if ("?" in h_txt or hook_score >= 0.50) and sem_score >= 0.45 and (audio_score >= 0.50 or end_score >= 0.65):
-                total_01 = min(1.0, total_01 + 0.06)
-            # Лёгкий бонус за старт ровно на границе смены темы
-            if best_i in topic_bounds:
-                total_01 = min(1.0, total_01 + 0.05)
-
-            scored.append((round(total_01 * 100.0, 2), best_i, j, c_vec))
-
-        scored.sort(key=lambda item: item[0], reverse=True)
-
-        # Центрирование эмбеддингов для дедупликации (убирает общий фон одного спикера)
-        mean_vec = utt_vecs.mean(axis=0) if utt_vecs.shape[0] > 0 else np.zeros(1, dtype=np.float32)
-
-        def _center_norm(v: np.ndarray) -> np.ndarray:
-            if v.shape != mean_vec.shape:
-                return v
-            c = v - mean_vec
-            norm = float(np.linalg.norm(c))
-            return (c / norm).astype(np.float32) if norm > 1e-9 else v
-
-        fill_mode = str(smart_fill_mode or "strict").strip().lower()
-        if fill_mode not in ("strict", "fill"):
-            fill_mode = "strict"
-
-        selected: list[local_analyze.Candidate] = []
-        selected_vecs: list[np.ndarray] = []
-
-        def _run_pass(score_floor: float, min_gap: float, dedup_thresh: float) -> None:
-            for score_100, i, j, c_vec in scored:
-                if len(selected) >= count:
-                    break
-                if score_100 < score_floor:
-                    continue
-                ei, ej = _expand_story_bounds(utterances, i, j, topic_bounds, eff_min, eff_max)
-                start_sec = max(0.0, utterances[ei].start - 0.15)
-                end_sec = min(duration, utterances[ej].end + 0.25)
-                if end_sec - start_sec < 8.0:
-                    continue
-
-                # Запрет пересечения по времени
-                overlaps = any(
-                    not (end_sec + min_gap <= c.start or start_sec >= c.end + min_gap)
-                    for c in selected
-                )
-                if overlaps:
-                    continue
-
-                # Центрированная семантическая дедупликация (0.86)
-                c_centered = _center_norm(c_vec)
-                too_similar = any(float(np.dot(c_centered, sv)) > dedup_thresh for sv in selected_vecs)
-                if too_similar:
-                    continue
-
-                seg = splitter.Segment(round(start_sec, 3), round(end_sec, 3))
-                title = _make_clip_title(utterances, ei, ej)
-                full_text = " ".join(u.text for u in utterances[ei : ej + 1]).strip()
-                hook_txt = extract_hook_text(full_text, embedder=embedder, cancel_event=cancel_event)
-                selected.append(
-                    local_analyze.Candidate(
-                        start=seg.start,
-                        end=seg.end,
-                        score=score_100,
-                        parts={"engine": "e5_smart"},
-                        title=title,
-                        text=full_text,
-                        hook_text=hook_txt,
-                    )
-                )
-                selected_vecs.append(c_centered)
-
-        # Проход 1: строгий отбор только сильных моментов
-        _run_pass(score_floor=float(min_score), min_gap=0.0, dedup_thresh=0.86)
-
-        if fill_mode == "strict":
-            # Гарантируем хотя бы 1 лучший момент, если ни один не перешёл порог
-            if not selected and scored:
-                _run_pass(score_floor=0.0, min_gap=0.0, dedup_thresh=0.86)
-                del selected[1:]
-            log(
-                f"Умный поиск (только сильные): отобрано {len(selected)} из {len(scored)} моментов "
-                f"(лимит: {count} — остальные отсеяны как слабые)"
-            )
-        else:
-            if len(selected) < count:
-                _run_pass(score_floor=0.0, min_gap=0.0, dedup_thresh=0.90)
-            if len(selected) < count:
-                _run_pass(score_floor=0.0, min_gap=0.0, dedup_thresh=1.01)
-            log(f"Умный поиск (добор до лимита): отобрано {len(selected)} из {len(scored)} моментов")
-
+        # Remove the speaker background; a constant embedding has no dedup information.
+        centered = cand_vecs - utt_vecs.mean(axis=0)
+        norms = np.linalg.norm(centered, axis=1, keepdims=True)
+        centered = np.divide(centered, norms, out=np.zeros_like(centered), where=norms > 1e-6)
+        fill = str(smart_fill_mode).strip().lower() == "fill"
+        picked = moment_quality.choose(windows, lines, count, vectors=centered, floor=float(min_score),
+                                       fill=fill, cancel_event=cancel_event)
+        selected = []
+        for w in picked:
+            i, j = w.i, w.j
+            start, end = local_analyze.padded_edges(lines, i, j, duration)
+            if end <= start:
+                continue
+            full = " ".join(utt_texts[i:j + 1])
+            selected.append(local_analyze.Candidate(
+                start=start, end=end, score=w.score, parts=w.parts, title=local_analyze._make_title(sents[i:j + 1]),
+                text=full, hook_text=local_analyze.extract_hook_text_heuristic(full),
+            ))
         selected.sort(key=lambda c: c.start)
-        log(
-            f"[60%] E5 завершён: выбрано {len(selected)} моментов за "
-            f"{time.monotonic() - started:.1f} с"
-        )
+        label = "добор до лимита" if fill else "только сильные"
+        log(f"Умный поиск ({label}): отобрано {len(selected)} из {len(windows)} моментов")
+        log(f"[60%] E5 завершён: выбрано {len(selected)} моментов за {time.monotonic() - started:.1f} с")
+        report(1.0)
         return selected
     finally:
         if client is not None:
             client.close()
-        if owns_embedder and embedder is not None:
-            embedder.close()
