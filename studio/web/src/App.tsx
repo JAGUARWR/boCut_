@@ -22,6 +22,7 @@ const SetupWizardModal = React.lazy(() => import("./components/SetupWizardModal"
 const BatchReelsModal = React.lazy(() => import("./components/BatchReelsModal").then(m => ({ default: m.BatchReelsModal })));
 const StreamersView = React.lazy(() => import("./components/StreamersView").then(m => ({ default: m.StreamersView })));
 const SettingsView = React.lazy(() => import("./components/SettingsView").then(m => ({ default: m.SettingsView })));
+const HorizontalCutterView = React.lazy(() => import("./components/HorizontalCutterView"));
 const DownloaderView = React.lazy(() => import("./components/DownloaderView").then(m => ({ default: m.DownloaderView })));
 const loadingPanel = <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/70 text-white">Загрузка…</div>;
 
@@ -99,6 +100,7 @@ const FALLBACK_CONFIG: StudioConfig = {
 
 export default function App() {
   const [tab, setTab] = useState<NavTab>("studio");
+  const [horizontalOpened, setHorizontalOpened] = useState(false);
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [assets, setAssets] = useState<AssetsInfo | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
@@ -731,7 +733,10 @@ export default function App() {
     <div className="h-full w-full overflow-hidden flex bg-[#09090B] text-[#F4F4F5]">
       <SidebarConfig
         tab={tab}
-        onTabChange={setTab}
+        onTabChange={(next) => {
+          if (next === "horizontal") setHorizontalOpened(true);
+          setTab(next);
+        }}
         health={health}
         update={updater}
       />
@@ -865,6 +870,18 @@ export default function App() {
             onOpenSettings={() => setTab("settings")}
             aiEnabled={Boolean(health?.ai_enabled)}
           />
+      )}
+
+      {/* Preserve the VOD, playback position and edits while switching sections. */}
+      {horizontalOpened && (
+        <div hidden={tab !== "horizontal"} className="flex-1 min-w-0 h-full">
+          <ErrorBoundary title="Ошибка нарезки 16:9" fullscreen={false}
+            onReset={() => { setHorizontalOpened(false); setTab("studio"); }}>
+            <React.Suspense fallback={loadingPanel}>
+              <HorizontalCutterView active={tab === "horizontal"} />
+            </React.Suspense>
+          </ErrorBoundary>
+        </div>
       )}
 
       {tab === "downloader" && (

@@ -1679,6 +1679,8 @@ def transcribe_words(
     whisper_backend: str | None = None,
     register_process: Callable[[subprocess.Popen], None] | None = None,
     unregister_process: Callable[[subprocess.Popen], None] | None = None,
+    *,
+    keep_model: bool = False,
 ) -> list[Word]:
     global _CUDA_AUTO_INSTALL_TRIED
     from faster_whisper import WhisperModel
@@ -2027,7 +2029,8 @@ def transcribe_words(
         if tmp_wav is not None:
             tmp_wav.unlink(missing_ok=True)
         # Освобождаем модель из VRAM/RAM до старта тяжёлого рендера FFmpeg.
-        if not using_mock:
+        # A short-lived speech worker can reuse the weights across selected ranges.
+        if not using_mock and not keep_model:
             _MODELS.pop(cache_key, None)
             if model is not None:
                 del model

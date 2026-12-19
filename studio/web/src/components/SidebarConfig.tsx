@@ -1,10 +1,10 @@
 ﻿import React from "react";
-import { Download, ExternalLink, Film, FolderKanban, Heart, Radio, RefreshCw, Scissors, Settings } from "lucide-react";
+import { Clapperboard, Download, ExternalLink, Film, FolderKanban, Heart, Radio, RefreshCw, Scissors, Settings } from "lucide-react";
 import { api } from "../api";
 import type { HealthInfo } from "../types";
 import type { UpdateController } from "../hooks/useUpdateStatus";
 
-export type NavTab = "studio" | "downloader" | "projects" | "streamers" | "settings";
+export type NavTab = "studio" | "horizontal" | "downloader" | "projects" | "streamers" | "settings";
 
 interface Props {
   tab: NavTab;
@@ -15,6 +15,7 @@ interface Props {
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
   { id: "studio", label: "Студия", icon: <Film className="w-4 h-4 stroke-[1.5]" /> },
+  { id: "horizontal", label: "16:9 Нарезка", icon: <Clapperboard className="w-4 h-4 stroke-[1.5]" /> },
   { id: "downloader", label: "Загрузчик", icon: <Download className="w-4 h-4 stroke-[1.5]" /> },
   { id: "projects", label: "Проекты", icon: <FolderKanban className="w-4 h-4 stroke-[1.5]" /> },
   { id: "streamers", label: "Стримеры", icon: <Radio className="w-4 h-4 stroke-[1.5]" /> },
@@ -36,7 +37,7 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health, updat
   const installBlocked = !upd?.can_install || Boolean(update?.busy);
 
   return (
-    <aside className="w-[216px] shrink-0 border-r border-white/[0.07] bg-[#111113] flex flex-col h-full select-none">
+    <aside className="w-[216px] shrink-0 border-r border-white/[0.07] bg-[#111113] flex flex-col h-full overflow-y-auto select-none">
       {/* Brand */}
       <div className="px-4 py-4 border-b border-white/[0.07] flex items-center gap-2.5">
         <div className="w-7 h-7 rounded-lg bg-[#18181B] border border-white/[0.08] flex items-center justify-center text-[#F4F4F5]">
@@ -47,7 +48,7 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health, updat
             boCut Studio
           </div>
           <div className="text-[13px] text-[#A1A1AA] mt-1 tabular-nums leading-none">
-            v{health?.app_version || "1.7.7"}
+            v{health?.app_version || "1.7.8"}
           </div>
         </div>
       </div>

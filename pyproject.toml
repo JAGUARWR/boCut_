@@ -1,6 +1,6 @@
 [project]
 name = "bocut-studio"
-version = "1.7.7"
+version = "1.7.8"
 description = "boCut Studio — локальная нарезка длинных видео в вертикальные Shorts/Reels (Whisper + локальный скоринг + FFmpeg/OpenCV)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -20,6 +20,7 @@ dependencies = [
     "numpy>=1.26.0",
     "pillow>=10.0.0",
     "fastapi>=0.115.0",
+    "starlette>=0.49.1",  # FileResponse with HTTP Range support
     "pydantic>=2.10.6",
     "uvicorn>=0.30.0",
     "pywebview>=5.0",

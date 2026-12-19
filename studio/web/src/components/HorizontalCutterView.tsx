@@ -1,0 +1,523 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowDown, ArrowRight, ArrowUp, CheckCircle2, Clapperboard, Download, FileVideo,
+  FolderOpen, Link2, Loader2, Maximize, Pause, Play, Plus, RotateCcw, RotateCw,
+  Scissors, Trash2, Volume2, VolumeX, X,
+} from "lucide-react";
+import { api, nativePickVideo, type CensorMode, type HorizontalJob, type HorizontalSource, type HorizontalState } from "../api";
+import { isEditableTarget } from "../utils/uiScale";
+import "./HorizontalCutterView.css";
+
+interface Cut {
+  id: number;
+  title: string;
+  start: string;
+  end: string;
+}
+
+const limit = 200;
+const empty: HorizontalState = { source: null, job: null };
+const message = (e: unknown) => e instanceof Error ? e.message : "Не удалось выполнить операцию.";
+const working = (job: HorizontalJob | null) => job?.status === "running" || job?.status === "cancelling";
+
+function time(seconds: number, precise = true) {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  const pad = (n: number) => String(Math.floor(n)).padStart(2, "0");
+  const base = [pad(ms / 3600000), pad(ms / 60000 % 60), pad(ms / 1000 % 60)].join(":");
+  return precise ? base + "." + String(ms % 1000).padStart(3, "0") : base;
+}
+
+function parseTime(value: string) {
+  const parts = value.trim().replace(",", ".").split(":");
+  if (parts.length > 3 || !/^\d+(?::\d{1,2}){0,2}(?:\.\d{1,3})?$/.test(parts.join(":"))) return NaN;
+  if (parts.slice(1).some(n => Number(n) >= 60)) return NaN;
+  const seconds = parts.reduce((total, n) => total * 60 + Number(n), 0);
+  return Number.isSafeInteger(Math.round(seconds * 1000)) ? seconds : NaN;
+}
+
+function lengthText(seconds: number) {
+  return seconds > 0 && seconds < 60 ? Number(seconds.toFixed(3)) + " с" : time(seconds, false);
+}
+
+function range(item: Pick<Cut, "start" | "end">, duration: number) {
+  const start = parseTime(item.start);
+  const end = parseTime(item.end);
+  // A displayed last millisecond may be rounded up from ffprobe's microseconds.
+  const final = end === Math.round(duration * 1000) / 1000 ? duration : end;
+  return { start, end: final, valid: start >= 0 && start < final && final <= duration };
+}
+
+function Player({ active, source, video, bounds, mark, onError }: {
+  active: boolean;
+  source: HorizontalSource | null;
+  video: React.RefObject<HTMLVideoElement>;
+  bounds: ReturnType<typeof range>;
+  mark: (side: "start" | "end") => void;
+  onError: (text: string) => void;
+}) {
+  const [position, setPosition] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const duration = source?.duration ?? 0;
+  const toggle = useCallback(() => {
+    const v = video.current;
+    if (!v) return;
+    if (v.paused) void v.play().catch(e => {
+      if (e.name !== "AbortError") onError("Не удалось начать воспроизведение. Откройте видео заново.");
+    });
+    else v.pause();
+  }, [video, onError]);
+
+  const seek = useCallback((value: number) => {
+    const v = video.current;
+    if (!v) return;
+    v.currentTime = Math.max(0, Math.min(value, duration));
+    setPosition(v.currentTime);
+  }, [video, duration]);
+
+  useEffect(() => {
+    if (!active) video.current?.pause();
+    if (!active || !source) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing ||
+          document.querySelector('[role="dialog"]') || isEditableTarget(event.target)) return;
+      if (event.code === "Space") {
+        if (!event.repeat) toggle();
+      } else if (event.code === "KeyI") mark("start");
+      else if (event.code === "KeyO") mark("end");
+      else if (event.code === "ArrowLeft" || event.code === "ArrowRight") {
+        seek((video.current?.currentTime ?? 0) + (event.code === "ArrowLeft" ? -5 : 5));
+      } else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, source, mark, seek, toggle, video]);
+
+  const percent = (n: number) => (duration ? Math.min(100, n * 100 / duration) : 0) + "%";
+  return (
+    <>
+      <div className="hc-stage">
+        <div className="hc-frame">
+          {source ? (
+            <video
+              ref={video} src={source.url} preload="metadata" playsInline muted={muted}
+              aria-label="Исходное видео" onClick={toggle}
+              onTimeUpdate={e => setPosition(e.currentTarget.currentTime)}
+              onSeeked={e => setPosition(e.currentTarget.currentTime)}
+              onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
+              onError={() => onError("Плеер не смог открыть запись. Проверьте файл и его доступность.")}
+            />
+          ) : (
+            <div className="hc-placeholder">
+              <Clapperboard size={36} strokeWidth={1.4} />
+              <strong>Видео для нарезки</strong>
+              <span>Откройте файл или загрузите запись по ссылке</span>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="hc-toolbar">
+        <button disabled={!source} onClick={() => seek((video.current?.currentTime ?? position) - 5)} title="Назад на 5 секунд (←)" aria-label="Назад на 5 секунд">
+          <RotateCcw size={16} /> 5
+        </button>
+        <button className="hc-play" disabled={!source} onClick={toggle} title="Воспроизведение или пауза (Пробел)"
+          aria-label={playing ? "Пауза" : "Воспроизвести"}>
+          {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
+        </button>
+        <button disabled={!source} onClick={() => seek((video.current?.currentTime ?? position) + 5)} title="Вперёд на 5 секунд (→)" aria-label="Вперёд на 5 секунд">
+          5 <RotateCw size={16} />
+        </button>
+        <div className="hc-clock"><b>{time(position)}</b> / {time(duration, false)}</div>
+        <button disabled={!source} onClick={() => setMuted(!muted)} aria-label={muted ? "Включить звук" : "Выключить звук"}>
+          {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
+        </button>
+        <button disabled={!source} title="На весь экран" aria-label="На весь экран"
+          onClick={() => void video.current?.requestFullscreen().catch(() => onError("Полноэкранный режим недоступен."))}>
+          <Maximize size={16} />
+        </button>
+      </div>
+      <div className="hc-track">
+        <div className="hc-rail">
+          {bounds.valid && <div className="hc-region" style={{
+            left: percent(bounds.start), width: percent(bounds.end - bounds.start),
+          }} />}
+          <div className="hc-cursor" style={{ left: percent(position) }} />
+        </div>
+        <input aria-label="Время воспроизведения" aria-valuetext={time(position)} type="range"
+          min={0} max={duration || 1} step={0.001} value={position} disabled={!source}
+          onChange={e => seek(Number(e.target.value))} onPointerUp={e => e.currentTarget.blur()} />
+      </div>
+    </>
+  );
+}
+
+function SegmentRow({ item, index, count, duration, selected, locked, edit, jump, move, remove }: {
+  item: Cut; index: number; count: number; duration: number; selected: boolean; locked: boolean;
+  edit: (patch: Partial<Cut>) => void;
+  jump: () => void; move: (offset: number) => void; remove: () => void;
+}) {
+  const bounds = range(item, duration);
+  const num = String(index + 1).padStart(2, "0");
+  const field = (side: "start" | "end") => (
+    <input className="hc-time" disabled={locked} aria-invalid={!bounds.valid}
+      aria-label={(side === "start" ? "Начало " : "Конец ") + num}
+      title="ЧЧ:ММ:СС.мс, ММ:СС или секунды" value={item[side]}
+      onChange={e => edit({ [side]: e.target.value })}
+      onBlur={() => {
+        const value = parseTime(item[side]);
+        if (Number.isFinite(value)) edit({ [side]: time(value) });
+      }}
+      onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+  );
+  return (
+    <li className={selected ? "hc-cut hc-selected" : "hc-cut"} onClick={e => {
+      if (!(e.target as HTMLElement).closest("button,input")) jump();
+    }}>
+      <div className="hc-row">
+        <button className="hc-jump" onClick={jump} aria-label={"Перейти к отрезку " + num} title="Перейти к началу">
+          <Play size={11} fill="currentColor" /> {num}
+        </button>
+        <input className="hc-title" disabled={locked} aria-label={"Название " + num} maxLength={160}
+          placeholder={"Отрезок " + num} value={item.title} onChange={e => edit({title: e.target.value})} />
+        <button disabled={locked || !index} onClick={() => move(-1)} aria-label="Выше" title="Выше"><ArrowUp size={15}/></button>
+        <button disabled={locked || index === count - 1} onClick={() => move(1)} aria-label="Ниже" title="Ниже"><ArrowDown size={15}/></button>
+        <button disabled={locked} onClick={remove} aria-label={"Удалить отрезок " + num} title="Удалить"><Trash2 size={14}/></button>
+      </div>
+      <div className="hc-row">
+        {field("start")} <ArrowRight size={13} /> {field("end")}
+        <span className="hc-length">{bounds.valid ? lengthText(bounds.end - bounds.start) : "Проверьте"}</span>
+      </div>
+    </li>
+  );
+}
+
+export default function HorizontalCutterView({ active }: { active: boolean }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const nextId = useRef(1);
+  const list = useRef<HTMLOListElement>(null);
+  const added = useRef(false);
+  const [state, setState] = useState<HorizontalState>(empty);
+  const [result, setResult] = useState<HorizontalJob | null>(null);
+  const [showFiles, setShowFiles] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const [input, setInput] = useState("");
+  const [cuts, setCuts] = useState<Cut[]>([]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [draft, setDraft] = useState({start: time(0), end: time(0)});
+  const [merge, setMerge] = useState(false);
+  const [copy, setCopy] = useState(false);
+  const [censor, setCensor] = useState(false);
+  const [censorMode, setCensorMode] = useState<CensorMode>("beep");
+  const { source, job } = state;
+  const duration = source?.duration ?? 0;
+  const busy = working(job);
+  const canCopy = source?.copy_ok || (censor && source?.video_copy_ok);
+  const analyzing = busy && job?.kind === "export";
+  const locked = loading || busy;
+  const current = cuts.find(c => c.id === selected);
+  const bounds = range(current || draft, duration);
+  const rows = cuts.map(c => ({...range(c, duration), title: c.title}));
+  const invalid = rows.findIndex(r => !r.valid);
+  const total = rows.reduce((v, r) => v + (r.valid ? r.end - r.start : 0), 0);
+
+  const accept = useCallback((next: HorizontalState) => {
+    setState(next);
+    setPollError("");
+    if (next.job?.status === "error") setError(next.job.error);
+    if (next.job?.kind === "export" && next.job.status === "done") {
+      setResult(next.job);
+      setShowFiles(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    let stale = false;
+    api.horizontalState().then(s => { if (!stale) accept(s); })
+      .catch(e => { if (!stale) setError(message(e)); })
+      .finally(() => { if (!stale) setLoading(false); });
+    return () => { stale = true; };
+  }, [accept]);
+
+  useEffect(() => {
+    if (!source) return;
+    setCuts([]);
+    setSelected(null);
+    setDraft({start: time(0), end: time(source.duration)});
+    nextId.current = 1;
+    setCopy(false);
+    setCensor(false);
+    if (job?.kind !== "export" || job.status !== "done") {
+      setShowFiles(false);
+      setResult(null);
+    }
+    setInput("");
+  }, [source?.id]);
+
+  useEffect(() => {
+    if (added.current && list.current) list.current.scrollTop = list.current.scrollHeight;
+    added.current = false;
+  }, [cuts.length]);
+
+  useEffect(() => {
+    if (!active || !job || !busy || loading) return;
+    let stale = false;
+    let pending = false;
+    const poll = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const next = await api.horizontalStatus(job.job_id);
+        if (!stale) accept(next);
+      } catch (e) {
+        if (!stale) setPollError("Не удалось обновить состояние. " + message(e));
+      } finally { pending = false; }
+    };
+    const timer = window.setInterval(poll, 650);
+    void poll();
+    return () => { stale = true; window.clearInterval(timer); };
+  }, [job?.job_id, active, busy, loading, accept]);
+
+  const run = async (action: () => Promise<HorizontalState>) => {
+    setLoading(true);
+    setError("");
+    setPollError("");
+    try { accept(await action()); }
+    catch (e) { setError(message(e)); }
+    finally { setLoading(false); }
+  };
+
+  const open = (value: string) => {
+    if (!value.trim() || locked) return;
+    if (cuts.length && !window.confirm("Открыть другое видео? Текущий список отрезков будет очищен. Готовые файлы сохранятся.")) return;
+    video.current?.pause();
+    void run(() => api.horizontalSource(value.trim()));
+  };
+
+  const pick = async () => {
+    try {
+      if (!window.pywebview?.api?.pick_video) {
+        setError("Вставьте полный путь к видео в поле ссылки и нажмите «Загрузить».");
+        return;
+      }
+      const path = await nativePickVideo();
+      if (path) open(path);
+    } catch (e) { setError(message(e)); }
+  };
+
+  const mark = useCallback((side: "start" | "end") => {
+    if (locked || !video.current) return;
+    const value = time(video.current.currentTime);
+    setSelected(null);
+    setDraft(prev => ({ ...prev, [side]: value }));
+    setError("");
+  }, [locked]);
+
+  const addCut = () => {
+    const r = range(draft, duration);
+    if (!r.valid || cuts.length >= limit || locked) return;
+    const id = nextId.current++;
+    added.current = true;
+    setCuts(prev => [...prev, { ...draft, id, title: "Отрезок " + id }]);
+    setDraft({ start: draft.end, end: time(duration) });
+    setShowFiles(false);
+    setSelected(id);
+    setError("");
+  };
+
+  const exportCuts = () => {
+    if (!source || !rows.length || invalid !== -1 || locked) return;
+    setShowFiles(false);
+    void run(() => api.horizontalExport({
+      source_id: source.id,
+      segments: rows.map(({ start, end, title }) => ({ start, end, title })),
+      merge, stream_copy: copy,
+      censor_profanity: censor, censor_mode: censorMode,
+    }));
+  };
+
+  const draftRange = range(draft, duration);
+  const problem = error || pollError;
+  return (
+    <main className="hc">
+      <header className="hc-head">
+        <h1>Горизонтальная нарезка <span>16:9</span></h1>
+        {source && <div className="hc-source" title={source.name}>
+          <FileVideo size={15}/><span>{source.name}</span>{source.width}×{source.height}
+        </div>}
+      </header>
+
+      <form className="hc-sourcebar" onSubmit={e => { e.preventDefault(); open(input); }}>
+        <label><Link2 size={16} />
+          <input disabled={locked} placeholder="Ссылка на запись YouTube или Twitch" aria-label="Ссылка или путь к видео"
+            value={input} onChange={e => setInput(e.target.value)} />
+        </label>
+        <button className="hc-secondary" disabled={locked || !input.trim()}>
+          <Download size={15}/> Загрузить
+        </button>
+        <span>или</span>
+        <button type="button" className="hc-secondary" disabled={locked} onClick={pick}>
+          <FolderOpen size={16}/> Выбрать локальный файл
+        </button>
+      </form>
+
+      {problem && <div role="alert" className="hc-error">
+        <span>{problem}</span>
+        <button aria-label="Скрыть ошибку" onClick={() => { setError(""); setPollError(""); }}><X size={15}/></button>
+      </div>}
+
+      <div className="hc-workspace">
+        <section className="hc-left" aria-label="Плеер и разметка">
+          <Player key={source?.id || "empty"} {...{active, source, video, bounds, mark}} onError={setError}/>
+          <div className="hc-draft">
+            {(["start", "end"] as const).map(side => (
+              <div key={side} className="hc-field">
+                <button disabled={!source || locked} onClick={() => mark(side)}>
+                  {side === "start" ? "Начало" : "Конец"} <kbd>{side === "start" ? "I" : "O"}</kbd>
+                </button>
+                <input className="hc-time" value={draft[side]} disabled={!source || locked}
+                  aria-label={side === "start" ? "Начало нового отрезка" : "Конец нового отрезка"}
+                  title="ЧЧ:ММ:СС.мс, ММ:СС или секунды"
+                  onFocus={() => setSelected(null)}
+                  onChange={e => setDraft({ ...draft, [side]: e.target.value })}
+                  onBlur={() => {
+                    const value = parseTime(draft[side]);
+                    if (Number.isFinite(value)) setDraft(prev => ({ ...prev, [side]: time(value) }));
+                  }} />
+              </div>
+            ))}
+            <button className="hc-add" disabled={locked || !draftRange.valid || cuts.length >= limit} onClick={addCut}>
+              <Plus size={16}/> Добавить отрезок
+            </button>
+          </div>
+          <div className="hc-hint">
+            {cuts.length >= limit ? "В одном экспорте до 200 отрезков." :
+             source && !draftRange.valid && !current ? "Укажите начало и конец в пределах записи. Конец должен быть позже начала." :
+             current ? "На шкале — отрезок " + (cuts.indexOf(current) + 1) + ". Нажмите I для нового начала." :
+             "Пробел — пауза · ← / → — 5 с · I и O — границы отрезка"}
+          </div>
+        </section>
+
+        <section className="hc-right" aria-label="Отрезки и экспорт">
+          <div className="hc-list-head">
+            <button className={!showFiles ? "is-current" : ""} onClick={() => setShowFiles(false)}>
+              Отрезки <span>{cuts.length}</span>
+            </button>
+            {result && <button className={showFiles ? "is-current" : ""} onClick={() => setShowFiles(true)}>
+              Готовые <span>{result.files.length}</span>
+            </button>}
+            <span className="hc-total" title="Общая длительность">{lengthText(total)}</span>
+          </div>
+          {showFiles && result ? (
+            <div className="hc-list">
+              <div className="hc-success"><CheckCircle2 size={17}/> Экспорт завершён</div>
+              {result.censor_profanity && <div className="hc-count">
+                {!source?.has_audio ? "Нет аудио, обработка речи пропущена" :
+                  (result.censor_mode === "mute" ? "Заглушено фрагментов" : "Запикано фрагментов") +
+                  " · " + result.censored_count}
+              </div>}
+              {result.files.map(name => <div key={name} className="hc-file"><FileVideo size={15}/>{name}</div>)}
+              <button className="hc-secondary" title={result.folder ?? ""} onClick={() =>
+                void api.horizontalFolder(result.job_id).catch(e => setError(message(e)))}>
+                <FolderOpen size={16}/> Открыть папку
+              </button>
+              <p className="hc-path">{result.folder}</p>
+            </div>
+          ) : cuts.length ? (
+            <ol ref={list} className="hc-list">
+              {cuts.map((item, index) => (
+                <SegmentRow key={item.id} {...{ item, index, duration, locked }} count={cuts.length}
+                  selected={selected === item.id}
+                  edit={patch => {
+                    setCuts(prev => prev.map(c => c.id === item.id ? {...c, ...patch} : c));
+                    setSelected(item.id);
+                  }}
+                  jump={() => {
+                    setSelected(item.id);
+                    const start = parseTime(item.start);
+                    if (video.current && start >= 0 && start <= duration) video.current.currentTime = start;
+                  }}
+                  move={offset => setCuts(prev => {
+                    const reordered = [...prev];
+                    reordered.splice(index, 1);
+                    reordered.splice(index + offset, 0, item);
+                    return reordered;
+                  })}
+                  remove={() => {
+                    setCuts(prev => prev.filter(c => c.id !== item.id));
+                    if (current === item) setSelected(null);
+                  }} />
+              ))}
+            </ol>
+          ) : (
+            <div className="hc-list hc-empty">
+              <Scissors size={23} strokeWidth={1.5} />
+              <strong>Отрезков пока нет</strong>
+              <span>Отметьте начало и конец в плеере, затем добавьте отрезок в список.</span>
+            </div>
+          )}
+
+          <footer className="hc-export">
+            <label>Экспорт
+              <select value={merge ? "merge" : "split"} onChange={e => setMerge(e.target.value === "merge")} disabled={locked}>
+                <option value="split">Отдельными клипами</option>
+                <option value="merge">Склеить в 1 видео для YouTube</option>
+              </select>
+            </label>
+            <label>Режим
+              <select value={copy && canCopy ? "copy" : "exact"} onChange={e => setCopy(e.target.value === "copy")} disabled={locked}>
+                <option value="exact">Точно по кадрам (16:9)</option>
+                <option value="copy" disabled={!canCopy}>{censor ? "Быстро · копировать видео" : "Быстро без перекодирования"}</option>
+              </select>
+            </label>
+            <div className="hc-censor">
+              <label>
+                <input type="checkbox" checked={analyzing ? job.censor_profanity : censor}
+                  disabled={locked || !source?.has_audio} onChange={e => {
+                    setCensor(e.target.checked);
+                    if (!e.target.checked && !source?.copy_ok) setCopy(false);
+                  }} />
+                Запикивать мат (для YouTube)
+              </label>
+              {(analyzing ? job.censor_profanity : censor) && <select aria-label="Звук цензуры"
+                value={analyzing ? job.censor_mode : censorMode} disabled={locked}
+                onChange={e => setCensorMode(e.target.value as CensorMode)}>
+                <option value="beep">Сигнал</option>
+                <option value="mute">Тишина</option>
+              </select>}
+              <small>{source && !source.has_audio ? "В записи нет аудиодорожки." :
+                "Распознаём речь только в выбранных отрезках."}</small>
+            </div>
+            <p className={invalid >= 0 ? "hc-warning" : ""}>
+              {invalid >= 0 ? "Проверьте время в отрезке " + (invalid + 1) + "." :
+                copy ? (censor ? "Видео без перекодирования, звук AAC." : "Исходное качество.") +
+                  " Границы зависят от ключевых кадров." :
+                source && !canCopy ? "1920×1080 с полями. Для копирования нужен H.264 16:9" +
+                  (censor ? "." : " со звуком AAC или без звука.") :
+                "Перекодирование в MP4 · 1920×1080 · H.264 / AAC"}
+            </p>
+            {busy && job ? (
+              <div className="hc-progress" role="status">
+                <div>
+                  <span>{job.stage} · {Math.floor(job.progress)}%</span>
+                  <progress max={100} value={job.progress} aria-label="Прогресс" />
+                </div>
+                <button disabled={loading || job.status === "cancelling"}
+                  onClick={() => void run(() => api.horizontalCancel(job.job_id))}>Отменить</button>
+              </div>
+            ) : (
+              <button className="hc-primary" disabled={locked || !source || invalid !== -1 || cuts.length === 0}
+                onClick={exportCuts}>
+                {loading ? <Loader2 className="animate-spin" size={16}/> : <Scissors size={16}/>}
+                Нарезать 16:9
+              </button>
+            )}
+            {job?.status === "cancelled" && <span role="status">Операция отменена</span>}
+          </footer>
+        </section>
+      </div>
+    </main>
+  );
+}

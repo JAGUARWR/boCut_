@@ -363,7 +363,7 @@ def _snap_moment_to_segments(
     snapped_end = items[end_idx]["end"]
     if video_end > 0:
         snapped_end = min(snapped_end, video_end)
-    if snapped_end <= snapped_start:
+    if snapped_end <= snapped_start or snapped_start >= end or snapped_end <= start:
         return None
     return start_idx, end_idx, snapped_start, snapped_end
 
@@ -410,36 +410,25 @@ def _expand_moment_to_min(
     right_limit: float,
 ) -> tuple[int, int, float, float]:
     """Растит короткий момент назад/вперёд по фразам до min_duration."""
+    from core.moment_quality import off_topic
+
     prefer_back = True
     while end - start < min_duration:
-        moved = False
-        if prefer_back:
-            if left_idx > 0:
-                new_start = items[left_idx - 1]["start"]
-                if new_start >= left_limit - 1e-6 and end - new_start <= max_duration:
-                    left_idx -= 1
-                    start = new_start
-                    moved = True
-            if not moved and right_idx + 1 < len(items):
-                new_end = items[right_idx + 1]["end"]
-                if new_end <= right_limit + 1e-6 and new_end - start <= max_duration:
-                    right_idx += 1
-                    end = new_end
-                    moved = True
+        before = items[left_idx - 1] if left_idx else None
+        after = items[right_idx + 1] if right_idx + 1 < len(items) else None
+        can_back = (before and before["start"] >= left_limit - 1e-6
+                    and end - before["start"] <= max_duration
+                    and start - before["end"] < 3.5 and not off_topic(before["text"]))
+        can_forward = (after and after["end"] <= right_limit + 1e-6
+                       and after["end"] - start <= max_duration
+                       and after["start"] - end < 3.5 and not off_topic(after["text"]))
+        if can_back and (prefer_back or not can_forward):
+            left_idx -= 1
+            start = before["start"]
+        elif can_forward:
+            right_idx += 1
+            end = after["end"]
         else:
-            if right_idx + 1 < len(items):
-                new_end = items[right_idx + 1]["end"]
-                if new_end <= right_limit + 1e-6 and new_end - start <= max_duration:
-                    right_idx += 1
-                    end = new_end
-                    moved = True
-            if not moved and left_idx > 0:
-                new_start = items[left_idx - 1]["start"]
-                if new_start >= left_limit - 1e-6 and end - new_start <= max_duration:
-                    left_idx -= 1
-                    start = new_start
-                    moved = True
-        if not moved:
             break
         prefer_back = not prefer_back
     return left_idx, right_idx, start, end
@@ -631,14 +620,15 @@ def select_moments_with_ai(
         expanded.append(candidate)
         previous_end = end
 
-    expanded.sort(key=lambda m: (m["start"], m["end"]))
+    # Resolve overlaps and the quota by quality before restoring timeline order.
     moments: list[dict[str, Any]] = []
-    for candidate in expanded:
-        if moments and candidate["start"] < moments[-1]["end"] - 0.2:
+    for candidate in sorted(expanded, key=lambda m: -m["score"]):
+        if any(candidate["start"] < m["end"] and m["start"] < candidate["end"] for m in moments):
             continue
         moments.append(candidate)
         if len(moments) >= requested:
             break
+    moments.sort(key=lambda m: m["start"])
 
     return {
         "moments": moments,

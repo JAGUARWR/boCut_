@@ -33,6 +33,19 @@ import { rangeSummary } from "../utils/timeRange";
 import { HelpTip } from "./HelpTip";
 import { AiDiagnosisCard } from "./AiDiagnosisCard";
 
+function momentInfo(project: Project | null, clip: Clip) {
+  const plan = project?.id === clip.project_id ? project.checkpoint?.segments_plan : undefined;
+  const entry = Array.isArray(plan) ? plan[clip.index_num] : undefined;
+  const reason = typeof entry?.reason === "string" ? entry.reason.trim() : "";
+  const raw = clip.virality_score;
+  // Older fast searches used a ten-point scale. E5 and AI already returned points out of 100.
+  const legacy = entry?.score_scale !== 100 && raw != null && raw <= 10;
+  const score = raw != null && Number.isFinite(raw)
+    ? Math.max(0, Math.min(100, Math.round(legacy ? raw * 10 : raw)))
+    : null;
+  return { score, reason };
+}
+
 interface Props {
   source: string;
   onSourceChange: (v: string) => void;
@@ -1196,8 +1209,7 @@ export const ClipsGrid: React.FC<Props> = ({
             {clips.map((clip) => {
               const selected = clip.id === selectedClipId;
               const batchChecked = selectedBatchIds.includes(clip.id);
-              const scorePct =
-                clip.virality_score != null ? Math.min(99, Math.max(10, Math.round(clip.virality_score * 10))) : null;
+              const { score, reason } = momentInfo(project, clip);
               return (
                 <div
                   key={clip.id}
@@ -1249,9 +1261,13 @@ export const ClipsGrid: React.FC<Props> = ({
                       <span className="px-1.5 py-0.5 rounded bg-black/70 text-[13px] font-semibold text-white">
                         #{clip.index_num + 1}
                       </span>
-                      {scorePct != null && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#FAFAFA] text-[13px] font-bold text-[#09090B] flex items-center gap-0.5 shadow-sm">
-                          <Flame className="w-3 h-3" /> {scorePct}
+                      {score != null && (
+                        <span
+                          title="Оценка отбора по шкале от 0 до 100"
+                          aria-label={`Оценка отбора ${score} из 100`}
+                          className="px-1.5 py-0.5 rounded bg-[#FAFAFA] text-[13px] font-bold text-[#09090B] flex items-center gap-0.5 shadow-sm"
+                        >
+                          <Flame className="w-3 h-3" /> {score}/100
                         </span>
                       )}
                     </div>
@@ -1283,6 +1299,11 @@ export const ClipsGrid: React.FC<Props> = ({
                     <div className="text-[13px] font-medium text-slate-100 line-clamp-2 min-h-[2rem]">
                       {clip.title || `Клип #${clip.index_num + 1}`}
                     </div>
+                    {reason && (
+                      <div className="truncate text-xs text-[#A7ACB5]" title={reason}>
+                        {reason}
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-between text-[13px] text-slate-400">
                       <span

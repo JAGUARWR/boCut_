@@ -401,6 +401,8 @@ def _find_moment_candidates(
     candidates: list = []
     used_smart = False
     engine = str(getattr(config, "search_engine", "smart") or "smart").lower()
+    batch_limit = int(getattr(config, "max_clips", None) or 0)
+    count = min(config.ai_count, batch_limit) if batch_limit > 0 else config.ai_count
     if engine == "ai":
         if cancel_event is not None and cancel_event.is_set():
             raise runtime.CancelledError("Умный поиск отменён пользователем")
@@ -459,6 +461,9 @@ def _find_moment_candidates(
                 )
             )
 
+        if 0 < count < len(candidates):
+            strongest = sorted(candidates, key=lambda c: -c.score)[:count]
+            candidates = sorted(strongest, key=lambda c: c.start)
         remaining = result.get("remaining")
         limit = result.get("limit") or 12
         log(
@@ -468,6 +473,10 @@ def _find_moment_candidates(
         on_progress("Моменты найдены (AI)…", 0.6)
         return candidates, True
 
+    target = max(15.0, min(120.0, float(config.clip_len)))
+    minimum = max(10.0, target * .45)
+    maximum = target * 1.45
+    fill_mode = getattr(config, "smart_fill_mode", "strict")
     if engine == "smart":
         log("[50%] Whisper завершён, освобождаю память…")
         _release_gpu_memory()
@@ -479,11 +488,12 @@ def _find_moment_candidates(
             candidates = smart_cutter.find_smart_clips(
                 words,
                 duration,
-                count=config.ai_count,
-                min_len=max(15.0, config.clip_len * 0.45),
-                max_len=max(45.0, config.clip_len * 1.45),
+                count=count,
+                min_len=minimum,
+                max_len=maximum,
+                target_len=target,
                 source_mode=config.source_mode,
-                smart_fill_mode=getattr(config, "smart_fill_mode", "strict"),
+                smart_fill_mode=fill_mode,
                 media=video_path,
                 log=log,
                 progress=lambda frac: on_progress(
@@ -505,7 +515,9 @@ def _find_moment_candidates(
     if not candidates:
         on_progress("Локальный автопоиск моментов…", 0.5)
         candidates = local_analyze.find_local(
-            words, duration, count=config.ai_count, media=video_path,
+            words, duration, count=count, media=video_path,
+            min_dur=minimum, max_dur=maximum, target_dur=target,
+            strict=engine == "smart" and fill_mode != "fill",
             log=log, cancel_event=cancel_event)
     return candidates, used_smart
 
@@ -805,8 +817,8 @@ def run_job(
     is_movies = config.source_mode == "movies"
     is_movie_parts = is_movies and config.movie_split_mode == "parts"
     needs_transcribe = config.subs_enabled or ((not is_movie_parts) and config.mode in ("ai", "local"))
+    whisper_src = video_path
     if needs_transcribe:
-        whisper_src = video_path
         if config.audio_stream_index is not None and config.audio_stream_index > 0:
             saved_wav = str(cp.get("whisper_audio_path") or "").strip()
             if saved_wav and Path(saved_wav).is_file() and Path(saved_wav).stat().st_size > 100:
@@ -965,7 +977,7 @@ def run_job(
                 words,
                 duration,
                 config,
-                video_path,
+                whisper_src,
                 on_progress=on_progress,
                 log=log,
                 cancel_event=cancel_event,
@@ -978,14 +990,16 @@ def run_job(
             segments = [c.segment for c in candidates]
             titles = [(c.title, c.score) for c in candidates]
         if not is_movie_parts and not used_smart and words and config.mode in ("local", "ai"):
-            # Свободные таймкоды ИИ и края окон приводим к целым предложениям:
-            # старт с запасом, конец с хвостом после мысли.
-            sents = local_analyze.build_sentences(words)
-            segments = [
-                splitter.Segment(*local_analyze.snap_to_sentences(
-                    s.start, s.end, sents, duration))
-                for s in segments
-            ]
+            # New local candidates already have handles limited to the gaps
+            # around their words. Keep legacy snapping for external candidates.
+            sents = None
+            for i, candidate in enumerate(candidates):
+                bounds = (getattr(candidate, "parts", None) or {}).get("render_bounds")
+                if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
+                    if sents is None:
+                        sents = local_analyze.build_sentences(words)
+                    bounds = local_analyze.snap_to_sentences(segments[i].start, segments[i].end, sents, duration)
+                segments[i] = splitter.Segment(*bounds)
         if config.max_clips and int(config.max_clips) > 0 and len(segments) > int(config.max_clips):
             limit = int(config.max_clips)
             log(f"Ограничение партии: беру первые {limit} из {len(segments)} клипов")
@@ -1002,6 +1016,8 @@ def run_job(
                     "end": round(s.end, 3),
                     "title": titles[i][0] if i < len(titles) else "",
                     "score": titles[i][1] if i < len(titles) else None,
+                    "score_scale": 100 if candidates else None,
+                    "hook_text": getattr(candidates[i], "hook_text", "") if i < len(candidates) else "",
                     "reason": (
                         str(candidates[i].parts.get("reason", ""))
                         if candidates and i < len(candidates) and isinstance(getattr(candidates[i], "parts", None), dict)
@@ -1020,18 +1036,15 @@ def run_job(
         return " ".join(w.text for w in words
                         if w.start < seg.end and w.end > seg.start)[:1500]
 
+    plan = cp.get("segments_plan") or [{} for _ in segments]
     metas = [
         {"index": i, "start": s.start, "end": s.end, "duration": s.duration,
          "title": titles[i][0] if i < len(titles) else "",
          "score": titles[i][1] if i < len(titles) else None,
          "top_badge": badges[i] if i < len(badges) else "",
-         "reason": (
-             str(candidates[i].parts.get("reason", ""))
-             if candidates and i < len(candidates) and isinstance(getattr(candidates[i], "parts", None), dict)
-             else ""
-         ),
+         "reason": str(plan[i].get("reason") or ""),
          "hook_text": (
-             (candidates[i].hook_text if (candidates and i < len(candidates) and getattr(candidates[i], "hook_text", "")) else "")
+             plan[i].get("hook_text")
              or getattr(s, "hook_text", "")
              or (local_analyze.extract_hook_text_heuristic(excerpt(s)) if config.hook_enabled else "")
          ),
