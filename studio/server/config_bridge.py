@@ -935,6 +935,8 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     if not out.get("WHISPER_BACKEND"):
         out["WHISPER_BACKEND"] = "auto"
     out["UNIQUIFY_MODE_DEFAULT"] = normalize_uniquify_mode(out.get("UNIQUIFY_MODE_DEFAULT"))
+    from core import youtube_auth
+    out["cookies_file_exists"] = bool(youtube_auth.cookies_file_exists())
     raw_ui_scale = str(out.get("UI_SCALE") or "").strip()
     out["UI_SCALE"] = normalize_ui_scale(raw_ui_scale) if raw_ui_scale else ""
     ai_enabled = str(out.get("AI_ENABLED") or "").strip().lower()

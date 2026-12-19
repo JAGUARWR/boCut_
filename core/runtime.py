@@ -352,6 +352,11 @@ def youtube_cookies_path() -> Path:
     return user_data_dir() / "youtube_cookies.txt"
 
 
+def cookies_txt_path() -> Path:
+    """Стандартный Netscape cookies.txt в DATA_DIR (загрузка через Studio UI)."""
+    return user_data_dir() / "cookies.txt"
+
+
 def yt_auth_profile_dir() -> Path:
     return user_data_dir() / "yt_auth_profile"
 

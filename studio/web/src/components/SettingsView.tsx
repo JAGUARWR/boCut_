@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CheckCircle2, Copy, Cpu, Download, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, Loader2, Play, RefreshCw, Save, Send, Square, Trash2, Wrench, X } from "lucide-react";
+import { Check, CheckCircle2, Copy, Cpu, Download, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, Loader2, Play, RefreshCw, Save, Send, Square, Trash2, Upload, Wrench, X } from "lucide-react";
 import { api, nativePickFolder } from "../api";
 import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, RepairStatus, StudioSettings, ZernioAccount } from "../types";
 import type { UpdateController } from "../hooks/useUpdateStatus";
@@ -36,6 +36,10 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   const [ytLoading, setYtLoading] = useState(false);
   const [ytMsg, setYtMsg] = useState("");
   const [ytErr, setYtErr] = useState("");
+  const [cookiesBusy, setCookiesBusy] = useState(false);
+  const [cookiesMsg, setCookiesMsg] = useState("");
+  const [cookiesErr, setCookiesErr] = useState("");
+  const cookiesInputRef = useRef<HTMLInputElement | null>(null);
   const [botBusy, setBotBusy] = useState(false);
   const [showZernioKey, setShowZernioKey] = useState(false);
   const [zernioBusy, setZernioBusy] = useState(false);
@@ -299,6 +303,40 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
       return false;
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleUploadCookies = async (file: File | null | undefined) => {
+    if (!file) return;
+    setCookiesBusy(true);
+    setCookiesMsg("");
+    setCookiesErr("");
+    try {
+      const res = await api.uploadCookiesFile(file);
+      setCookiesMsg(`cookies.txt подключён (${res.cookies_count} cookies) — проверка YouTube пройдена.`);
+      await onHealthRefresh();
+      await load();
+    } catch (e) {
+      setCookiesErr((e as Error).message);
+    } finally {
+      setCookiesBusy(false);
+      if (cookiesInputRef.current) cookiesInputRef.current.value = "";
+    }
+  };
+
+  const handleDeleteCookies = async () => {
+    setCookiesBusy(true);
+    setCookiesMsg("");
+    setCookiesErr("");
+    try {
+      await api.deleteCookiesFile();
+      setCookiesMsg("cookies.txt удалён.");
+      await onHealthRefresh();
+      await load();
+    } catch (e) {
+      setCookiesErr((e as Error).message);
+    } finally {
+      setCookiesBusy(false);
     }
   };
 
@@ -875,6 +913,60 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
                 className="w-full bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
               />
             </div>
+          </div>
+
+          <div className="rounded-lg bg-[#09090B] border border-white/[0.07] p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[13px] font-medium text-slate-200">
+                  Обход проверки YouTube (cookies.txt)
+                </div>
+                <div className="text-[12.5px] text-slate-400">
+                  {health?.youtube_auth_ok || form.cookies_file_exists
+                    ? `cookies.txt подключён (${health?.youtube_auth?.cookies_count ?? 0} cookies) — можно скачивать видео.`
+                    : "Если YouTube пишет «Sign in to confirm you're not a bot», загрузите cookies.txt от своего аккаунта."}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={cookiesInputRef}
+                  type="file"
+                  accept=".txt,text/plain"
+                  className="hidden"
+                  onChange={(e) => void handleUploadCookies(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  disabled={cookiesBusy}
+                  onClick={() => cookiesInputRef.current?.click()}
+                  className="px-3 py-2 rounded-xl bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-slate-100 inline-flex items-center gap-1.5 transition disabled:opacity-50"
+                >
+                  {cookiesBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                  Подключить cookies.txt (обход YouTube)
+                </button>
+                {(health?.youtube_auth_ok || form.cookies_file_exists) && (
+                  <button
+                    type="button"
+                    disabled={cookiesBusy}
+                    onClick={() => void handleDeleteCookies()}
+                    className="px-3 py-2 rounded-xl bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-300 inline-flex items-center gap-1.5 transition disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Удалить cookies.txt
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="text-[13px] text-slate-400 leading-relaxed space-y-1">
+              <div>1. Установите в браузер расширение «Get cookies.txt LOCALLY».</div>
+              <div>2. Откройте youtube.com в своём аккаунте и нажмите Export (экспорт cookies в .txt).</div>
+              <div>3. Загрузите полученный файл сюда — он сохранится в DATA_DIR/cookies.txt.</div>
+            </div>
+            <div className="text-[12.5px] text-slate-500">
+              На Windows для Chrome/Edge надёжнее использовать именно cookies.txt или Firefox: прямое чтение базы Chrome/Edge часто блокируется DPAPI/App-Bound.
+            </div>
+            {cookiesMsg && <div className="text-[13px] text-[#D4D4D8]">{cookiesMsg}</div>}
+            {cookiesErr && <div className="text-[13px] text-[#E57373]">{cookiesErr}</div>}
           </div>
         </section>
 

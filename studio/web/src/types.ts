@@ -657,6 +657,7 @@ export interface StudioSettings {
   OUTPUT_DIR: string;
   YTDLP_COOKIES_BROWSER: string;
   YTDLP_COOKIES_FILE: string;
+  cookies_file_exists?: boolean;
   YTDLP_MAX_QUALITY?: "720p" | "1080p" | "max";
   YTDLP_AUTO_VOD_MINUTES?: string;
   CUSTOM_PROXY?: string;

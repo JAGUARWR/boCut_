@@ -49,7 +49,7 @@ class TestV123YtdlpTwitchResilience(unittest.TestCase):
             f_idx1 = seen_cmds[0].index("-f") + 1
             f_idx2 = seen_cmds[1].index("-f") + 1
             self.assertIn("1080", seen_cmds[0][f_idx1])
-            self.assertEqual(seen_cmds[1][f_idx2], "bestvideo+bestaudio/best")
+            self.assertEqual(seen_cmds[1][f_idx2], "bestvideo+bestaudio/best[vcodec!=none]")
             self.assertIn("--extractor-args", seen_cmds[1])
             ea_idx = seen_cmds[1].index("--extractor-args") + 1
             self.assertIn("tv_embedded", seen_cmds[1][ea_idx])

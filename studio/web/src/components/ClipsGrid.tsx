@@ -20,12 +20,13 @@ import {
   Square,
   Terminal,
   Trash2,
+  Upload,
   Volume2,
   Wrench,
   X,
   Zap,
 } from "lucide-react";
-import { api } from "../api";
+import { api, isYoutubeAuthError } from "../api";
 import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { cropModeLabel, retentionSummary } from "../utils/configNorm";
 import { rangeSummary } from "../utils/timeRange";
@@ -68,6 +69,7 @@ interface Props {
   audioTracks?: AudioTrackInfo[];
   audioTracksLoading?: boolean;
   errorMsg: string;
+  onOpenSettings?: () => void;
   aiEnabled?: boolean;
   batchRerender?: BatchRerenderStatus | null;
   assets?: AssetsInfo | null;
@@ -166,6 +168,7 @@ export const ClipsGrid: React.FC<Props> = ({
   audioTracks = [],
   audioTracksLoading = false,
   errorMsg,
+  onOpenSettings,
   aiEnabled = false,
   batchRerender,
   assets,
@@ -209,6 +212,27 @@ export const ClipsGrid: React.FC<Props> = ({
   const [queueExpanded, setQueueExpanded] = useState(true);
   const [queueBusy, setQueueBusy] = useState(false);
   const [reportCopied, setReportCopied] = useState(false);
+  const [cookiesBusy, setCookiesBusy] = useState(false);
+  const [cookiesMsg, setCookiesMsg] = useState("");
+  const [cookiesErr, setCookiesErr] = useState("");
+  const cookiesInputRef = useRef<HTMLInputElement | null>(null);
+  const youtubeAuthError = isYoutubeAuthError(errorMsg || project?.error_text || "");
+
+  const handleUploadCookies = async (file: File | null | undefined) => {
+    if (!file) return;
+    setCookiesBusy(true);
+    setCookiesMsg("");
+    setCookiesErr("");
+    try {
+      const res = await api.uploadCookiesFile(file);
+      setCookiesMsg(`cookies.txt подключён (${res.cookies_count} cookies). Запустите нарезку ещё раз.`);
+    } catch (e) {
+      setCookiesErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCookiesBusy(false);
+      if (cookiesInputRef.current) cookiesInputRef.current.value = "";
+    }
+  };
   const [stylesBusy, setStylesBusy] = useState(false);
   const [stylesRerender, setStylesRerender] = useState(false);
   const [stylesNotice, setStylesNotice] = useState("");
@@ -520,6 +544,51 @@ export const ClipsGrid: React.FC<Props> = ({
               <ClipboardCopy className="w-3 h-3" />
               {reportCopied ? "Отчёт скопирован" : "Скопировать отчёт"}
             </button>
+          </div>
+        )}
+
+        {youtubeAuthError && (
+          <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-3.5 py-3 space-y-2.5">
+            <div className="text-[13px] font-medium text-[#F4F4F5]">
+              YouTube требует подтвердить, что вы не бот
+            </div>
+            <div className="text-[13px] text-slate-400 leading-relaxed space-y-1">
+              <div>1. Установите расширение «Get cookies.txt LOCALLY» в браузер.</div>
+              <div>2. Откройте youtube.com в своём аккаунте и нажмите Export (сохранится cookies.txt).</div>
+              <div>3. Загрузите cookies.txt сюда — после этого повторите запуск нарезки.</div>
+            </div>
+            <div className="text-[12.5px] text-slate-500">
+              На Windows для Chrome/Edge надёжнее использовать именно cookies.txt или Firefox: чтение базы Chrome/Edge часто блокируется DPAPI.
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={cookiesInputRef}
+                type="file"
+                accept=".txt,text/plain"
+                className="hidden"
+                onChange={(e) => void handleUploadCookies(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                disabled={cookiesBusy}
+                onClick={() => cookiesInputRef.current?.click()}
+                className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition disabled:opacity-50"
+              >
+                {cookiesBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                Подключить cookies.txt (обход YouTube)
+              </button>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="px-3 py-1.5 rounded-lg bg-[#111113] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-200 transition"
+                >
+                  Открыть настройки YouTube-обхода
+                </button>
+              )}
+            </div>
+            {cookiesMsg && <div className="text-[13px] text-[#D4D4D8]">{cookiesMsg}</div>}
+            {cookiesErr && <div className="text-[13px] text-[#E57373]">{cookiesErr}</div>}
           </div>
         )}
 

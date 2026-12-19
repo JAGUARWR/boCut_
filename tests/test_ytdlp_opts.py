@@ -251,7 +251,7 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
 
             def extract_info(self, url, download=False):
                 clients = ((attempts[-1].get("extractor_args") or {}).get("youtube") or {}).get("player_client")
-                if clients == ["tv_embedded", "android_vr"]:
+                if clients == ["android_vr"]:
                     return {
                         "duration": 90,
                         "formats": [{"format_id": "22", "vcodec": "avc1", "height": 720, "protocol": "https", "url": "https://ok/720.mp4"}],
@@ -259,11 +259,12 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
                 raise RuntimeError("Sign in to confirm you're not a bot")
 
         with mock.patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=Level1YDL)}), \
-                mock.patch.object(downloader, "detect_installed_browsers", return_value=[]):
+                mock.patch.object(downloader, "detect_installed_browsers", return_value=[]), \
+                mock.patch.object(downloader, "_find_local_cookies_txt", return_value=None):
             probe = downloader._probe_video_source("https://www.youtube.com/watch?v=abc", lambda _m: None)
         self.assertEqual(probe["url"], "https://ok/720.mp4")
         self.assertTrue(any(
-            ((o.get("extractor_args") or {}).get("youtube") or {}).get("player_client") == ["tv_embedded", "android_vr"]
+            ((o.get("extractor_args") or {}).get("youtube") or {}).get("player_client") == ["android_vr"]
             for o in attempts
         ))
 
@@ -290,6 +291,7 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
 
         with mock.patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=Level2YDL)}), \
                 mock.patch.object(downloader, "detect_installed_browsers", return_value=["firefox", "edge"]), \
+                mock.patch.object(downloader, "_find_local_cookies_txt", return_value=None), \
                 mock.patch.object(downloader, "_persist_working_browser") as m_persist:
             probe = downloader._probe_video_source("https://youtu.be/xyz", lambda _m: None)
         self.assertEqual(probe["url"], "https://ff/720.mp4")
@@ -441,14 +443,16 @@ class TestYoutubeBypassAndCookies(unittest.TestCase):
                 mock.patch.object(downloader.runtime, "is_frozen", return_value=False),
                 mock.patch.object(downloader.sys, "platform", "win32"),
                 mock.patch.object(downloader, "detect_installed_browsers", return_value=["chrome", "edge", "brave"]),
+                mock.patch.object(downloader, "_find_local_cookies_txt", return_value=None),
             ):
                 with self.assertRaises(downloader.YouTubeAuthRequiredError) as ctx:
                     downloader.download_video("https://www.youtube.com/watch?v=bot456", tmp_dir, tmp_dir)
 
             self.assertIn("ограничил загрузку", str(ctx.exception))
             self.assertIn("прокси", str(ctx.exception))
-            # Chrome/Edge/Brave не должны подставляться в Level 2 на Windows
-            self.assertEqual(len(seen_opts), 3)  # initial(edge) -> no_browser -> level1(tv,android_vr)
+            # Chrome/Edge/Brave не должны подставляться в Level 2 на Windows:
+            # initial(edge) -> no_browser -> android_vr -> tv_embedded/tv -> mweb/ios
+            self.assertEqual(len(seen_opts), 5)
 
     def test_dedup_duplicate_error_lines_and_cookie_file_no_browser_flag(self):
         raw_dup = (

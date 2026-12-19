@@ -319,7 +319,7 @@ def _maybe_retry_recoverable(
         is_audio = ("audio" in str(nxt.get("outtmpl") or "").lower()) or (
             ("ba" in fmt_cur or "bestaudio" in fmt_cur) and "bestvideo" not in fmt_cur and "bv" not in fmt_cur
         )
-        nxt["format"] = "bestaudio/best" if is_audio else "bestvideo+bestaudio/best"
+        nxt["format"] = "bestaudio/best" if is_audio else "bestvideo+bestaudio/best[vcodec!=none]"
         cur_yt = (nxt.get("extractor_args") or {}).get("youtube") or clients or {}
         cur_pc = [str(x).lower() for x in (cur_yt.get("player_client") or [])]
         if any(c in ("android", "ios") for c in cur_pc) or cur_pc:
@@ -427,13 +427,18 @@ def _clean_ytdlp_error(raw: str, max_chars: int = 800) -> str:
 
 
 def _is_browser_cookie_error(message: str, opts: dict | None = None) -> bool:
-    """Распознаёт сбои чтения куки из браузера (Chrome/Edge DPAPI, открытая БД, не найден профиль)."""
+    """Распознаёт сбои чтения куки из браузера (Chrome/Edge DPAPI, App-Bound, lock, missing DB)."""
     if opts is not None and not opts.get("cookiesfrombrowser"):
         return False
     low = (message or "").lower()
-    if "failed to decrypt with dpapi" in low or "dpapi" in low:
+    if (
+        "failed to decrypt with dpapi" in low
+        or "dpapi" in low
+        or "app-bound" in low
+        or "appbound" in low
+    ):
         return True
-    if "cookie" in low and any(
+    if ("cookie" in low or "cookies" in low) and any(
         marker in low for marker in (
             "could not copy",
             "could not find",
@@ -443,6 +448,8 @@ def _is_browser_cookie_error(message: str, opts: dict | None = None) -> bool:
             "permission denied",
             "database is locked",
             "sqlite3.operationalerror",
+            "failed to decrypt",
+            "locked",
         )
     ):
         return True
@@ -478,9 +485,20 @@ SLOW_SPEED_WARN_BPS = 300 * 1024
 SLOW_SPEED_WARN_SECONDS = 20.0
 
 _QUALITY_FORMAT_MAP = {
-    "720p": "bestvideo[height<=720]+bestaudio/best[height<=720]/bv*[height<=720]+ba/b[height<=720]/bestvideo+bestaudio/best",
-    "1080p": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bv*[height<=1080]+ba/b[height<=1080]/bestvideo+bestaudio/best",
-    "max": "bestvideo+bestaudio/best/bv*+ba/best",
+    "720p": (
+        "bestvideo[vcodec!=none][height<=720]+bestaudio/"
+        "best[vcodec!=none][height<=720]/"
+        "bestvideo[vcodec!=none]+bestaudio/best[vcodec!=none]"
+    ),
+    "1080p": (
+        "bestvideo[vcodec!=none][height<=1080]+bestaudio/"
+        "best[vcodec!=none][height<=1080]/"
+        "bestvideo[vcodec!=none]+bestaudio/best[vcodec!=none]"
+    ),
+    "max": (
+        "bestvideo+bestaudio/bestvideo[vcodec!=none]+bestaudio/"
+        "best[vcodec!=none]"
+    ),
 }
 
 
@@ -1105,6 +1123,133 @@ def _is_youtube_url(url: str) -> bool:
     return "youtube.com" in low or "youtu.be" in low
 
 
+# Жёсткий видео-селектор: yt-dlp никогда не должен скачивать Audio_Only под видом видео.
+VIDEO_ONLY_FORMAT = (
+    "bestvideo[vcodec!=none]+bestaudio/best[vcodec!=none]/"
+    "bestvideo[vcodec!=none][height<=1080]+bestaudio/best[vcodec!=none][height<=1080]"
+)
+
+# Профили обхода YouTube anti-bot после cookies/браузера (шаг 1).
+YOUTUBE_ANTIBOT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("android_vr", ("android_vr",)),
+    ("tv_embedded/tv", ("tv_embedded", "tv")),
+    ("mweb/ios", ("mweb", "ios")),
+)
+_YOUTUBE_CLIENT_CACHE_TTL = 900.0
+_youtube_client_cache: dict[str, tuple[tuple[str, ...], float]] = {}
+_youtube_client_cache_lock = threading.Lock()
+
+
+def _youtube_url_cache_key(url: str) -> str:
+    try:
+        parsed = urllib.parse.urlsplit(url or "")
+        host = (parsed.hostname or "").lower()
+        if host in ("youtu.be", "www.youtu.be"):
+            vid = parsed.path.strip("/").split("/")[0]
+            if vid:
+                return f"yt:{vid}"
+        if "youtube.com" in host:
+            qs = urllib.parse.parse_qs(parsed.query)
+            if qs.get("v"):
+                return f"yt:{qs['v'][0]}"
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 2 and parts[0] in ("shorts", "live", "embed"):
+                return f"yt:{parts[1]}"
+        return f"{host}{parsed.path}"
+    except Exception:
+        return (url or "")[:200]
+
+
+def _remember_youtube_clients(url: str, clients) -> None:
+    clean = tuple(str(c).strip().lower() for c in (clients or ()) if str(c).strip())
+    if not clean:
+        return
+    key = _youtube_url_cache_key(url)
+    now = time.monotonic()
+    with _youtube_client_cache_lock:
+        for old_key in [k for k, (_, exp) in _youtube_client_cache.items() if exp <= now]:
+            _youtube_client_cache.pop(old_key, None)
+        _youtube_client_cache[key] = (clean, now + _YOUTUBE_CLIENT_CACHE_TTL)
+        if len(_youtube_client_cache) > 64:
+            oldest = min(_youtube_client_cache, key=lambda k: _youtube_client_cache[k][1])
+            _youtube_client_cache.pop(oldest, None)
+
+
+def _cached_youtube_clients(url: str) -> list[str] | None:
+    key = _youtube_url_cache_key(url)
+    now = time.monotonic()
+    with _youtube_client_cache_lock:
+        item = _youtube_client_cache.get(key)
+        if not item:
+            return None
+        clients, expires = item
+        if expires <= now:
+            _youtube_client_cache.pop(key, None)
+            return None
+        return list(clients)
+
+
+def _clear_youtube_client_cache(url: str | None = None) -> None:
+    """Сбрасывает кэш рабочего player_client (для тестов/смены сети)."""
+    with _youtube_client_cache_lock:
+        if url is None:
+            _youtube_client_cache.clear()
+        else:
+            _youtube_client_cache.pop(_youtube_url_cache_key(url), None)
+
+
+def _extract_youtube_clients(opts: dict) -> list[str]:
+    yt = (opts.get("extractor_args") or {}).get("youtube") or {}
+    raw = yt.get("player_client")
+    if isinstance(raw, str):
+        return [p.strip() for p in raw.split(",") if p.strip()]
+    if isinstance(raw, (list, tuple)):
+        return [str(p).strip() for p in raw if str(p).strip()]
+    return []
+
+
+def _profile_options(
+    seed: dict,
+    clients: list[str] | tuple[str, ...],
+    *,
+    cookies_file: Path | str | None = None,
+    keep_cookie_source: bool = False,
+) -> dict:
+    opts = dict(seed)
+    if not keep_cookie_source:
+        opts.pop("cookiefile", None)
+        opts.pop("cookiesfrombrowser", None)
+    if cookies_file is not None:
+        opts["cookiefile"] = str(cookies_file)
+    ex_args = dict(opts.get("extractor_args") or {})
+    ex_args["youtube"] = {"player_client": list(clients)}
+    opts["extractor_args"] = ex_args
+    return opts
+
+
+def _find_local_cookies_txt() -> Path | None:
+    """Ищет cookies.txt в DATA_DIR (новый загруженный или legacy youtube_cookies.txt)."""
+    candidates: list[Path] = []
+    try:
+        candidates.append(runtime.cookies_txt_path())
+    except Exception:
+        pass
+    try:
+        candidates.append(runtime.youtube_cookies_path())
+    except Exception:
+        pass
+    for path in candidates:
+        try:
+            if path.is_file() and path.stat().st_size > 0 and (
+                youtube_auth.has_youtube_auth_cookies(path)
+                or youtube_auth.count_netscape_cookies(path) > 0
+            ):
+                return path
+        except OSError:
+            continue
+    return None
+
+
 def _persist_working_browser(browser: str) -> None:
     try:
         from utils import env_file
@@ -1121,21 +1266,77 @@ def _run_with_youtube_bypass(
     *,
     cancel_event=None,
 ):
-    """Запускает runner(opts); обрабатывает DPAPI/ошибки куки браузера и уровни обхода YouTube."""
+    """Запускает runner(opts); обрабатывает DPAPI/ошибки куки браузера и лестницу обхода YouTube."""
+    is_youtube = _is_youtube_url(url)
+    seed_opts = dict(base_opts)
+    original_seed_opts = dict(seed_opts)
+    used_cached_client = False
+    if is_youtube and not _extract_youtube_clients(seed_opts):
+        cached = _cached_youtube_clients(url)
+        if cached:
+            ex_args = dict(seed_opts.get("extractor_args") or {})
+            ex_args["youtube"] = {"player_client": list(cached)}
+            seed_opts["extractor_args"] = ex_args
+            used_cached_client = True
+            log(f"YouTube: использую рабочий клиент {','.join(cached)} из кэша сессии…")
 
-    def _run_youtube_levels(opts_seed: dict, err_cause: Exception):
-        # Уровень 1: клиент tv_embedded,android_vr без куки (без web/ios)
-        lvl1 = {k: v for k, v in opts_seed.items() if k not in ("cookiefile", "cookiesfrombrowser")}
-        lvl1["extractor_args"] = {"youtube": {"player_client": ["tv_embedded", "android_vr"]}}
-        log("YouTube запросил проверку — пробую клиент tv_embedded,android_vr (уровень 1)…")
-        try:
-            return runner(lvl1)
-        except DownloadCancelled:
-            raise
-        except Exception as e1:
-            log(f"Уровень 1 не прошёл: {_clean_ytdlp_error(str(e1), 120)}")
+    def _log_failure(label: str, exc: Exception) -> None:
+        detail = _clean_ytdlp_error(str(exc), 140) or str(exc) or exc.__class__.__name__
+        log(f"{label} не прошёл: {detail[:160]}")
 
-        # Уровень 2: автоматический перебор только безопасных не-DPAPI браузеров (Firefox);
+    def _run_youtube_levels(opts_seed: dict, err_cause: Exception, *, browser_failed: bool = False):
+        def _attempt_profile(label: str, opts_try: dict, clients: list[str]):
+            log(f"YouTube запросил проверку — пробую {label}…")
+            try:
+                res = runner(opts_try)
+            except DownloadCancelled:
+                raise
+            except Exception as exc:
+                _log_failure(label, exc)
+                return False, None
+            _remember_youtube_clients(url, clients)
+            log(f"YouTube: профиль {label} сработал (клиент {','.join(clients)}).")
+            return True, res
+
+        cookies_used_step1 = False
+        has_cookie_source = bool(
+            opts_seed.get("cookiefile")
+            or (opts_seed.get("cookiesfrombrowser") and not browser_failed)
+        )
+        if has_cookie_source:
+            cookies_used_step1 = True
+            opts_cookies = _profile_options(
+                opts_seed, ["tv", "web"], keep_cookie_source=True
+            )
+            ok, res = _attempt_profile(
+                "профиль 1 (cookies + tv,web)", opts_cookies, ["tv", "web"]
+            )
+            if ok:
+                return res
+
+        for label, clients in YOUTUBE_ANTIBOT_PROFILES:
+            opts_profile = _profile_options(opts_seed, clients)
+            ok, res = _attempt_profile(
+                f"клиент {label} (без cookies)", opts_profile, list(clients)
+            )
+            if ok:
+                return res
+
+        if not cookies_used_step1:
+            found_cookies = _find_local_cookies_txt()
+            if found_cookies is not None:
+                opts_step5 = _profile_options(
+                    opts_seed, ["tv", "web"], cookies_file=found_cookies
+                )
+                ok, res = _attempt_profile(
+                    f"профиль 5 (cookies.txt {found_cookies.name} + tv,web)",
+                    opts_step5,
+                    ["tv", "web"],
+                )
+                if ok:
+                    return res
+
+        # Уровень браузеров: только безопасные не-DPAPI браузеры (обычно Firefox).
         # Chrome/Edge/Brave/Opera/Yandex на Windows не подставляем автоматически из-за DPAPI.
         tried_browser = (opts_seed.get("cookiesfrombrowser") or ("",))[0]
         for browser in detect_installed_browsers():
@@ -1157,34 +1358,65 @@ def _run_with_youtube_bypass(
             except DownloadCancelled:
                 raise
             except Exception as e2:
-                log(f"Браузер {browser} не подошёл: {_clean_ytdlp_error(str(e2), 100)}")
+                _log_failure(f"Браузер {browser}", e2)
 
         raise YouTubeAuthRequiredError(YOUTUBE_AUTH_HINT_MSG) from err_cause
 
+    def _finish_after_cookie_error(cookie_err: Exception, opts_now: dict):
+        log(
+            "Не удалось прочитать куки из браузера (защита Chrome/Edge DPAPI, App-Bound или "
+            "заблокированная база) — пробую скачать без куки браузера…"
+        )
+        if used_cached_client and is_youtube:
+            _clear_youtube_client_cache(url)
+            opts_now.pop("extractor_args", None)
+        no_browser_opts = {k: v for k, v in opts_now.items() if k != "cookiesfrombrowser"}
+        try:
+            res = runner(no_browser_opts)
+            existing = _extract_youtube_clients(no_browser_opts)
+            if is_youtube and existing:
+                _remember_youtube_clients(url, existing)
+            return res
+        except DownloadCancelled:
+            raise
+        except Exception as no_err:
+            if not is_youtube:
+                if isinstance(no_err, BrowserCookieError):
+                    raise RuntimeError(_clean_ytdlp_error(str(cookie_err))) from cookie_err
+                raise
+            if isinstance(no_err, BrowserCookieError):
+                raise RuntimeError(_clean_ytdlp_error(str(cookie_err))) from cookie_err
+            return _run_youtube_levels(no_browser_opts, no_err, browser_failed=True)
+
     try:
-        return runner(base_opts)
+        res = runner(seed_opts)
+        if is_youtube:
+            existing = _extract_youtube_clients(seed_opts)
+            if existing:
+                _remember_youtube_clients(url, existing)
+        return res
     except DownloadCancelled:
         raise
     except BrowserCookieError as cookie_err:
-        log(
-            "Не удалось прочитать куки из браузера (защита Chrome/Edge DPAPI) — "
-            "пробую скачать без куки браузера…"
-        )
-        no_browser_opts = {k: v for k, v in base_opts.items() if k != "cookiesfrombrowser"}
-        try:
-            return runner(no_browser_opts)
-        except DownloadCancelled:
+        if used_cached_client:
+            _clear_youtube_client_cache(url)
+            return _run_with_youtube_bypass(
+                url, original_seed_opts, runner, log, cancel_event=cancel_event
+            )
+        return _finish_after_cookie_error(cookie_err, seed_opts)
+    except Exception as first_err:
+        if used_cached_client:
+            _clear_youtube_client_cache(url)
+            return _run_with_youtube_bypass(
+                url, original_seed_opts, runner, log, cancel_event=cancel_event
+            )
+        if not is_youtube:
             raise
-        except YouTubeBotCheckError as bot_err:
-            if not _is_youtube_url(url):
-                raise YouTubeAuthRequiredError(YOUTUBE_AUTH_HINT_MSG) from bot_err
-            return _run_youtube_levels(no_browser_opts, bot_err)
-        except BrowserCookieError:
-            raise RuntimeError(_clean_ytdlp_error(str(cookie_err))) from cookie_err
-    except YouTubeBotCheckError as first_err:
-        if not _is_youtube_url(url):
+        if _is_browser_cookie_error(str(first_err), seed_opts):
+            return _finish_after_cookie_error(first_err, seed_opts)
+        if not (isinstance(first_err, YouTubeBotCheckError) or _is_bot_check_error(str(first_err))):
             raise
-        return _run_youtube_levels(base_opts, first_err)
+        return _run_youtube_levels(seed_opts, first_err)
 
 
 def download_video(
@@ -1200,10 +1432,13 @@ def download_video(
     max_quality: str | None = None,
     use_cache: bool = True,
     section_range: tuple[float, float] | None = None,
+    force_video_selector: bool = False,
 ) -> Path:
     temp_dir.mkdir(parents=True, exist_ok=True)
     log = log or (lambda _msg: None)
     _ensure_ffmpeg_path(ffmpeg_location)
+    if force_video_selector:
+        use_cache = False
     if section_range is not None:
         use_cache = False
 
@@ -1219,8 +1454,12 @@ def download_video(
             return hit.video_path
 
     options = build_ytdlp_opts({
-        "format": format_for_quality(max_quality),
-        "outtmpl": str(temp_dir / "%(id)s.%(ext)s"),
+        "format": VIDEO_ONLY_FORMAT if force_video_selector else format_for_quality(max_quality),
+        "outtmpl": str(
+            temp_dir / (
+                "%(id)s.video_retry.%(ext)s" if force_video_selector else "%(id)s.%(ext)s"
+            )
+        ),
         # Куски HLS/.part и внутренний temp yt-dlp - строго на диск хранения.
         "paths": {"home": str(temp_dir), "temp": str(temp_dir)},
         "merge_output_format": "mp4",
@@ -2144,6 +2383,7 @@ def download_sections(
     register_process: Callable[[subprocess.Popen], None] | None = None,
     unregister_process: Callable[[subprocess.Popen], None] | None = None,
     max_quality: str | None = None,
+    force_video_selector: bool = False,
 ) -> list[Path]:
     """Шаг 2 экономного режима: по файлу на клип через download_ranges.
 
@@ -2199,7 +2439,7 @@ def download_sections(
             paths.append(out_mp4)
             continue
         options = _base_options(ffmpeg_location, str(temp_dir / f"section_{i:03d}.%(ext)s"), log)
-        options["format"] = format_for_quality(max_quality)
+        options["format"] = VIDEO_ONLY_FORMAT if force_video_selector else format_for_quality(max_quality)
         if not (runtime.is_frozen() and _find_ytdlp_exe_or_none()):
             from yt_dlp.utils import download_range_func
             options["download_ranges"] = download_range_func(None, [(start, end)])
@@ -2256,11 +2496,11 @@ def probe_media_metadata(url: str, timeout: float = 8.0) -> dict:
         "ignore_no_formats_error": True,
         "socket_timeout": max(3, round(timeout)),
     })
-    try:
+    def _extract_probe(opts_run: dict):
         exe = _find_ytdlp_exe_or_none() if runtime.is_frozen() else None
         if exe:
             from utils.system_check import run_hidden
-            cli_args = _build_cli_args(options, is_probe=True) + [
+            cli_args = _build_cli_args(opts_run, is_probe=True) + [
                 "--dump-single-json", "--skip-download", "--ignore-no-formats-error", src,
             ]
             proc = run_hidden(
@@ -2270,13 +2510,16 @@ def probe_media_metadata(url: str, timeout: float = 8.0) -> dict:
                 timeout=max(5.0, float(timeout)),
             )
             if proc.returncode != 0 or not (proc.stdout or "").strip():
-                return {}
-            info = json.loads(proc.stdout)
-        else:
-            import yt_dlp
+                detail = _clean_ytdlp_error(f"{proc.stderr or ''}\n{proc.stdout or ''}", 300)
+                raise RuntimeError(detail or f"yt-dlp завершился с кодом {proc.returncode}")
+            return json.loads(proc.stdout)
+        import yt_dlp
 
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(src, download=False)
+        with yt_dlp.YoutubeDL(opts_run) as ydl:
+            return ydl.extract_info(src, download=False)
+
+    try:
+        info = _run_with_youtube_bypass(src, options, _extract_probe, lambda _m: None)
         if not isinstance(info, dict):
             return {}
         try:
