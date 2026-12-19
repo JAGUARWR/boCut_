@@ -7,13 +7,16 @@ import tempfile
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import numpy as np
 from fastapi.testclient import TestClient
 
 from core import horizontal_cutter as cutter
-from core import paths, runtime
+from core import horizontal_speech as speech
+from core import paths, runtime, transcriber
 from studio.server.app import create_app
 from studio.server.db import StudioDB
 
@@ -24,7 +27,39 @@ SEGMENTS = [
 URL = "https://www.twitch.tv/videos/1234567"
 
 
+def _blocked_whisper(wav, duration, cancel_event, progress):
+    # Simulate a native decoder that does not yield to the cancellation hook.
+    progress("Whisper", 0.5)
+    time.sleep(30)
+    return []
+
+
 class TestHorizontalCommands(unittest.TestCase):
+    def test_existing_dictionary_clamping_and_no_long_gap_muting(self):
+        words = [transcriber.Word(-0.2, 0.1, "Сука!"), transcriber.Word(0.1, 0.3, "блять"),
+                 transcriber.Word(0.4, 1, "хулиган"), transcriber.Word(1.7, 3.2, "бля")]
+        self.assertEqual(speech.intervals(words, 2), [(0, 0.3), (1.7, 2)])
+        many = [transcriber.Word(i, i + 0.2, "сука") for i in range(50)]
+        self.assertEqual(len(speech.intervals(many, 50)), 50)
+
+    def test_overlap_allowed_parent_traversal_rejected(self):
+        items = [{"start": 0.2, "end": 1.5}, {"start": 1, "end": 2}]
+        self.assertEqual(len(cutter.validate_segments(items, 2)), 2)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            (path / "dir").mkdir()
+            (path / "movie.mp4").touch()
+            with self.assertRaises(ValueError):
+                cutter.validate_source(str(path / "dir" / ".." / "movie.mp4"))
+
+    def test_copy_censor_command_has_aac_and_no_video_filter(self):
+        cmd = cutter.cut_command("ffmpeg", Path("src.mp4"), cutter.Segment(60, 62, "test"),
+                                 Path("out.mp4"), copy=True, censor_intervals=[(.1, .4)])
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
+        self.assertEqual(cmd[cmd.index("-c:a") + 1], "aac")
+        self.assertNotIn("-vf", cmd)
+        self.assertIn("sine=frequency=1000", cmd[cmd.index("-filter_complex") + 1])
+
     def test_validate_order_titles_and_boundaries(self):
         items = cutter.validate_segments(SEGMENTS, 2)
         self.assertEqual([s.start for s in items], [1.1, 0.1])
@@ -64,6 +99,24 @@ class TestHorizontalCommands(unittest.TestCase):
         self.assertEqual(concat[concat.index("-safe") + 1], "1")
         self.assertIn("copy", concat)
         self.assertIn("+faststart", concat)
+
+    def test_export_progress_does_not_regress_when_stream_timestamps_do(self):
+        def encode(cmd, length, progress):
+            for value in (0.8, 0.65, 1.0):
+                progress(value)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            op = cutter.Operation()
+            source = Mock(has_audio=False)
+            values = []
+            with patch.object(cutter, "_ffmpeg", return_value="ffmpeg"), patch.object(
+                op, "encode", side_effect=encode
+            ), patch.object(op, "probe", return_value={"streams": [{"codec_type": "video"}]}):
+                op.export(source, cutter.validate_segments(SEGMENTS, 2), work, merge=True, copy=False,
+                          update=lambda _, value: values.append(value))
+            self.assertEqual(values, sorted(values))
+            self.assertEqual(values[-1], 99)
 
     def test_started_and_late_processes_are_cancelled(self):
         op = cutter.Operation()
@@ -262,6 +315,105 @@ class TestHorizontalAPI(unittest.TestCase):
             self.assertFalse(self.app.state.jobs_busy())
             self.assertFalse(list(self.root.rglob("partial.mp4")))
 
+    def _audio_source(self):
+        self.probe.return_value["streams"].append({"codec_type": "audio", "codec_name": "aac"})
+        source = self.source()
+        self.assertTrue(source["has_audio"])
+        return source
+
+    def test_censor_export_contract_and_duplicate_intervals(self):
+        src = self._audio_source()
+        api = "/api/horizontal/export"
+        payload = {"segments": [*SEGMENTS, SEGMENTS[0]], "source_id": src["id"], "censor_profanity": True}
+        for data in ({"censor_profanity": "false"}, {"censor_mode": "unknown"}):
+            self.assertEqual(self.client.post(api, json={**payload, **data}).status_code, 422)
+        self.client.post("/api/auth/session")
+        del self.client.headers["X-API-Token"]
+        self.assertEqual(self.client.post(api, json=payload).status_code, 401)
+        self.client.headers["X-API-Token"] = "local-test"
+        cmds = []
+
+        def encode(cmd, length, progress):
+            cmds.append(cmd)
+            Path(cmd[-1]).write_bytes(b"output")
+            progress(1)
+
+        with patch.object(cutter.Operation, "encode", side_effect=encode), patch.object(speech, "SpeechSession") as asr:
+            asr.return_value.analyze.side_effect = [[(0.1, 0.3)], []]
+            jid = self.client.post(api, json={**payload, "censor_mode": "mute"}).json()["job"]["job_id"]
+            job = self.wait(jid)["job"]
+            self.assertEqual(job["censored_count"], 2)
+            self.assertEqual(job["censor_mode"], "mute")
+            self.assertTrue(job["censor_profanity"])
+            self.assertEqual(len(job["files"]), 3)
+            self.assertEqual(asr.return_value.analyze.call_count, 2)
+            asr.return_value.close.assert_called_once()
+        self.assertEqual([cmd[cmd.index("-ss") + 1] for cmd in cmds[:2]], ["1.100000", "0.100000"])
+        self.assertEqual([cmd[cmd.index("-t") + 1] for cmd in cmds[:2]], ["0.700000", "0.600000"])
+        self.assertTrue(all("-vn" in cmd and "16000" in cmd for cmd in cmds[:2]))
+        self.assertIn("volume=enable", " ".join(cmds[2]))
+        self.assertNotIn("sine=", " ".join(cmds[2]))
+        self.assertNotIn("-filter_complex", cmds[3])
+
+    def test_cancel_waiting_for_studio_render_lock(self):
+        source = self._audio_source()
+        payload = {"segments": SEGMENTS, "source_id": source["id"], "censor_profanity": True}
+        with runtime.render_lock(lock_dir=self.root), patch.object(speech, "SpeechSession") as asr:
+            jid = self.client.post("/api/horizontal/export", json=payload).json()["job"]["job_id"]
+            for _ in range(100):
+                stage = self.manager.status(jid)["job"]["stage"]
+                if "Ожидание" in stage:
+                    break
+                time.sleep(0.02)
+            self.assertIn("Ожидание", stage)
+            self.client.post(f"/api/horizontal/jobs/{jid}/cancel")
+            self.wait(jid, "cancelled")
+            asr.assert_not_called()
+
+    def test_cancel_during_blocking_speech_process(self):
+        source = self._audio_source()
+        payload = {"segments": SEGMENTS, "source_id": source["id"], "censor_profanity": True}
+
+        def write_wav(cmd, *_):
+            Path(cmd[-1]).write_bytes(b"stub")
+
+        with patch.object(cutter.Operation, "encode", side_effect=write_wav), patch.object(
+            speech, "recognize", _blocked_whisper
+        ):
+            job = self.client.post("/api/horizontal/export", json=payload).json()["job"]
+            jid = job["job_id"]
+            url = "/api/horizontal/jobs/" + jid
+            until = time.monotonic() + 20
+            while time.monotonic() < until:
+                job = self.manager.status(jid)["job"]
+                if job["progress"] > 10 or job["status"] != "running":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(job["status"], "running", job)
+            self.assertGreater(job["progress"], 10)
+            self.assertIn("Поиск мата", job["stage"])
+            self.assertEqual(self.client.post("/api/horizontal/source", json={"source": str(self.src)}).status_code, 409)
+            start = time.monotonic()
+            self.client.post(url + "/cancel")
+            self.assertEqual(self.wait(jid, "cancelled")["job"]["censored_count"], 0)
+            self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(self.manager.status()["source"], source)
+        self.manager.shutdown()
+        self.assertFalse(list(self.root.rglob("speech.wav")))
+        self.assertFalse(list((self.root / "projects").iterdir()))
+
+    def test_recognition_error_never_publishes_uncensored_output(self):
+        source = self._audio_source()
+        payload = {"segments": SEGMENTS, "source_id": source["id"], "censor_profanity": True}
+        with patch.object(cutter.Operation, "encode"), patch.object(speech, "SpeechSession") as asr:
+            asr.return_value.analyze.side_effect = RuntimeError("Whisper unavailable")
+            job = self.client.post("/api/horizontal/export", json=payload).json()["job"]
+            result = self.wait(job["job_id"], "error")["job"]
+            self.assertIn("Whisper", result["error"])
+            self.assertFalse(result["files"])
+            self.assertFalse(result["folder"])
+            asr.return_value.close.assert_called_once()
+
     def test_invalid_source_and_incompatible_copy(self):
         self.assertEqual(self.client.post("/api/horizontal/source", json={"source": "a.txt"}).status_code, 400)
         self.probe.return_value["streams"][0]["height"] = 960
@@ -280,6 +432,110 @@ class TestHorizontalAPI(unittest.TestCase):
 
 @unittest.skipUnless(runtime.find_ffmpeg() and runtime.find_ffprobe(), "local FFmpeg and ffprobe required")
 class TestRealHorizontal(unittest.TestCase):
+    def test_selected_wavs_and_actual_tone_timing(self):
+        def fake_whisper(wav, duration, stop, progress):
+            with wave.open(str(wav), "rb") as audio:
+                self.assertEqual((audio.getframerate(), audio.getnchannels()), (16000, 1))
+                self.assertAlmostEqual(audio.getnframes() / 16000, duration, delta=0.002)
+            self.assertFalse(stop.is_set())
+            progress("Речь", 0.5)
+            return [transcriber.Word(.02, .10, "привет"), transcriber.Word(.20, .40, "сука!")]
+
+        def spectrum(path, start, duration=0.1):
+            audio = subprocess.check_output([
+                runtime.find_ffmpeg(), "-v", "error", "-i", str(path), "-vn", "-ar", "8000",
+                "-ac", "1", "-f", "f32le", "-",
+            ], timeout=15, **runtime.subprocess_hidden_kwargs())
+            samples = np.frombuffer(audio, dtype="<f4")
+            window = samples[round(start * 8000):round((start + duration) * 8000)]
+            self.assertEqual(len(window), round(duration * 8000))
+            levels = np.abs(np.fft.rfft(window)) * 2 / len(window)
+            return levels[round(440 * duration)], levels[round(1000 * duration)]
+
+        def assert_audio(path, start, mode):
+            voice, beep = spectrum(path, start)
+            if mode == "clean":
+                self.assertGreater(voice, .05)
+            else:
+                self.assertLess(voice, .004)
+            if mode == "beep":
+                self.assertGreater(beep, .012)
+            else:
+                self.assertLess(beep, .004)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "source.mp4"
+            subprocess.run([
+                runtime.find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30",
+                "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-c:v", "libx264",
+                "-g", "60", "-sc_threshold", "0", "-c:a", "aac", str(src)
+            ], check=True, timeout=30, **runtime.subprocess_hidden_kwargs())
+            op = cutter.Operation()
+            source = op.prepare(src, root, lambda *_: None)
+            segments = cutter.validate_segments(SEGMENTS, source.duration)
+            for copy, merge, mode in ((False, False, "beep"), (False, True, "beep"),
+                                      (True, False, "beep"), (True, True, "beep"), (True, False, "mute")):
+                work = root / f"{copy}_{merge}_{mode}"
+                work.mkdir()
+                progress = []
+                with self.subTest(copy=copy, merge=merge, mode=mode), patch.object(speech, "SpeechSession") as asr:
+                    def analyze(wav, duration, report):
+                        words = fake_whisper(wav, duration, op.cancelled, lambda _, f: report(f))
+                        return speech.intervals(words, duration)
+
+                    asr.return_value.analyze.side_effect = analyze
+                    files = op.export(source, segments, work, merge=merge, copy=copy,
+                                      update=lambda label, f, events=progress: events.append((label, f)),
+                                      censor_profanity=True, censor_mode=mode)
+                    self.assertEqual(op.censored_count, 2)
+                    self.assertEqual(asr.return_value.analyze.call_count, 2)
+                    self.assertFalse((work / "speech.wav").exists())
+                    self.assertTrue(any("Поиск мата в отрезке 2/2" in label for label, _ in progress))
+                    values = [value for _, value in progress]
+                    self.assertEqual(values, sorted(values))
+                    self.assertEqual(len(files), 1 if merge else 2)
+                    for name in files:
+                        dest = work / "output" / name
+                        info = op.probe(dest)
+                        self.assertEqual([x["codec_name"] for x in info["streams"]], ["h264", "aac"])
+                        self.assertEqual(info["streams"][0]["width"], 320 if copy else 1920)
+                        # Fast concatenation includes video back to the preceding keyframe.
+                        offset = segments[0].start if copy and merge else 0
+                        assert_audio(dest, offset + .05, "clean")
+                        assert_audio(dest, offset + .25, mode)
+                        assert_audio(dest, offset + .46, "clean")
+                        if merge:
+                            second = .7
+                            if copy:
+                                first = op.probe(work / "part_001.mov")
+                                second = float(first["format"]["duration"]) + segments[1].start
+                            assert_audio(dest, second + .25, mode)
+                            assert_audio(dest, second + .45, "clean")
+
+    def test_long_filter_script_keeps_clean_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            src, dst = work / "in.mp4", work / "out.mp4"
+            subprocess.run([
+                runtime.find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=5",
+                "-f", "lavfi", "-i", "sine=frequency=440", "-t", "30", "-c:v", "libx264",
+                "-c:a", "aac", str(src)
+            ], check=True, timeout=30, **runtime.subprocess_hidden_kwargs())
+            intervals = [(i / 5, i / 5 + .1) for i in range(150)]
+            cmd = cutter.cut_command(runtime.find_ffmpeg(), src, cutter.Segment(0, 30, "Long"), dst,
+                                     copy=True, censor_intervals=intervals)
+            self.assertIn("-/filter_complex", cmd)
+            cutter.Operation().encode(cmd, 30, lambda _: None)
+            samples = np.frombuffer(subprocess.check_output([
+                runtime.find_ffmpeg(), "-v", "error", "-i", str(dst), "-vn", "-ar", "8000",
+                "-ac", "1", "-f", "f32le", "-",
+            ], timeout=20, **runtime.subprocess_hidden_kwargs()), dtype="<f4")
+            for i in (0, 60, 149):
+                for shift, freq in ((0, 1000), (800, 440)):
+                    start = i * 1600 + 200 + shift
+                    self.assertEqual(np.abs(np.fft.rfft(samples[start:start + 400])).argmax() * 20, freq)
+
     def test_end_to_end_api_reverses_two_scenes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -370,8 +626,12 @@ class TestRealHorizontal(unittest.TestCase):
                     work = root / f"{audio}_{merge}_{copy}"
                     work.mkdir()
                     values = []
-                    files = op.export(source, segments, work, merge=merge, copy=copy,
-                                      update=lambda _, p, values=values: values.append(p))
+                    with patch.object(speech, "SpeechSession") as asr:
+                        files = op.export(source, segments, work, merge=merge, copy=copy,
+                                          censor_profanity=not audio,
+                                          update=lambda _, p, values=values: values.append(p))
+                        asr.assert_not_called()
+                        self.assertEqual(op.censored_count, 0)
                     self.assertEqual(len(files), 1 if merge else 2)
                     self.assertEqual(values, sorted(values))
                     for index, name in enumerate(files):

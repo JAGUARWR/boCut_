@@ -17,7 +17,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
@@ -423,6 +423,8 @@ class HorizontalExportReq(BaseModel):
     segments: list[dict[str, Any]]
     merge: bool = Field(default=False, strict=True)
     stream_copy: bool = Field(default=False, strict=True)
+    censor_profanity: bool = Field(default=False, strict=True)
+    censor_mode: Literal["beep", "mute"] = "beep"
 
 
 class DownloaderProbeReq(BaseModel):
@@ -603,7 +605,7 @@ def create_app(
     studio_db = db or StudioDB()
     manager = job_manager or JobManager(studio_db)
     exporter = tg_exporter or TgExporter(studio_db)
-    horizontal_jobs = horizontal.HorizontalManager()
+    horizontal_jobs = horizontal.HorizontalManager(studio_db.db_path.parent)
     updater = update_manager or core_updater.UpdateManager()
     live_captures = live_capture_manager or live_capture.LiveCaptureManager(studio_db, manager)
 
@@ -3431,7 +3433,8 @@ def create_app(
     def horizontal_export(req: HorizontalExportReq) -> dict:
         try:
             return horizontal_jobs.start_export(
-                req.source_id, req.segments, merge=req.merge, copy=req.stream_copy
+                req.source_id, req.segments, merge=req.merge, copy=req.stream_copy,
+                censor_profanity=req.censor_profanity, censor_mode=req.censor_mode,
             )
         except KeyError as exc:
             raise HTTPException(404, "Откройте источник заново.") from exc

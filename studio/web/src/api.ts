@@ -163,9 +163,16 @@ export interface HorizontalSource {
   width: number;
   height: number;
   copy_ok: boolean;
+  video_copy_ok: boolean;
+  has_audio: boolean;
 }
 
+export type CensorMode = "beep" | "mute";
+
 export interface HorizontalJob {
+  censor_profanity: boolean;
+  censor_mode: CensorMode;
+  censored_count: number;
   job_id: string;
   kind: "source" | "export";
   status: "running" | "cancelling" | "done" | "error" | "cancelled";
@@ -191,6 +198,8 @@ export const api = {
     segments: { start: number; end: number; title: string }[];
     merge: boolean;
     stream_copy: boolean;
+    censor_profanity: boolean;
+    censor_mode: CensorMode;
   }) => req<HorizontalState>("/api/horizontal/export", { method: "POST", body: JSON.stringify(payload) }),
   horizontalStatus: (id: string) => req<HorizontalState>("/api/horizontal/jobs/" + encodeURIComponent(id)),
   horizontalCancel: (id: string) =>

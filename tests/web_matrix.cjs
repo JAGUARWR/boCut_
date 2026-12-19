@@ -68,9 +68,9 @@ const delay = () => new Promise(resolve => setTimeout(resolve, 60));
 const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", cancelable:true}));
 async function checkHorizontal(app, scale) {
   const root = createRoot(app);
-  const source = {id:"vod", name:"Стрим.mp4", width:1920, height:1080, duration:7200, copy_ok:true};
+  const source = {id:"vod", name:"Стрим.mp4", width:1920, height:1080, duration:7200, copy_ok:true, video_copy_ok:true, has_audio:true};
   let payload, opened, cancelled;
-  const running = {job_id:"working", status:"running", kind:"export", stage:"Отрезок 1", progress:42};
+  const running = {job_id:"working", status:"running", kind:"export", stage:"Поиск мата в отрезке 2/5", progress:42, censor_profanity:true, censor_mode:"beep"};
   api.horizontalState = async () => ({source, job:null});
   api.horizontalStatus = async () => ({source, job:running});
   api.horizontalCancel = async id => {
@@ -80,7 +80,7 @@ async function checkHorizontal(app, scale) {
   api.horizontalExport = async request => {
     if (!cancelled) return {source, job:running};
     payload = request;
-    return {source, job:{job_id:"export", status:"done", kind:"export", files:["Монтаж.mp4"]}};
+    return {source, job:{job_id:"export", status:"done", kind:"export", files:["Монтаж.mp4"], censor_profanity:true, censor_mode:"beep", censored_count:3}};
   };
   api.horizontalFolder = async id => { opened = id; };
   const get = selector => app.querySelector(selector);
@@ -91,6 +91,8 @@ async function checkHorizontal(app, scale) {
       <SidebarConfig tab="horizontal" health={null}/>
       <div className="flex-1 min-w-0 h-full"><HorizontalCutterView active/></div>
     </div>));
+    for (let i = 0; i < 20 && !get("video"); i++) await delay();
+    // React attaches the playback shortcuts in a passive effect after mounting video.
     await delay();
     const video = get("video");
     Object.defineProperty(video, "currentTime", {value:0, writable:true});
@@ -133,20 +135,30 @@ async function checkHorizontal(app, scale) {
     if (!get(".hc-primary").disabled) throw Error("invalid interval");
     type(".hc-cut .hc-time", "1:30,125");
     type(".hc-title", "Вступление");
-    for (const [i, el] of app.querySelectorAll(".hc-export select").entries()) {
+    const checkbox = get(".hc-censor input");
+    if (checkbox.checked || checkbox.disabled) throw Error("censor default");
+    checkbox.click();
+    await delay();
+    if (get(".hc-censor select")?.value !== "beep") throw Error("censor mode");
+    for (const [i, el] of app.querySelectorAll(".hc-export > label select").entries()) {
       el.value = i ? "copy" : "merge";
       el.dispatchEvent(new Event("change", {bubbles:true}));
     }
     await delay();
     get(".hc-primary").click();
     await delay();
-    if (get(".hc-progress progress")?.value !== 42 || !get(".hc-add").disabled) throw Error("progress");
+    if (get(".hc-progress progress")?.value !== 42 || !get(".hc-add").disabled ||
+        !get(".hc-progress").textContent.includes("Поиск мата") || !checkbox.disabled) throw Error("progress");
+    if (get(".hc-list").clientHeight < 92 || get(".hc-censor").scrollWidth > get(".hc-censor").clientWidth + 2 ||
+        get(".hc-progress").getBoundingClientRect().bottom > innerHeight + 1) throw Error("censor layout");
     get(".hc-progress button").click();
     await delay();
     if (cancelled !== "working" || get(".hc-primary").disabled) throw Error("cancel");
     get(".hc-primary").click();
     await delay();
     if (!payload?.merge || !payload.stream_copy || payload.segments.length !== 5 ||
+        !payload.censor_profanity || payload.censor_mode !== "beep" ||
+        !get(".hc-count")?.textContent.includes("Запикано фрагментов · 3") ||
         payload.segments[0].start !== 90.125 || payload.segments[0].end !== 91.25 ||
         payload.segments[0].title !== "Вступление" ||
         !get(".hc-file")?.textContent.includes("Монтаж.mp4")) throw Error("export");

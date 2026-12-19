@@ -150,7 +150,9 @@ class TestRangeCheckpoint(unittest.TestCase):
 
 class TestUiScaleSettings(unittest.TestCase):
     def test_ui_scale_roundtrip_and_normalization(self) -> None:
-        self.addCleanup(os.environ.pop, "UI_SCALE", None)
+        # A blank settings file must be tested independently of the caller's environment.
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("UI_SCALE", None)
         with tempfile.TemporaryDirectory() as tmp:
             env_path = Path(tmp) / ".env"
             empty = config_bridge.get_masked_settings(env_path)

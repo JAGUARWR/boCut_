@@ -4,7 +4,7 @@ import {
   FolderOpen, Link2, Loader2, Maximize, Pause, Play, Plus, RotateCcw, RotateCw,
   Scissors, Trash2, Volume2, VolumeX, X,
 } from "lucide-react";
-import { api, nativePickVideo, type HorizontalJob, type HorizontalSource, type HorizontalState } from "../api";
+import { api, nativePickVideo, type CensorMode, type HorizontalJob, type HorizontalSource, type HorizontalState } from "../api";
 import { isEditableTarget } from "../utils/uiScale";
 import "./HorizontalCutterView.css";
 
@@ -209,9 +209,13 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   const [draft, setDraft] = useState({start: time(0), end: time(0)});
   const [merge, setMerge] = useState(false);
   const [copy, setCopy] = useState(false);
+  const [censor, setCensor] = useState(false);
+  const [censorMode, setCensorMode] = useState<CensorMode>("beep");
   const { source, job } = state;
   const duration = source?.duration ?? 0;
   const busy = working(job);
+  const canCopy = source?.copy_ok || (censor && source?.video_copy_ok);
+  const analyzing = busy && job?.kind === "export";
   const locked = loading || busy;
   const current = cuts.find(c => c.id === selected);
   const bounds = range(current || draft, duration);
@@ -244,6 +248,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     setDraft({start: time(0), end: time(source.duration)});
     nextId.current = 1;
     setCopy(false);
+    setCensor(false);
     if (job?.kind !== "export" || job.status !== "done") {
       setShowFiles(false);
       setResult(null);
@@ -329,6 +334,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
       source_id: source.id,
       segments: rows.map(({ start, end, title }) => ({ start, end, title })),
       merge, stream_copy: copy,
+      censor_profanity: censor, censor_mode: censorMode,
     }));
   };
 
@@ -407,6 +413,11 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
           {showFiles && result ? (
             <div className="hc-list">
               <div className="hc-success"><CheckCircle2 size={17}/> Экспорт завершён</div>
+              {result.censor_profanity && <div className="hc-count">
+                {!source?.has_audio ? "Нет аудио, обработка речи пропущена" :
+                  (result.censor_mode === "mute" ? "Заглушено фрагментов" : "Запикано фрагментов") +
+                  " · " + result.censored_count}
+              </div>}
               {result.files.map(name => <div key={name} className="hc-file"><FileVideo size={15}/>{name}</div>)}
               <button className="hc-secondary" title={result.folder ?? ""} onClick={() =>
                 void api.horizontalFolder(result.job_id).catch(e => setError(message(e)))}>
@@ -456,15 +467,35 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
               </select>
             </label>
             <label>Режим
-              <select value={copy ? "copy" : "exact"} onChange={e => setCopy(e.target.value === "copy")} disabled={locked}>
+              <select value={copy && canCopy ? "copy" : "exact"} onChange={e => setCopy(e.target.value === "copy")} disabled={locked}>
                 <option value="exact">Точно по кадрам (16:9)</option>
-                <option value="copy" disabled={!source?.copy_ok}>Быстро без перекодирования</option>
+                <option value="copy" disabled={!canCopy}>{censor ? "Быстро · копировать видео" : "Быстро без перекодирования"}</option>
               </select>
             </label>
+            <div className="hc-censor">
+              <label>
+                <input type="checkbox" checked={analyzing ? job.censor_profanity : censor}
+                  disabled={locked || !source?.has_audio} onChange={e => {
+                    setCensor(e.target.checked);
+                    if (!e.target.checked && !source?.copy_ok) setCopy(false);
+                  }} />
+                Запикивать мат (для YouTube)
+              </label>
+              {(analyzing ? job.censor_profanity : censor) && <select aria-label="Звук цензуры"
+                value={analyzing ? job.censor_mode : censorMode} disabled={locked}
+                onChange={e => setCensorMode(e.target.value as CensorMode)}>
+                <option value="beep">Сигнал</option>
+                <option value="mute">Тишина</option>
+              </select>}
+              <small>{source && !source.has_audio ? "В записи нет аудиодорожки." :
+                "Распознаём речь только в выбранных отрезках."}</small>
+            </div>
             <p className={invalid >= 0 ? "hc-warning" : ""}>
               {invalid >= 0 ? "Проверьте время в отрезке " + (invalid + 1) + "." :
-                copy ? "Исходное качество. Границы могут сместиться до ближайших ключевых кадров." :
-                source && !source.copy_ok ? "1920×1080 с полями по необходимости. Быстрый режим требует 16:9, H.264 и звук AAC или без звука." :
+                copy ? (censor ? "Видео без перекодирования, звук AAC." : "Исходное качество.") +
+                  " Границы зависят от ключевых кадров." :
+                source && !canCopy ? "1920×1080 с полями. Для копирования нужен H.264 16:9" +
+                  (censor ? "." : " со звуком AAC или без звука.") :
                 "Перекодирование в MP4 · 1920×1080 · H.264 / AAC"}
             </p>
             {busy && job ? (

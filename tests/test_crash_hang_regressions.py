@@ -216,8 +216,10 @@ class TestDesktopSelftest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             res_path = Path(tmp) / "selftest.json"
             env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            # Exercise the same OpenCV checks without starting the desktop entry point when prohibited.
+            module = "studio.selftest" if env.get("BOCUT_NO_DESKTOP") == "1" else "studio.desktop"
             proc = subprocess.run(
-                [sys.executable, "-m", "studio.desktop", "--selftest", "--result-file", str(res_path)],
+                [sys.executable, "-m", module, "--selftest", "--result-file", str(res_path)],
                 cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=120, env=env,
             )
             self.assertTrue(res_path.is_file(), proc.stderr[-500:])

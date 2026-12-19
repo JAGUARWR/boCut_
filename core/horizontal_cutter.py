@@ -13,7 +13,7 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from core import downloader, paths, runtime
+from core import downloader, horizontal_speech, paths, processor, runtime
 
 MAX_SEGMENTS = 200
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".ts", ".mts", ".m2ts", ".flv", ".wmv"}
@@ -39,16 +39,20 @@ class Source:
     width: int
     height: int
     copy_ok: bool
-    fingerprint: tuple[int, int]
+    fingerprint: tuple[int, int, int, int]
+    has_audio: bool
+    video_copy_ok: bool
 
     def check_file(self) -> None:
         if fingerprint(self.original) != self.fingerprint:
             raise ValueError("Исходный файл изменился. Откройте его заново.")
 
 
-def fingerprint(path: Path) -> tuple[int, int]:
+def fingerprint(path: Path) -> tuple[int, int, int, int]:
+    if path.resolve() != path:
+        raise ValueError("Исходный файл был заменён.")
     stat = path.stat()
-    return stat.st_size, stat.st_mtime_ns
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
 def validate_source(value: str) -> str | Path:
@@ -73,9 +77,13 @@ def validate_source(value: str) -> str | Path:
     path = Path(raw)
     if not path.is_absolute() or raw.startswith(("\\\\", "//")) or path.suffix.lower() not in VIDEO_EXTENSIONS:
         raise ValueError("Укажите полный путь к локальному видеофайлу.")
-    if not path.is_file() or path.resolve().suffix.lower() not in VIDEO_EXTENSIONS:
+    if ".." in path.parts or ":" in raw[len(path.drive):] or path.is_symlink():
+        raise ValueError("Выберите локальный файл напрямую, без перенаправлений.")
+    resolved = path.resolve()
+    if (str(resolved).startswith(("\\\\", "//")) or not resolved.is_file()
+            or resolved.suffix.lower() not in VIDEO_EXTENSIONS):
         raise ValueError("Видеофайл не найден или недоступен.")
-    return path.resolve()
+    return resolved
 
 
 def validate_segments(items: list[dict], duration: float) -> list[Segment]:
@@ -109,29 +117,79 @@ def _base(exe: str) -> list[str]:
     return [exe, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats"]
 
 
-def cut_command(exe: str, src: Path, segment: Segment, dest: Path, *, copy: bool) -> list[str]:
-    cmd = [
+def _input(exe: str, src: Path, segment: Segment) -> list[str]:
+    return [
         *_base(exe), "-ss", f"{segment.start:.6f}", "-protocol_whitelist", "file",
-        "-i", str(src), "-t", f"{segment.duration:.6f}", "-map", "0:V:0", "-map", "0:a:0?", "-map_chapters", "-1",
+        "-i", str(src), "-t", f"{segment.duration:.6f}",
     ]
+
+
+def _audio_clock(duration: float) -> str:
+    # Pad late audio and trim preroll in exactly the same local timebase for ASR and output.
+    return f"aresample=48000:async=1:first_pts=0,apad=whole_dur={duration:.6f},atrim=duration={duration:.6f}"
+
+
+def speech_command(exe: str, src: Path, segment: Segment, dest: Path) -> list[str]:
+    return [
+        *_input(exe, src, segment), "-map", "0:a:0", "-vn", "-af", _audio_clock(segment.duration),
+        "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(dest),
+    ]
+
+
+_AAC = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+
+
+def cut_command(
+    exe: str, src: Path, segment: Segment, dest: Path, *, copy: bool,
+    censor_intervals: list[tuple[float, float]] | None = None, censor_mode: str = "beep",
+    intermediate: bool = False,
+) -> list[str]:
+    cmd = [*_input(exe, src, segment), "-map", "0:V:0", "-map_chapters", "-1"]
+    if censor_intervals is not None:
+        clock = _audio_clock(segment.duration) + ",aformat=channel_layouts=stereo"
+        if censor_intervals:
+            graph = processor.censor_audio_graph(
+                "[0:a:0]" + clock, "[voice]", censor_intervals, segment.duration, mode=censor_mode, precise=True,
+            )
+            if len(graph) > 8000:
+                # Avoid Windows' command line limit. The directory is private to this job.
+                script = dest.with_suffix(".filter")
+                script.write_text(graph, encoding="ascii")
+                cmd += ["-/filter_complex", str(script)]
+            else:
+                cmd += ["-filter_complex", graph]
+            cmd += ["-map", "[voice]"]
+        else:
+            cmd += ["-map", "0:a:0", "-af", clock]
+    else:
+        cmd += ["-map", "0:a:0?"]
     if copy:
-        cmd.extend(["-c", "copy", "-avoid_negative_ts", "make_zero"])
+        # For a standalone filtered clip, MP4 edit lists hide keyframe preroll.
+        # Concat needs nonnegative DTS, including the leading keyframe, in each part.
+        timestamps = "disabled" if censor_intervals is not None and not intermediate else "make_zero"
+        cmd += ["-c:v" if censor_intervals is not None else "-c", "copy", "-avoid_negative_ts", timestamps]
     else:
         # Fit the display aspect ratio (including non-square pixels) and pad rather than crop.
         cmd.extend([
             "-vf", "scale=w='min(1920,trunc(1080*dar/2)*2)':h='min(1080,trunc(1920/dar/2)*2)',"
             "setsar=1,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
         ])
+    if intermediate:
+        # No per-cut AAC encoder priming. Encode once after concatenation.
+        return [*cmd, "-c:a", "pcm_s16le", str(dest)]
+    if not copy or censor_intervals is not None:
+        cmd += _AAC
     return [*cmd, "-movflags", "+faststart", str(dest)]
 
 
-def concat_command(exe: str, manifest: Path, dest: Path) -> list[str]:
+def concat_command(exe: str, manifest: Path, dest: Path, *, pcm: bool = False) -> list[str]:
     # Only generated, relative ASCII names are accepted by the concat demuxer.
+    codec = (["-c:v", "copy", *_AAC, "-af", "aresample=async=1:first_pts=0:min_hard_comp=0.001"]
+             if pcm else ["-c", "copy"])
     return [
         *_base(exe), "-f", "concat", "-safe", "1", "-i", str(manifest),
-        "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(dest),
+        "-map", "0:v:0", "-map", "0:a:0?", *codec, "-movflags", "+faststart", str(dest),
     ]
 
 
@@ -140,6 +198,7 @@ class Operation:
 
     def __init__(self) -> None:
         self.cancelled = threading.Event()
+        self.censored_count = 0
         self._lock = threading.Lock()
         self._processes: set[subprocess.Popen] = set()
 
@@ -266,7 +325,8 @@ class Operation:
         rotation = sum(item.get("rotation", 0) for item in video.get("side_data_list", []))
         sar = video.get("sample_aspect_ratio") or "1:1"
         aspect = (Fraction(sar.replace(":", "/")) if sar not in ("N/A", "0:1") else 1) * Fraction(w, h)
-        copy_ok = h264 and aac and aspect == Fraction(16, 9) and rotation % 180 == 0
+        video_copy_ok = h264 and aspect == Fraction(16, 9) and rotation % 180 == 0
+        copy_ok = video_copy_ok and aac
         playback = path
         if not mp4 and not webm:
             # WebView2 cannot play every input codec. Keep the original for both export modes.
@@ -281,16 +341,64 @@ class Operation:
             cmd += ["-c:a", "copy" if aac else "aac"]
             self.encode([*cmd, "-movflags", "+faststart", str(playback)], duration,
                         lambda p: update("Подготовка видео для плеера", offset + p * (99 - offset)))
-        source = Source(path, playback, duration, w, h, copy_ok, stamp)
+        source = Source(path, playback, duration, w, h, copy_ok, stamp, audio is not None, video_copy_ok)
         source.check_file()
         return source
 
+    def _analyze(self, source: Source, segments: list[Segment], work: Path,
+                 update: Progress) -> list[list[tuple[float, float]]]:
+        total = sum(s.duration for s in segments)
+        elapsed = 0.0
+        matches = {}
+        wav = work / "speech.wav"
+        session = horizontal_speech.SpeechSession(self.cancelled)
+        try:
+            for index, segment in enumerate(segments, 1):
+                self.check()
+                key = segment.start, segment.end
+                if key not in matches:
+                    stage = f"Поиск мата в отрезке {index}/{len(segments)}"
+
+                    def progress(fraction, label=stage, start=elapsed, length=segment.duration):
+                        update(label, (start + length * fraction) / total)
+
+                    progress(0)
+                    cmd = speech_command(_ffmpeg(), source.original, segment, wav)
+                    self.encode(cmd, segment.duration, lambda p: progress(p * 0.08))
+                    self.check()
+                    matches[key] = session.analyze(wav, segment.duration, lambda p: progress(0.08 + p * 0.92))
+                    wav.unlink()
+                elapsed += segment.duration
+        finally:
+            session.close()
+        self.check()
+        return [matches[s.start, s.end] for s in segments]
+
     def export(self, source: Source, segments: list[Segment], work: Path, *,
-               merge: bool, copy: bool, update: Progress) -> list[str]:
+               merge: bool, copy: bool, update: Progress, censor_profanity: bool = False,
+               censor_mode: str = "beep") -> list[str]:
         exe = _ffmpeg()
         source.check_file()
         total = sum(s.duration for s in segments)
-        weight = 94 if merge else 99
+        self.check()
+        if censor_mode not in ("beep", "mute"):
+            raise ValueError("Неизвестный режим цензуры.")
+        # FFmpeg's out_time_us may go backwards as different streams flush.
+        # Whisper also restarts progress when falling back to another backend.
+        highest = 0.0
+
+        def emit(stage: str, percent: float) -> None:
+            nonlocal highest
+            highest = min(99.0, max(highest, percent))
+            update(stage, highest)
+
+        censor = censor_profanity and source.has_audio
+        offset = 60 if censor else 0
+        ranges = self._analyze(source, segments, work, lambda stage, p: emit(stage, offset * p)) if censor else None
+        self.censored_count = sum(map(len, ranges)) if ranges else 0
+        weight = (94 if merge else 99) - offset
+        intermediate = censor and merge
+        suffix = ".mov" if intermediate else ".mp4"
         done = 0.0
         files = []
         output = work / "output"
@@ -298,18 +406,33 @@ class Operation:
         for index, segment in enumerate(segments, 1):
             self.check()
             title = paths.sanitize_windows_name(segment.title, max_len=64)
-            name = f"part_{index:03d}.mp4" if merge else f"{index:03d} - {title}.mp4"
+            name = f"part_{index:03d}{suffix}" if merge else f"{index:03d} - {title}.mp4"
             dest = (work if merge else output) / name
-            stage = f"Отрезок {index} из {len(segments)}"
-            update(stage, weight * done / total)
-            cmd = cut_command(exe, source.original, segment, dest, copy=copy)
+            stage = f"Рендер отрезка {index}/{len(segments)}"
+            emit(stage, offset + weight * done / total)
+            cmd = cut_command(
+                exe, source.original, segment, dest, copy=copy, intermediate=intermediate,
+                censor_intervals=ranges[index - 1] if ranges else None, censor_mode=censor_mode,
+            )
 
             def report(fraction, label=stage, start=done, length=segment.duration):
-                update(label, weight * (start + length * fraction) / total)
+                emit(label, offset + weight * (start + length * fraction) / total)
 
-            self.encode(cmd, segment.duration, report)
+            try:
+                self.encode(cmd, segment.duration, report)
+            except RuntimeError as exc:
+                # Older installed FFmpeg builds predate the -/option file syntax.
+                if "-/filter_complex" not in cmd or "Unrecognized option '/filter_complex'" not in str(exc):
+                    raise
+                cmd[cmd.index("-/filter_complex")] = "-filter_complex_script"
+                self.encode(cmd, segment.duration, report)
+            finally:
+                dest.with_suffix(".filter").unlink(missing_ok=True)
             # FFmpeg may return zero with an empty MP4 header or only audio for a tiny range.
-            if not any(s.get("codec_type") == "video" for s in self.probe(dest).get("streams", [])):
+            tracks = {s.get("codec_type") for s in self.probe(dest).get("streams", [])}
+            if censor and "audio" not in tracks:
+                raise ValueError(f"{stage}: отсутствует обработанная аудиодорожка.")
+            if "video" not in tracks:
                 raise ValueError(f"{stage}: нет видеокадров. Увеличьте длительность отрезка.")
             files.append(name)
             done += segment.duration
@@ -318,8 +441,12 @@ class Operation:
             manifest = work / "parts.txt"
             manifest.write_text("".join(f"file '{name}'\n" for name in files), encoding="ascii")
             files = ["Монтаж 16-9.mp4"]
-            update("Склейка отрезков", weight)
-            self.encode(concat_command(exe, manifest, output / files[0]), total,
-                        lambda p: update("Склейка отрезков", weight + 5 * p))
+            emit("Склейка отрезков", 94)
+            movie = output / files[0]
+            self.encode(concat_command(exe, manifest, movie, pcm=intermediate), total,
+                        lambda p: emit("Склейка отрезков", 94 + 5 * p))
+            tracks = {s.get("codec_type") for s in self.probe(movie).get("streams", [])}
+            if "video" not in tracks or (source.has_audio and "audio" not in tracks):
+                raise ValueError("Склейка не создала все необходимые дорожки.")
         source.check_file()
         return files
