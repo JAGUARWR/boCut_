@@ -1,8 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "1.7.7"
+  #define AppVersion "1.7.8"
 #endif
 #ifndef AppVersionNumeric
-  #define AppVersionNumeric "1.7.7.0"
+  #define AppVersionNumeric "1.7.8.0"
 #endif
 ; Пути параметризованы, чтобы один и тот же сценарий использовался и в CI
 ; (PyInstaller: dist\boCut Studio), и в локальной Nuitka-сборке
