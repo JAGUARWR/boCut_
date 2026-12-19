@@ -37,8 +37,9 @@ ${screens.map(n => 'import {' + n + '} from "./components/' + n + '"').join("\n"
 const list = { ${screens.join(",")} };
 const config = ${fallback};
 const clip = { id:"1", project_id:"2", status:"ready", title:"Пример клипа", index_num:0,
-  start_sec:0, end_sec:30, duration_sec:30, mp4_path:"test.mp4", score:85 };
+  start_sec:0, end_sec:30, duration_sec:30, mp4_path:"test.mp4", score:85, virality_score:72.4 };
 const project = { id:"2", status:"ready", title:"Пример проекта", source_url_or_path:"test.mp4",
+  checkpoint:{segments_plan:[{score_scale:100, reason:"Вопрос и ответ · Развязка в конце"}]},
   config, created_at:"2026-01-01", updated_at:"2026-01-01" };
 let closed = 0;
 const close = () => closed++;
@@ -196,6 +197,11 @@ async function run() {
           if (el.clientWidth && el.scrollWidth > el.clientWidth + 3 && !el.matches(".truncate,.line-clamp-2")
               && getComputedStyle(el).overflowX !== "visible")
             issues.push([name, scale, el.className, el.clientWidth, el.scrollWidth]);
+        }
+        if (name === "ClipsGrid") {
+          if (!app.querySelector('[aria-label="Оценка отбора 72 из 100"]')
+              || !app.textContent.includes("Вопрос и ответ · Развязка в конце"))
+            throw Error("missing selection score or reason");
         }
         if (name === "BatchReelsModal") {
           const before = schedules;
