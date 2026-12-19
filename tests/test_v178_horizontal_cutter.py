@@ -106,7 +106,7 @@ class TestHorizontalCommands(unittest.TestCase):
                 progress(value)
 
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
+            work = Path(tmp).resolve()
             op = cutter.Operation()
             source = Mock(has_audio=False)
             values = []
@@ -134,7 +134,8 @@ class TestHorizontalAPI(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        # On Windows TEMP may contain an 8.3 alias. The API publishes canonical paths.
+        self.root = Path(temp.name).resolve()
         self.src = self.root / "запись.mp4"
         self.src.write_bytes(b"0123456789")
         self.enterContext(patch.object(paths, "projects_root_dir", return_value=self.root / "projects"))
@@ -464,7 +465,7 @@ class TestRealHorizontal(unittest.TestCase):
                 self.assertLess(beep, .004)
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             src = root / "source.mp4"
             subprocess.run([
                 runtime.find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30",
@@ -515,7 +516,7 @@ class TestRealHorizontal(unittest.TestCase):
 
     def test_long_filter_script_keeps_clean_gaps(self):
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
+            work = Path(tmp).resolve()
             src, dst = work / "in.mp4", work / "out.mp4"
             subprocess.run([
                 runtime.find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=5",
@@ -538,7 +539,7 @@ class TestRealHorizontal(unittest.TestCase):
 
     def test_end_to_end_api_reverses_two_scenes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             src = root / "Две сцены.mp4"
             # One long GOP so both seeks require decoding from an earlier keyframe.
             subprocess.run([
@@ -586,7 +587,7 @@ class TestRealHorizontal(unittest.TestCase):
 
     def test_proxy_for_non_mp4_and_letterbox_for_vertical(self):
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
+            work = Path(tmp).resolve()
             src = work / "vertical.mkv"
             subprocess.run([
                 runtime.find_ffmpeg(), "-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=180x320:r=10",
@@ -611,7 +612,7 @@ class TestRealHorizontal(unittest.TestCase):
         op = cutter.Operation()
         exe = runtime.find_ffmpeg()
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             for audio in (True, False):
                 src = root / f"Видео {audio}.mp4"
                 cmd = [exe, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30"]
