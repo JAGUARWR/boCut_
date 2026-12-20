@@ -357,7 +357,7 @@ export const ClipsGrid: React.FC<Props> = ({
               type="text"
               value={source}
               onChange={(e) => onSourceChange(e.target.value)}
-              placeholder="Ссылка YouTube / Twitch или путь к файлу"
+              placeholder="Ссылка YouTube / Twitch / VK Video / Kick или путь к файлу"
               className="flex-1 bg-transparent px-3.5 py-2.5 text-[13px] text-[#F4F4F5] placeholder:text-[#9CA3AF] focus:outline-none"
             />
             <button

@@ -13,6 +13,7 @@ import numpy as np
 
 from core import local_analyze, moment_quality
 from core.e5_worker import E5TimeoutError, E5WorkerClient
+from core.processor import MAX_MUSIC_CLIP_DURATION
 from core.runtime import CancelledError
 
 _logger = logging.getLogger("core.smart_cutter")
@@ -243,10 +244,13 @@ def find_smart_clips(
     progress: Callable[[float], None] | None = None,
     cancel_event=None,
     e5_timeout: float = E5_TIMEOUT_SEC,
+    music: bool = False,
+    music_file: str | None = None,
 ) -> list[local_analyze.Candidate]:
     """Умный отбор клипов: смысл, хук начала, аудио-арка, чистые границы и центрированная дедупликация."""
     log = log or (lambda _m: None)
     report = progress or (lambda _f: None)
+    music_active = bool(music or str(music_file or "").strip())
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Умный поиск отменён пользователем")
     utterances = build_utterances(words)
@@ -350,9 +354,14 @@ def find_smart_clips(
                 log(f"Предупреждение: не удалось рассчитать аудио-энергию ({exc})")
                 energy_curve = None
 
-        eff_min = max(3.0, float(min_len))
-        eff_max = max(eff_min, float(max_len))
-        target = min(eff_max, max(eff_min, target_len or (eff_min + eff_max) / 2))
+        if music_active:
+            eff_min = min(max(3.0, float(min_len)), MAX_MUSIC_CLIP_DURATION)
+            eff_max = min(max(eff_min, float(max_len)), MAX_MUSIC_CLIP_DURATION)
+            target = min(eff_max, max(eff_min, target_len or (eff_min + eff_max) / 2))
+        else:
+            eff_min = max(3.0, float(min_len))
+            eff_max = max(eff_min, float(max_len))
+            target = min(eff_max, max(eff_min, target_len or (eff_min + eff_max) / 2))
         sents = [{"start": u.start, "end": u.end, "text": u.text} for u in utterances]
         lines = local_analyze.describe_lines(sents)
         # Compare *relative* affinity to positive vs background anchors. E5 raw
@@ -415,6 +424,8 @@ def find_smart_clips(
         for w in picked:
             i, j = w.i, w.j
             start, end = local_analyze.padded_edges(lines, i, j, duration)
+            if music_active and end - start > MAX_MUSIC_CLIP_DURATION + 1e-6:
+                end = round(start + MAX_MUSIC_CLIP_DURATION, 3)
             if end <= start:
                 continue
             full = " ".join(utt_texts[i:j + 1])

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import queue
@@ -305,6 +306,7 @@ def _maybe_retry_recoverable(
     log: Callable[[str], None],
     *,
     clients: dict | None = None,
+    preserve_vcodec: bool = False,
 ) -> dict | None:
     """Возвращает обновлённые opts для немедленного повтора при HLS-разрыве, DNS-сбое или недоступном формате."""
     if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
@@ -319,7 +321,10 @@ def _maybe_retry_recoverable(
         is_audio = ("audio" in str(nxt.get("outtmpl") or "").lower()) or (
             ("ba" in fmt_cur or "bestaudio" in fmt_cur) and "bestvideo" not in fmt_cur and "bv" not in fmt_cur
         )
-        nxt["format"] = "bestaudio/best" if is_audio else "bestvideo+bestaudio/best[vcodec!=none]"
+        nxt["format"] = "bestaudio/best" if is_audio else (
+            "bestvideo[vcodec!=none]+bestaudio/best[vcodec!=none]" if preserve_vcodec
+            else "bestvideo+bestaudio/best[vcodec!=none]"
+        )
         cur_yt = (nxt.get("extractor_args") or {}).get("youtube") or clients or {}
         cur_pc = [str(x).lower() for x in (cur_yt.get("player_client") or [])]
         if any(c in ("android", "ios") for c in cur_pc) or cur_pc:
@@ -360,6 +365,10 @@ def _maybe_retry_recoverable(
 
 def _format_final_network_error(url: str, last_error: Exception | None) -> str:
     err_str = str(last_error or "")
+    if is_vk_url(url) and is_vk_auth_error(err_str):
+        return vk_auth_message(err_str)
+    if is_kick_url(url) and is_kick_block_error(err_str):
+        return kick_block_message(err_str)
     if _is_dns_error(err_str):
         return (
             "Не удалось подключиться к серверу (ошибка DNS: Failed to resolve). "
@@ -712,6 +721,243 @@ def is_twitch_region_blocked(message: str) -> bool:
     return any(marker in low for marker in TWITCH_REGION_BLOCK_MARKERS)
 
 
+# --- VK Video и Kick: нормализация ссылок, авторизация и обход Cloudflare --------
+_VK_HOST_RE = re.compile(r"^(?:(?:www|m|new|vksport)\.)?(?:vk\.com|vk\.ru|vkvideo\.ru)$")
+_KICK_HOSTS = frozenset({"kick.com", "www.kick.com", "m.kick.com"})
+_KICK_RESERVED = frozenset({
+    "video", "videos", "categories", "search", "auth", "clips", "following",
+    "browse", "settings", "dashboard", "login", "signup",
+})
+_VK_ID_RE = r"-?\d+_\d+"
+_KICK_CLIP_RE = re.compile(r"^clip_[\w-]+$", re.I)
+_KICK_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
+)
+_KICK_CHANNEL_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+VK_AUTH_HINT_MSG = (
+    "VK Video требует авторизацию или видео закрыто настройками приватности. "
+    "Загрузите cookies.txt от vk.com в «Настройки → Обход проверки YouTube» "
+    "(или включите VPN/прокси) и повторите загрузку."
+)
+KICK_BLOCK_HINT_MSG = (
+    "Kick ограничил загрузку (Cloudflare/403). Включите VPN или смените прокси/сервер, "
+    "обновите yt-dlp в настройках и повторите попытку."
+)
+_VK_AUTH_ERROR_MARKERS = (
+    "login", "log in", "sign in", "signin", "auth", "access denied", "access closed",
+    "private", "registered users", "unauthorized", "forbidden", "http error 403",
+    "403", "video is unavailable", "deleted", "cookies", "cookie",
+    "требуется авторизация", "доступ ограничен",
+)
+_KICK_BLOCK_ERROR_MARKERS = (
+    "cloudflare", "just a moment", "cf-chl", "challenge-platform", "cf-ray",
+    "http error 403", "403 forbidden", "status code 403", "error 403", "403",
+)
+
+
+def _clean_url_input(url: str) -> str | None:
+    raw = str(url or "").strip()
+    if not raw or any(ord(c) < 32 for c in raw) or "\\" in raw:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https"):
+        return None
+    if parts.username is not None or parts.password is not None or parts.port is not None:
+        return None
+    if not parts.hostname:
+        return None
+    return raw
+
+
+def _is_vk_host(host: str) -> bool:
+    return bool(_VK_HOST_RE.match((host or "").lower()))
+
+
+def _is_kick_host(host: str) -> bool:
+    return (host or "").lower() in _KICK_HOSTS
+
+
+def normalize_vk_url(url: str) -> str | None:
+    """Приводит ссылки VK Video / vkvideo.ru / vk.ru / m.vk.com к https://vk.com/video-123_456."""
+    raw = _clean_url_input(url)
+    if not raw:
+        return None
+    parts = urllib.parse.urlsplit(raw)
+    if not _is_vk_host(parts.hostname or ""):
+        return None
+    path = urllib.parse.unquote(parts.path or "")
+    kind = ""
+    video_id = ""
+    match = re.match(rf"^/?(video|clip)({_VK_ID_RE})(?:/|$)", path, re.I)
+    if match:
+        kind = match.group(1).lower()
+        video_id = match.group(2)
+    elif re.search(r"/video_ext\.php/?$", path, re.I):
+        qs = urllib.parse.parse_qs(parts.query)
+        oid = (qs.get("oid") or [""])[0].strip()
+        vid = (qs.get("id") or [""])[0].strip()
+        if re.fullmatch(r"-?\d+", oid) and re.fullmatch(r"\d+", vid):
+            kind, video_id = "video", f"{oid}_{vid}"
+    if not kind:
+        for raw_z in urllib.parse.parse_qs(parts.query, keep_blank_values=True).get("z", []):
+            z = urllib.parse.unquote(raw_z)
+            z_match = re.search(rf"(?:^|[/?&])(video|clip)({_VK_ID_RE})", z, re.I)
+            if z_match:
+                kind = z_match.group(1).lower()
+                video_id = z_match.group(2)
+                break
+    if not kind or not video_id:
+        return None
+    return f"https://vk.com/{kind}{video_id}"
+
+
+def normalize_kick_url(url: str) -> str | None:
+    """Приводит ссылки Kick (канал, /videos/<uuid>, /clips/<id>) к каноническому виду."""
+    raw = _clean_url_input(url)
+    if not raw:
+        return None
+    parts = urllib.parse.urlsplit(raw)
+    if not _is_kick_host(parts.hostname or ""):
+        return None
+    segments = [seg for seg in (parts.path or "").split("/") if seg]
+    if not segments:
+        return None
+    channel = segments[0]
+    if not _KICK_CHANNEL_RE.fullmatch(channel) or channel.lower() in _KICK_RESERVED:
+        return None
+    channel_low = channel.lower()
+    if len(segments) == 1:
+        clip_param = (urllib.parse.parse_qs(parts.query).get("clip") or [""])[0].strip()
+        if clip_param:
+            if not _KICK_CLIP_RE.fullmatch(clip_param):
+                return None
+            return f"https://kick.com/{channel_low}/clips/{clip_param}"
+        return f"https://kick.com/{channel_low}"
+    if len(segments) == 3 and segments[1].lower() == "videos":
+        video_uuid = segments[2]
+        if not _KICK_UUID_RE.fullmatch(video_uuid):
+            return None
+        return f"https://kick.com/{channel_low}/videos/{video_uuid.lower()}"
+    if len(segments) == 3 and segments[1].lower() == "clips":
+        clip_id = segments[2]
+        if not _KICK_CLIP_RE.fullmatch(clip_id):
+            return None
+        return f"https://kick.com/{channel_low}/clips/{clip_id}"
+    return None
+
+
+def normalize_platform_url(url: str) -> str:
+    """Нормализует известные VK/Kick-ссылки; остальные http(s)-ссылки возвращает как есть."""
+    raw = str(url or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return raw
+    if _is_vk_host(host):
+        normalized = normalize_vk_url(raw)
+        if not normalized:
+            raise ValueError(
+                "Нужна ссылка на видео VK Video вида https://vk.com/video-123_456 или /clip-123_456."
+            )
+        return normalized
+    if _is_kick_host(host):
+        normalized = normalize_kick_url(raw)
+        if not normalized:
+            raise ValueError(
+                "Нужна ссылка Kick на канал, клип /clips/<id> или запись /videos/<uuid>."
+            )
+        return normalized
+    return raw
+
+
+def is_vk_url(url: str) -> bool:
+    return normalize_vk_url(url) is not None
+
+
+def is_kick_url(url: str) -> bool:
+    return normalize_kick_url(url) is not None
+
+
+def is_vk_auth_error(message: str) -> bool:
+    low = (message or "").lower()
+    return any(marker in low for marker in _VK_AUTH_ERROR_MARKERS)
+
+
+def is_kick_block_error(message: str) -> bool:
+    low = (message or "").lower()
+    return any(marker in low for marker in _KICK_BLOCK_ERROR_MARKERS)
+
+
+def kick_block_message(detail: str = "") -> str:
+    clean = _clean_ytdlp_error(detail, 200) if detail else ""
+    if clean.startswith(KICK_BLOCK_HINT_MSG):
+        return clean
+    return KICK_BLOCK_HINT_MSG + (f" Детали: {clean}" if clean else "")
+
+
+def vk_auth_message(detail: str = "") -> str:
+    clean = _clean_ytdlp_error(detail, 200) if detail else ""
+    if clean.startswith(VK_AUTH_HINT_MSG):
+        return clean
+    return VK_AUTH_HINT_MSG + (f" Детали: {clean}" if clean else "")
+
+
+def ytdlp_impersonate_target() -> str | None:
+    """Возвращает поддерживаемый yt-dlp браузер для --impersonate или None.
+
+    Без установленного curl_cffi (и без поддержки в текущей сборке yt-dlp)
+    опция не передаётся, чтобы не ломать загрузку ошибкой неизвестного профиля.
+    """
+    try:
+        module = importlib.import_module("yt_dlp.networking._curlcffi")
+    except Exception:
+        return None
+    for obj in vars(module).values():
+        if not isinstance(obj, type):
+            continue
+        targets_map = getattr(obj, "_SUPPORTED_IMPERSONATE_TARGET_MAP", None)
+        if not isinstance(targets_map, dict) or not targets_map:
+            continue
+        preferred = {"chrome": 0, "firefox": 1, "safari": 2, "edge": 3}
+        candidates: list[tuple[int, str]] = []
+        for target in targets_map:
+            client = str(getattr(target, "client", "") or str(target).split("-")[0]).lower()
+            if client in preferred:
+                candidates.append((preferred[client], client))
+        if candidates:
+            candidates.sort()
+            return candidates[0][1]
+        return str(next(iter(targets_map))).split("-")[0] or None
+    return None
+
+
+def vk_format_for_quality(max_quality: str | None = None) -> str:
+    """Формат VK Video: каждый видео-вариант обязан явно требовать vcodec!=none."""
+    q = normalize_max_quality(max_quality if max_quality is not None else os.environ.get("YTDLP_MAX_QUALITY"))
+    limit = {"720p": "[height<=720]", "1080p": "[height<=1080]"}.get(q, "")
+    limited = (
+        f"bestvideo[vcodec!=none]{limit}+bestaudio/best[vcodec!=none]{limit}/"
+        if limit else ""
+    )
+    return limited + (
+        "bestvideo[vcodec!=none]+bestaudio/best[vcodec!=none]/"
+        "bestvideo[height<=1080][vcodec!=none]+bestaudio/best[height<=1080][vcodec!=none]"
+    )
+
+
+def format_for_source(url: str, max_quality: str | None = None, *, force_video_selector: bool = False) -> str:
+    if force_video_selector:
+        return VIDEO_ONLY_FORMAT
+    if is_vk_url(url):
+        return vk_format_for_quality(max_quality)
+    return format_for_quality(max_quality)
+
+
 def _strip_proxy_env_vars(env: dict[str, str]) -> dict[str, str]:
     for key in list(env):
         if key.lower() in _PROXY_ENV_KEYS_LOWER:
@@ -850,6 +1096,8 @@ def _build_cli_args(opts: dict, *, clients: dict | None = None, is_probe: bool =
         args += ["--sleep-requests", str(opts["sleep_interval_requests"])]
     if opts.get("proxy"):
         args += ["--proxy", str(opts["proxy"])]
+    if opts.get("impersonate"):
+        args += ["--impersonate", str(opts["impersonate"])]
     deno_bin = runtime.find_deno()
     if deno_bin:
         args += ["--js-runtimes", f"deno:{deno_bin}"]
@@ -1383,6 +1631,10 @@ def _run_with_youtube_bypass(
             if not is_youtube:
                 if isinstance(no_err, BrowserCookieError):
                     raise RuntimeError(_clean_ytdlp_error(str(cookie_err))) from cookie_err
+                if is_vk_url(url) and is_vk_auth_error(str(no_err)):
+                    raise RuntimeError(vk_auth_message(str(no_err))) from no_err
+                if is_kick_url(url) and is_kick_block_error(str(no_err)):
+                    raise RuntimeError(kick_block_message(str(no_err))) from no_err
                 raise
             if isinstance(no_err, BrowserCookieError):
                 raise RuntimeError(_clean_ytdlp_error(str(cookie_err))) from cookie_err
@@ -1411,6 +1663,22 @@ def _run_with_youtube_bypass(
                 url, original_seed_opts, runner, log, cancel_event=cancel_event
             )
         if not is_youtube:
+            message = str(first_err)
+            if is_vk_url(url) and is_vk_auth_error(message):
+                raise RuntimeError(vk_auth_message(message)) from first_err
+            if is_kick_url(url) and is_kick_block_error(message):
+                target = ytdlp_impersonate_target()
+                if target:
+                    log(f"Kick: Cloudflare/403 — пробую обход с --impersonate {target}…")
+                    retry_opts = dict(seed_opts)
+                    retry_opts["impersonate"] = target
+                    try:
+                        return runner(retry_opts)
+                    except DownloadCancelled:
+                        raise
+                    except Exception as exc2:
+                        raise RuntimeError(kick_block_message(str(exc2))) from exc2
+                raise RuntimeError(kick_block_message(message)) from first_err
             raise
         if _is_browser_cookie_error(str(first_err), seed_opts):
             return _finish_after_cookie_error(first_err, seed_opts)
@@ -1436,6 +1704,7 @@ def download_video(
 ) -> Path:
     temp_dir.mkdir(parents=True, exist_ok=True)
     log = log or (lambda _msg: None)
+    url = normalize_platform_url(url)
     _ensure_ffmpeg_path(ffmpeg_location)
     if force_video_selector:
         use_cache = False
@@ -1454,7 +1723,7 @@ def download_video(
             return hit.video_path
 
     options = build_ytdlp_opts({
-        "format": VIDEO_ONLY_FORMAT if force_video_selector else format_for_quality(max_quality),
+        "format": format_for_source(url, max_quality, force_video_selector=force_video_selector),
         "outtmpl": str(
             temp_dir / (
                 "%(id)s.video_retry.%(ext)s" if force_video_selector else "%(id)s.%(ext)s"
@@ -1614,7 +1883,9 @@ def download_video(
                                     last_error = exc
                                     break
                                 except Exception as exc:
-                                    retry_opts = _maybe_retry_recoverable(exc, cur_opts, log, clients=clients)
+                                    retry_opts = _maybe_retry_recoverable(
+                                        exc, cur_opts, log, clients=clients, preserve_vcodec=is_vk_url(url)
+                                    )
                                     if retry_opts is not None:
                                         cur_opts = retry_opts
                                         continue
@@ -1742,7 +2013,9 @@ def download_video(
                                 last_error = exc
                                 break
                             except Exception as exc:
-                                retry_opts = _maybe_retry_recoverable(exc, cur_opts, log, clients=clients)
+                                retry_opts = _maybe_retry_recoverable(
+                                    exc, cur_opts, log, clients=clients, preserve_vcodec=is_vk_url(url)
+                                )
                                 if retry_opts is not None:
                                     cur_opts = retry_opts
                                     continue
@@ -1904,7 +2177,9 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
                         except DownloadCancelled:
                             raise
                         except Exception as exc:
-                            retry_opts = _maybe_retry_recoverable(exc, cur_opts, log)
+                            retry_opts = _maybe_retry_recoverable(
+                                exc, cur_opts, log, preserve_vcodec=is_vk_url(url)
+                            )
                             if retry_opts is not None:
                                 cur_opts = retry_opts
                                 continue
@@ -1957,7 +2232,9 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
                             time.sleep(2.0)
                         break
                     except Exception as exc:
-                        retry_opts = _maybe_retry_recoverable(exc, cur_opts, log)
+                        retry_opts = _maybe_retry_recoverable(
+                            exc, cur_opts, log, preserve_vcodec=is_vk_url(url)
+                        )
                         if retry_opts is not None:
                             cur_opts = retry_opts
                             continue
@@ -2011,6 +2288,7 @@ def download_audio(
     """Шаг 1 экономного режима: только аудиодорожка для Whisper и скоринга."""
     temp_dir.mkdir(parents=True, exist_ok=True)
     log = log or (lambda _msg: None)
+    url = normalize_platform_url(url)
     options = _base_options(ffmpeg_location, str(temp_dir / "audio.%(ext)s"), log)
     options["format"] = "ba[abr<=64]/ba[abr<=96]/ba/b[height<=360]/bestaudio/best"
     if _is_twitch_vod_url(url) and _should_use_twitch_ffmpeg():
@@ -2392,6 +2670,7 @@ def download_sections(
     """
     temp_dir.mkdir(parents=True, exist_ok=True)
     log = log or (lambda _msg: None)
+    url = normalize_platform_url(url)
     ffprobe_bin = _ffprobe_bin_for(ffmpeg_location)
     direct = bool(re.search(r"\.(mp4|mov|webm|mkv|m4v)(\?|$)", url, re.I))
     paths: list[Path] = []
@@ -2439,7 +2718,7 @@ def download_sections(
             paths.append(out_mp4)
             continue
         options = _base_options(ffmpeg_location, str(temp_dir / f"section_{i:03d}.%(ext)s"), log)
-        options["format"] = VIDEO_ONLY_FORMAT if force_video_selector else format_for_quality(max_quality)
+        options["format"] = format_for_source(url, max_quality, force_video_selector=force_video_selector)
         if not (runtime.is_frozen() and _find_ytdlp_exe_or_none()):
             from yt_dlp.utils import download_range_func
             options["download_ranges"] = download_range_func(None, [(start, end)])
@@ -2484,6 +2763,10 @@ def probe_media_metadata(url: str, timeout: float = 8.0) -> dict:
     """Быстро получает метаданные (title, uploader, channel) по URL без скачивания видео (с TTL-кэшем)."""
     src = (url or "").strip()
     if not src or not src.lower().startswith(("http://", "https://")):
+        return {}
+    try:
+        src = normalize_platform_url(src)
+    except ValueError:
         return {}
     cache_key = source_cache.canonical_source_key(src) or src
     now_m = time.monotonic()
@@ -2625,6 +2908,7 @@ def _download_image_frame(image_url: str, out_png: Path, ffmpeg: str) -> Path | 
 
 def _probe_video_source(url: str, log) -> dict:
     """Возвращает {url, headers, duration, fallback_image, error} без скачивания видео."""
+    url = normalize_platform_url(url)
     options = build_ytdlp_opts({
         "skip_download": True,
         "ignore_no_formats_error": True,

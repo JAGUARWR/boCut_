@@ -1884,6 +1884,9 @@ class JobManager:
                     overlay_scale=job_cfg.overlay_scale,
                     overlay_start=job_cfg.overlay_start,
                     overlay_end=job_cfg.overlay_end,
+                    music_file=getattr(job_cfg, "music_file", None),
+                    music_volume=getattr(job_cfg, "music_volume", 0.25),
+                    music_fade_out=getattr(job_cfg, "music_fade_out", True),
                 )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
             final = preview_dir / filename
@@ -2415,6 +2418,7 @@ class JobManager:
                 "retention_enabled", "retention_preset", "retention_video", "retention_videos", "retention_height_pct",
                 "retention_random_start", "randomize_style_per_clip",
                 "uniquify_mode",
+                "music_file", "music_volume", "music_fade_out",
                 "hook_enabled", "hook_text", "hook_size", "hook_color", "hook_y",
                 "hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
                 "hook_text_color", "hook_bg_style", "hook_bg_color", "hook_bg_opacity",
@@ -2459,6 +2463,32 @@ class JobManager:
             rel_end = float(clip["rel_end_sec"])
         time_offset = rel_start - clip_start_orig
         clip_dur = max(0.2, rel_end - rel_start)
+        if (
+            str(getattr(job_cfg, "music_file", None) or "").strip()
+            and clip_dur > processor.MAX_MUSIC_CLIP_DURATION + 1e-6
+        ):
+            old_end = round(clip_end_orig, 3)
+            clip_dur = round(processor.MAX_MUSIC_CLIP_DURATION, 3)
+            rel_end = round(rel_start + clip_dur, 3)
+            clip_end_orig = round(clip_start_orig + clip_dur, 3)
+            self._append_log(
+                proj["id"],
+                f"Клип #{clip_no}: фоновая музыка активна — конец отрезка автоматически "
+                f"обрезан с {old_end:.1f} до {clip_end_orig:.1f} с (лимит "
+                f"{processor.MAX_MUSIC_CLIP_DURATION:.0f} с)",
+            )
+            try:
+                self.db.update_clip(
+                    clip["id"],
+                    end_sec=clip_end_orig,
+                    duration_sec=round(clip_dur, 3),
+                    rel_end_sec=rel_end,
+                )
+                clip["end_sec"] = clip_end_orig
+                clip["duration_sec"] = round(clip_dur, 3)
+                clip["rel_end_sec"] = rel_end
+            except Exception:
+                pass
         censor_intervals = [
             (
                 max(0.0, float(w["start"]) - clip_start_orig),
@@ -2616,6 +2646,9 @@ class JobManager:
                 overlay_scale=job_cfg.overlay_scale,
                 overlay_start=job_cfg.overlay_start,
                 overlay_end=job_cfg.overlay_end,
+                music_file=getattr(job_cfg, "music_file", None),
+                music_volume=getattr(job_cfg, "music_volume", 0.25),
+                music_fade_out=getattr(job_cfg, "music_fade_out", True),
                 on_crop_path=_on_crop,
                 measured_loudness_list=[cached_loudness] if cached_loudness is not None else None,
                 on_measured_loudness=_on_loud,
@@ -2725,7 +2758,7 @@ class JobManager:
         clean_ov = {
             k: v
             for k, v in (overrides or {}).items()
-            if v is not None or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end")
+            if v is not None or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end", "music_file")
             or k in RETENTION_KEYS
         }
 

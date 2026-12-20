@@ -5,6 +5,7 @@ import type {
   AssetsInfo,
   AudioTrackInfo,
   BannerAsset,
+  MusicTrack,
   BatchReelsJob,
   BatchRerenderStatus,
   BlockingJobInfo,
@@ -165,6 +166,33 @@ export interface HorizontalSource {
   copy_ok: boolean;
   video_copy_ok: boolean;
   has_audio: boolean;
+  cached?: boolean;
+  cache_id?: string;
+}
+
+export interface HorizontalDraftSegment {
+  start: number;
+  end: number;
+  title: string;
+}
+
+export interface HorizontalCacheEntry {
+  cache_id: string;
+  id?: string;
+  cache_key: string;
+  source_url: string;
+  title: string;
+  video_path: string;
+  preview_path?: string;
+  duration: number;
+  has_audio: boolean;
+  video_copy_ok: boolean;
+  size_bytes: number;
+  created_at: string;
+  last_used_at: string;
+  segments?: HorizontalDraftSegment[];
+  segments_count?: number;
+  video_exists?: boolean;
 }
 
 export type CensorMode = "beep" | "mute";
@@ -186,13 +214,26 @@ export interface HorizontalJob {
 export interface HorizontalState {
   source: HorizontalSource | null;
   job: HorizontalJob | null;
+  segments?: HorizontalDraftSegment[];
+  cached?: boolean;
 }
 
 export const api = {
   horizontalState: () => req<HorizontalState>("/api/horizontal/state"),
-  horizontalSource: (source: string) => req<HorizontalState>("/api/horizontal/source", {
-    method: "POST", body: JSON.stringify({ source }),
+  horizontalSource: (source: string, forceRedownload = false) => req<HorizontalState>("/api/horizontal/source", {
+    method: "POST", body: JSON.stringify({ source, force_redownload: forceRedownload }),
   }),
+  horizontalCache: () => req<{ cache: HorizontalCacheEntry[]; items: HorizontalCacheEntry[] }>("/api/horizontal/cache"),
+  horizontalSelectCache: (cacheId: string) =>
+    req<HorizontalState>("/api/horizontal/cache/" + encodeURIComponent(cacheId) + "/select", { method: "POST" }),
+  horizontalDeleteCache: (cacheId: string) =>
+    req<{ ok: boolean; deleted: boolean; cache: HorizontalCacheEntry[] }>(
+      "/api/horizontal/cache/" + encodeURIComponent(cacheId), { method: "DELETE" }),
+  horizontalSaveDraft: (cacheId: string, segments: HorizontalDraftSegment[]) =>
+    req<{ ok: boolean; cache_id: string; segments: HorizontalDraftSegment[] }>(
+      "/api/horizontal/cache/" + encodeURIComponent(cacheId) + "/draft",
+      { method: "POST", body: JSON.stringify({ segments }) },
+    ),
   horizontalExport: (payload: {
     source_id: string;
     segments: { start: number; end: number; title: string }[];
@@ -200,6 +241,15 @@ export const api = {
     stream_copy: boolean;
     censor_profanity: boolean;
     censor_mode: CensorMode;
+    banner_file?: string;
+    banner_mode?: "overlay" | "midroll_pause";
+    banner_timing?: "middle" | "start" | "end" | "custom";
+    banner_at_sec?: number;
+    banner_duration_sec?: number;
+    banner_scale?: number;
+    banner_position?: "bottom" | "top" | "center" | "bottom_right" | "bottom_left";
+    banner_chromakey?: boolean;
+    banner_audio?: boolean;
   }) => req<HorizontalState>("/api/horizontal/export", { method: "POST", body: JSON.stringify(payload) }),
   horizontalStatus: (id: string) => req<HorizontalState>("/api/horizontal/jobs/" + encodeURIComponent(id)),
   horizontalCancel: (id: string) =>
@@ -217,6 +267,27 @@ export const api = {
       body: JSON.stringify({ source }),
     }),
   listBanners: () => req<{ banners: BannerAsset[]; folder: string }>("/api/banners"),
+  listMusic: () => req<{ music: MusicTrack[]; items?: MusicTrack[]; folder: string }>("/api/music"),
+  uploadMusic: async (file: File) => {
+    await initSession();
+    const fd = new FormData();
+    fd.append("file", file);
+    const resp = await fetch("/api/music/upload", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: authHeaders(),
+      body: fd,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new ApiError(data.detail || `Ошибка загрузки (${resp.status})`, data.code);
+    }
+    return data as { ok: boolean; uploaded: MusicTrack; music: MusicTrack[]; items?: MusicTrack[] };
+  },
+  deleteMusic: (filename: string) =>
+    req<{ ok: boolean; deleted?: boolean; music: MusicTrack[]; items?: MusicTrack[] }>(
+      "/api/music/" + encodeURIComponent(filename), { method: "DELETE" },
+    ),
   uploadBanner: async (file: File) => {
     await initSession();
     const fd = new FormData();
