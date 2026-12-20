@@ -361,6 +361,8 @@ def normalize_source_url(value: str) -> str:
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         raise ValueError("Нужна корректная http(s)-ссылка на видео.")
     host = parts.hostname.lower()
+    if downloader.is_vk_url(raw) or downloader.is_kick_url(raw):
+        return downloader.normalize_platform_url(raw)
     path = re.sub(r"/{2,}", "/", parts.path or "/")
     if path != "/":
         path = path.rstrip("/")
@@ -392,6 +394,12 @@ def validate_source(value: str) -> str | Path:
         host = url.hostname or ""
         if url.username is not None or url.port is not None or "\\" in raw:
             raise ValueError("Некорректная ссылка на видео.")
+        vk_url = downloader.normalize_vk_url(raw)
+        if vk_url:
+            return vk_url
+        kick_url = downloader.normalize_kick_url(raw)
+        if kick_url:
+            return kick_url
         if host in {"twitch.tv", "www.twitch.tv", "m.twitch.tv"} and re.fullmatch(r"/videos/\d+/?", url.path):
             return raw
         if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:

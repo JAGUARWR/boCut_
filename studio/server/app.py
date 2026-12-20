@@ -1183,6 +1183,11 @@ def create_app(
         if not src:
             raise HTTPException(status_code=400, detail="Укажите ссылку или путь к видеофайлу")
         is_url = src.lower().startswith(("http://", "https://"))
+        if is_url:
+            try:
+                src = downloader.normalize_platform_url(src)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         cfg = merge_studio_config({}, req.config or {})
         _validate_retention_or_400(cfg)
         _validate_overlay_or_400(cfg)

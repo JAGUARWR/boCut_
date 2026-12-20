@@ -499,7 +499,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
 
       <form className="hc-sourcebar" onSubmit={e => { e.preventDefault(); open(input); }}>
         <label><Link2 size={16} />
-          <input disabled={locked} placeholder="Ссылка на запись YouTube или Twitch" aria-label="Ссылка или путь к видео"
+          <input disabled={locked} placeholder="Ссылка YouTube, Twitch, VK Video или Kick" aria-label="Ссылка или путь к видео"
             value={input} onChange={e => setInput(e.target.value)} />
         </label>
         <button className="hc-secondary" disabled={locked || !input.trim()}>

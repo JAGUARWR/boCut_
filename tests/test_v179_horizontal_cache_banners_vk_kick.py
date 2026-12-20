@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -12,8 +13,9 @@ from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from core import horizontal_cutter as cutter
+from core import downloader, horizontal_cutter as cutter
 from core import paths, runtime
+from studio.server import media_loader
 from studio.server.app import create_app
 from studio.server.db import StudioDB
 
@@ -214,6 +216,46 @@ class TestHorizontalPersistentCache(unittest.TestCase):
         self.assertEqual(redownload_state["segments"], segs)
         self.assertEqual(self._entry(cid)["segments"], segs)
 
+    def test_vk_kick_urls_normalized_and_cached(self):
+        started = self.client.post(
+            "/api/horizontal/source",
+            json={"source": "https://m.vk.com/video-123_456?t=5"},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        state = self._wait(self.client, started.json()["job"]["job_id"])
+        vk_entry = self._entry(state["source"]["cache_id"])
+        self.assertEqual(vk_entry["cache_key"], "https://vk.com/video-123_456")
+        self.assertEqual(self.download.call_args_list[0].args[0], "https://vk.com/video-123_456")
+
+        # Другой вариант той же VK-ссылки (z=...) открывается из кэша без повторного yt-dlp.
+        again = self.client.post(
+            "/api/horizontal/source",
+            json={"source": "https://vk.com/video?z=video-123_456"},
+        )
+        self.assertEqual(again.status_code, 202, again.text)
+        self.assertTrue(again.json()["source"]["cached"])
+        self.assertEqual(self.download_calls, 1)
+
+        kick_uuid = "abcdef12-1234-5678-9abc-def012345678"
+        kick = self.client.post(
+            "/api/horizontal/source",
+            json={"source": f"https://kick.com/Channel/videos/{kick_uuid.upper()}?utm_source=x"},
+        )
+        self.assertEqual(kick.status_code, 202, kick.text)
+        kick_state = self._wait(self.client, kick.json()["job"]["job_id"])
+        kick_entry = self._entry(kick_state["source"]["cache_id"])
+        self.assertEqual(
+            kick_entry["cache_key"],
+            f"https://kick.com/channel/videos/{kick_uuid}",
+        )
+        self.assertEqual(self.download_calls, 2)
+
+        invalid = self.client.post("/api/horizontal/source", json={"source": "https://vk.com/feed"})
+        self.assertEqual(invalid.status_code, 400, invalid.text)
+        invalid_kick = self.client.post(
+            "/api/horizontal/source", json={"source": "https://kick.com/channel/videos/not-a-uuid"}
+        )
+        self.assertEqual(invalid_kick.status_code, 400, invalid_kick.text)
 
 
 def _ffprobe_json(path: Path) -> dict:
@@ -431,6 +473,305 @@ class TestHorizontalBanners(unittest.TestCase):
         self.fail(f"horizontal job timeout: {last}")
 
 
+class TestVkKickUrlsAndDownloader(unittest.TestCase):
+    def test_vk_url_normalization_matrix(self) -> None:
+        expected = "https://vk.com/video-123_456"
+        for raw in (
+            "https://vk.com/video-123_456",
+            "https://vk.com/video-123_456?t=12",
+            "https://m.vk.com/video-123_456",
+            "https://vk.ru/video-123_456",
+            "https://vkvideo.ru/video-123_456?list=abc",
+            "https://www.vkvideo.ru/video-123_456/",
+            "https://vk.com/feed?z=video-123_456%2Fabcdef",
+            "https://vk.com/wall-10_20?z=video-123_456",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(downloader.normalize_vk_url(raw), expected)
+                self.assertEqual(downloader.normalize_platform_url(raw), expected)
+                self.assertEqual(cutter.validate_source(raw), expected)
+                self.assertEqual(cutter.normalize_source_url(raw), expected)
+                self.assertEqual(media_loader.validate_media_url(raw), expected)
+        self.assertEqual(downloader.normalize_vk_url("https://vk.com/video123_456"), "https://vk.com/video123_456")
+        self.assertEqual(downloader.normalize_vk_url("https://vk.com/clip-123_456"), "https://vk.com/clip-123_456")
+        self.assertEqual(
+            downloader.normalize_vk_url("https://vkvideo.ru/clip123_456?from=feed"),
+            "https://vk.com/clip123_456",
+        )
+        for bad in ("https://vk.com/feed", "https://vk.com/video", "https://vk.com/video-123"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                downloader.normalize_platform_url(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                media_loader.validate_media_url(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                cutter.validate_source(bad)
+
+    def test_kick_url_normalization_matrix(self) -> None:
+        uid = "abcdef12-1234-5678-9abc-def012345678"
+        self.assertEqual(
+            downloader.normalize_kick_url(f"https://kick.com/Streamer/videos/{uid.upper()}?foo=1"),
+            f"https://kick.com/streamer/videos/{uid}",
+        )
+        self.assertEqual(
+            downloader.normalize_kick_url("https://kick.com/Streamer/clips/clip_ABC123/?x=1"),
+            "https://kick.com/streamer/clips/clip_ABC123",
+        )
+        self.assertEqual(
+            downloader.normalize_kick_url("https://kick.com/Streamer/?clip=clip_XYZ"),
+            "https://kick.com/streamer/clips/clip_XYZ",
+        )
+        self.assertEqual(
+            downloader.normalize_kick_url("https://www.kick.com/Streamer"),
+            "https://kick.com/streamer",
+        )
+        for raw in (
+            f"https://kick.com/Streamer/videos/{uid}",
+            "https://kick.com/Streamer/clips/clip_ABC123",
+            "https://kick.com/Streamer",
+        ):
+            with self.subTest(raw=raw):
+                normalized = downloader.normalize_platform_url(raw)
+                self.assertEqual(cutter.validate_source(raw), normalized)
+                self.assertEqual(cutter.normalize_source_url(raw), normalized)
+                self.assertEqual(media_loader.validate_media_url(raw), normalized)
+        for bad in (
+            "https://kick.com/Streamer/videos/not-a-uuid",
+            "https://kick.com/Streamer/clips/not-clip",
+            "https://kick.com/",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                downloader.normalize_platform_url(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                cutter.validate_source(bad)
+        self.assertEqual(
+            downloader.normalize_platform_url("https://example.com/video.mp4?x=1"),
+            "https://example.com/video.mp4?x=1",
+        )
+
+    def test_vk_video_format_requires_vcodec_filter_for_all_qualities(self) -> None:
+        for quality in ("max", "1080p", "720p"):
+            fmt = downloader.vk_format_for_quality(quality)
+            self.assertIn("vcodec!=none", fmt, quality)
+            for alt in fmt.split("/"):
+                self.assertNotIn("bestvideo+bestaudio", alt, quality)
+                if alt.startswith(("bestvideo", "best[")) and "+" not in alt.split("[")[0]:
+                    # Каждый видео-вариант явно отсекает аудио-only потоки.
+                    self.assertIn("[vcodec!=none]", alt, (quality, alt))
+        self.assertEqual(downloader.format_for_source("https://www.youtube.com/watch?v=x", "max"),
+                         downloader.format_for_quality("max"))
+        self.assertIn("[vcodec!=none]", downloader.format_for_source("https://vk.com/video-1_2", "720p"))
+        self.assertIn("height<=720", downloader.format_for_source("https://vk.com/video-1_2", "720p"))
+        cli = downloader._build_cli_args({"impersonate": "chrome"})
+        self.assertIn("--impersonate", cli)
+        self.assertEqual(cli[cli.index("--impersonate") + 1], "chrome")
+        self.assertNotIn("--impersonate", downloader._build_cli_args({}))
+
+    def test_vk_download_video_audio_sections_and_metadata_use_cookies_and_canonical_url(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td).resolve()
+            cookie = tmp / "cookies.txt"
+            cookie.write_text(
+                "# Netscape HTTP Cookie File\n.vk.com\tTRUE\t/\tFALSE\t0\tvk_session\ttest\n",
+                encoding="utf-8",
+            )
+            env = {"YTDLP_COOKIES_FILE": str(cookie)}
+            vk_raw = "https://m.vk.com/video-123_456?t=7"
+            vk = "https://vk.com/video-123_456"
+            with patch.dict(os.environ, env):
+                captured: list[dict] = []
+
+                def fake_bypass(url, options, runner, log, *, cancel_event=None):
+                    captured.append({"url": url, "options": dict(options)})
+                    out = Path(options["paths"]["home"]) / "video.mp4"
+                    out.write_bytes(b"V" * 2048)
+                    return out
+
+                with patch.object(downloader, "_run_with_youtube_bypass", side_effect=fake_bypass):
+                    video = downloader.download_video(vk_raw, tmp / "video", tmp / "ffbin", use_cache=False)
+                self.assertEqual(video.name, "video.mp4")
+                self.assertEqual(captured[0]["url"], vk)
+                self.assertEqual(captured[0]["options"].get("cookiefile"), str(cookie))
+                self.assertIn("[vcodec!=none]", captured[0]["options"]["format"])
+
+                # download_audio: URL нормализуется, cookies передаются, аудио-формат сохраняется.
+                audio_seen: dict = {}
+
+                def fake_extract(url, options, log, cancel_event, *args, **kwargs):
+                    audio_seen["url"] = url
+                    audio_seen["options"] = dict(options)
+                    target = Path((options.get("paths") or {}).get("home") or tmp)
+                    target.mkdir(parents=True, exist_ok=True)
+                    (target / "audio.m4a").write_bytes(b"A" * 2048)
+                    return {}
+
+                with patch.object(downloader, "_extract_with_retries", side_effect=fake_extract):
+                    audio_dir = tmp / "audio"
+                    audio_dir.mkdir()
+                    audio = downloader.download_audio(vk_raw, audio_dir, tmp / "ffbin")
+                self.assertEqual(audio.name, "audio.m4a")
+                self.assertEqual(audio_seen["url"], vk)
+                self.assertEqual(audio_seen["options"].get("cookiefile"), str(cookie))
+                self.assertIn("bestaudio", audio_seen["options"]["format"])
+
+                # download_sections: жёсткий видео-селектор VK и канонический URL.
+                sections_seen: dict = {}
+
+                def fake_sections_extract(url, options, log, cancel_event, *args, **kwargs):
+                    sections_seen["url"] = url
+                    sections_seen["options"] = dict(options)
+                    target = Path((options.get("paths") or {}).get("home") or tmp)
+                    target.mkdir(parents=True, exist_ok=True)
+                    (target / "section_000.mp4").write_bytes(b"S" * 24000)
+                    return {}
+
+                with (
+                    patch.object(downloader, "_extract_with_retries", side_effect=fake_sections_extract),
+                    patch.object(downloader, "_probe_section_valid", return_value=True),
+                ):
+                    sections = downloader.download_sections(
+                        vk_raw, tmp / "sections", tmp / "ffbin", [(0.0, 2.0)], max_quality="720p"
+                    )
+                self.assertEqual(len(sections), 1)
+                self.assertEqual(sections_seen["url"], vk)
+                self.assertEqual(sections_seen["options"].get("cookiefile"), str(cookie))
+                fmt = sections_seen["options"]["format"]
+                self.assertIn("vcodec!=none", fmt)
+                self.assertIn("height<=720", fmt)
+
+                # probe_media_metadata: нормализация и cookies без скачивания.
+                meta_seen: dict = {}
+                downloader._probe_meta_cache.clear()
+
+                def fake_meta_bypass(url, options, runner, log, *, cancel_event=None):
+                    meta_seen["url"] = url
+                    meta_seen["options"] = dict(options)
+                    return {"title": "VK ролик", "uploader": "Канал", "duration": 12.5}
+
+                with patch.object(downloader, "_run_with_youtube_bypass", side_effect=fake_meta_bypass):
+                    meta = downloader.probe_media_metadata(vk_raw)
+                self.assertEqual(meta["title"], "VK ролик")
+                self.assertEqual(meta["duration"], 12.5)
+                self.assertEqual(meta_seen["url"], vk)
+                self.assertEqual(meta_seen["options"].get("cookiefile"), str(cookie))
+                self.assertTrue(meta_seen["options"].get("skip_download"))
+                downloader._probe_meta_cache.clear()
+
+    def test_vk_auth_error_is_friendly_russian(self) -> None:
+        def runner(_opts):
+            raise RuntimeError("ERROR: This video is available only for registered users. Login required (403)")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            downloader._run_with_youtube_bypass(
+                "https://vk.com/video-123_456", {"cookiefile": "cookies.txt"}, runner, lambda _m: None
+            )
+        message = str(ctx.exception)
+        self.assertIn("VK Video", message)
+        self.assertIn("cookies.txt", message)
+        self.assertIn("авторизац", message)
+
+    def test_kick_cloudflare_impersonate_fallback_only_if_supported(self) -> None:
+        kick_url = "https://kick.com/Channel/videos/abcdef12-1234-5678-9abc-def012345678"
+        seen: list[dict] = []
+
+        def runner(opts):
+            seen.append(dict(opts))
+            if len(seen) == 1:
+                raise RuntimeError("ERROR: Unable to download webpage: HTTP Error 403: Forbidden (Cloudflare)")
+            return "ok"
+
+        logs: list[str] = []
+        with patch.object(downloader, "ytdlp_impersonate_target", return_value="chrome"):
+            result = downloader._run_with_youtube_bypass(kick_url, {"format": "best"}, runner, logs.append)
+        self.assertEqual(result, "ok")
+        self.assertNotIn("impersonate", seen[0])
+        self.assertEqual(seen[1]["impersonate"], "chrome")
+        self.assertTrue(any("impersonate" in line or "Cloudflare" in line for line in logs))
+
+        seen.clear()
+        with patch.object(downloader, "ytdlp_impersonate_target", return_value=None):
+            with self.assertRaises(RuntimeError) as ctx:
+                downloader._run_with_youtube_bypass(kick_url, {"format": "best"}, runner, lambda _m: None)
+        self.assertEqual(len(seen), 1)
+        message = str(ctx.exception)
+        self.assertIn("Kick", message)
+        self.assertIn("VPN", message)
+        self.assertIn("прокси", message)
+        self.assertIn("yt-dlp", message)
+
+    def test_media_loader_cli_fallbacks_vk_auth_and_kick_cloudflare(self) -> None:
+        vk_url = "https://vk.com/video-123_456"
+
+        def vk_call(_opts):
+            raise RuntimeError("ERROR: Sign in required to view this video")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            media_loader._run_with_cli_fallbacks(vk_url, {"format": "best"}, vk_call, log=lambda _m: None)
+        self.assertIn("VK Video", str(ctx.exception))
+        self.assertIn("cookies.txt", str(ctx.exception))
+
+        kick_url = "https://kick.com/streamer/videos/abcdef12-1234-5678-9abc-def012345678"
+        calls: list[dict] = []
+
+        def kick_call(opts):
+            calls.append(dict(opts))
+            if len(calls) == 1:
+                raise RuntimeError("ERROR: HTTP Error 403: Forbidden (Cloudflare)")
+            return {"title": "Kick VOD"}
+
+        logs: list[str] = []
+        with patch.object(downloader, "ytdlp_impersonate_target", return_value="firefox"):
+            result = media_loader._run_with_cli_fallbacks(kick_url, {"format": "best"}, kick_call, log=logs.append)
+        self.assertEqual(result["title"], "Kick VOD")
+        self.assertNotIn("impersonate", calls[0])
+        self.assertEqual(calls[1]["impersonate"], "firefox")
+        self.assertTrue(any("impersonate" in line for line in logs))
+
+        calls.clear()
+        with patch.object(downloader, "ytdlp_impersonate_target", return_value=None):
+            with self.assertRaises(RuntimeError) as ctx:
+                media_loader._run_with_cli_fallbacks(kick_url, {"format": "best"}, kick_call, log=lambda _m: None)
+        self.assertIn("Kick ограничил загрузку", str(ctx.exception))
+
+    def test_media_loader_vk_args_and_metadata_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td).resolve()
+            args = media_loader.build_download_args(
+                "https://m.vk.com/video-123_456?t=1", tmp, mode="video", quality="720p"
+            )
+            fmt = args[args.index("-f") + 1]
+            self.assertIn("[vcodec!=none]", fmt)
+            self.assertIn("height<=720", fmt)
+            self.assertIn("https://vk.com/video-123_456", args[-1])
+
+            audio_args = media_loader.build_download_args(
+                "https://kick.com/Channel/videos/abcdef12-1234-5678-9abc-def012345678",
+                tmp, mode="audio",
+            )
+            self.assertIn("-x", audio_args)
+            self.assertEqual(audio_args[-1], "https://kick.com/channel/videos/abcdef12-1234-5678-9abc-def012345678")
+
+    def test_bot_extracts_and_normalizes_vk_and_kick_links(self) -> None:
+        from bot import handlers as bot_handlers
+
+        variants = [
+            ("https://vk.com/video-123_456", "https://vk.com/video-123_456"),
+            ("vk.com/video123_456?t=3", "https://vk.com/video123_456"),
+            ("https://m.vk.com/clip-123_456", "https://vk.com/clip-123_456"),
+            ("https://vkvideo.ru/feed?z=video-123_456%2Fabc", "https://vk.com/video-123_456"),
+            (
+                "https://kick.com/Streamer/videos/ABCDEF12-1234-5678-9ABC-DEF012345678",
+                "https://kick.com/streamer/videos/abcdef12-1234-5678-9abc-def012345678",
+            ),
+            ("kick.com/Streamer/clips/clip_ABC123", "https://kick.com/streamer/clips/clip_ABC123"),
+            ("https://kick.com/Streamer", "https://kick.com/streamer"),
+        ]
+        for raw, expected in variants:
+            with self.subTest(raw=raw):
+                self.assertIsNotNone(bot_handlers.URL_RE.search(raw))
+                self.assertEqual(bot_handlers.extract_url(f"Смотрите: {raw}."), expected)
+        # Старые платформы не ломаются.
+        yt = "https://youtu.be/abc-XYZ_123?si=token"
+        self.assertEqual(bot_handlers.extract_url(f"({yt})."), yt)
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ from bot.studio_client import (
     StudioClient,
 )
 from bot.worker import Job, Worker
-from core import ai, paths, publisher, runtime, time_range, webcam_detect
+from core import ai, downloader, paths, publisher, runtime, time_range, webcam_detect
 from core.downloader import grab_frame
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
@@ -50,7 +50,8 @@ router = Router()
 
 URL_RE = re.compile(
     r"https?://[^\s<>\"'`]+"
-    r"|(?<![A-Za-z0-9_.-])(?:www\.)?(?:youtube\.com|youtu\.be|twitch\.tv)/[^\s<>\"'`]+",
+    r"|(?<![A-Za-z0-9_.-])(?:(?:www|m|new)\.)?"
+    r"(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|vk\.com|vk\.ru|vkvideo\.ru)/[^\s<>\"'`]+",
     re.IGNORECASE,
 )
 _URL_TRAILING_PUNCT = ".,;:!?»…\"'"
@@ -84,7 +85,11 @@ def extract_url(text: str) -> str:
             url = url[:-1]
         else:
             break
-    return url.strip()
+    url = url.strip()
+    try:
+        return downloader.normalize_platform_url(url)
+    except ValueError:
+        return url
 
 
 @dataclass
@@ -3398,6 +3403,8 @@ async def on_url(
         settings = load_last_settings()
         if "twitch.tv" in url.lower():
             settings["source_mode"] = "stream"
+        elif downloader.is_vk_url(url) or downloader.is_kick_url(url):
+            settings["source_mode"] = "video"
         settings["_banners_dir"] = str(bot_cfg.banners_dir)
         banners = list_banners(bot_cfg)
         fix_missing_banner(settings, bot_cfg.banners_dir, banners)
