@@ -165,6 +165,33 @@ export interface HorizontalSource {
   copy_ok: boolean;
   video_copy_ok: boolean;
   has_audio: boolean;
+  cached?: boolean;
+  cache_id?: string;
+}
+
+export interface HorizontalDraftSegment {
+  start: number;
+  end: number;
+  title: string;
+}
+
+export interface HorizontalCacheEntry {
+  cache_id: string;
+  id?: string;
+  cache_key: string;
+  source_url: string;
+  title: string;
+  video_path: string;
+  preview_path?: string;
+  duration: number;
+  has_audio: boolean;
+  video_copy_ok: boolean;
+  size_bytes: number;
+  created_at: string;
+  last_used_at: string;
+  segments?: HorizontalDraftSegment[];
+  segments_count?: number;
+  video_exists?: boolean;
 }
 
 export type CensorMode = "beep" | "mute";
@@ -186,13 +213,26 @@ export interface HorizontalJob {
 export interface HorizontalState {
   source: HorizontalSource | null;
   job: HorizontalJob | null;
+  segments?: HorizontalDraftSegment[];
+  cached?: boolean;
 }
 
 export const api = {
   horizontalState: () => req<HorizontalState>("/api/horizontal/state"),
-  horizontalSource: (source: string) => req<HorizontalState>("/api/horizontal/source", {
-    method: "POST", body: JSON.stringify({ source }),
+  horizontalSource: (source: string, forceRedownload = false) => req<HorizontalState>("/api/horizontal/source", {
+    method: "POST", body: JSON.stringify({ source, force_redownload: forceRedownload }),
   }),
+  horizontalCache: () => req<{ cache: HorizontalCacheEntry[]; items: HorizontalCacheEntry[] }>("/api/horizontal/cache"),
+  horizontalSelectCache: (cacheId: string) =>
+    req<HorizontalState>("/api/horizontal/cache/" + encodeURIComponent(cacheId) + "/select", { method: "POST" }),
+  horizontalDeleteCache: (cacheId: string) =>
+    req<{ ok: boolean; deleted: boolean; cache: HorizontalCacheEntry[] }>(
+      "/api/horizontal/cache/" + encodeURIComponent(cacheId), { method: "DELETE" }),
+  horizontalSaveDraft: (cacheId: string, segments: HorizontalDraftSegment[]) =>
+    req<{ ok: boolean; cache_id: string; segments: HorizontalDraftSegment[] }>(
+      "/api/horizontal/cache/" + encodeURIComponent(cacheId) + "/draft",
+      { method: "POST", body: JSON.stringify({ segments }) },
+    ),
   horizontalExport: (payload: {
     source_id: string;
     segments: { start: number; end: number; title: string }[];

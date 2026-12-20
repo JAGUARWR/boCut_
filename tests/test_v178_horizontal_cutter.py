@@ -139,6 +139,7 @@ class TestHorizontalAPI(unittest.TestCase):
         self.src = self.root / "запись.mp4"
         self.src.write_bytes(b"0123456789")
         self.enterContext(patch.object(paths, "projects_root_dir", return_value=self.root / "projects"))
+        self.enterContext(patch.object(paths, "horizontal_cache_dir", return_value=self.root / "horizontal_cache"))
         # No lifespan hooks, polling, update checks, hardware detection or network.
         self.app = create_app(db=StudioDB(self.root / "studio.db"), job_manager=Mock(is_busy=lambda: False),
                               web_dist=self.root, api_token="local-test")

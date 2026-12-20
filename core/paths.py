@@ -482,6 +482,13 @@ def projects_root_dir() -> Path:
     return OUTPUT_DIR / "studio_projects"
 
 
+def horizontal_cache_dir() -> Path:
+    """Постоянный кэш скачанных видео и превью для горизонтальной нарезки 16:9."""
+    directory = runtime.user_data_dir() / "horizontal_cache"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
 def downloads_dir() -> Path:
     """Папка автономных загрузок вкладки «Загрузчик» (OUTPUT_DIR/downloads)."""
     env_dir = runtime.clean_path_str(os.environ.get("BOCUT_DOWNLOADS_DIR"))

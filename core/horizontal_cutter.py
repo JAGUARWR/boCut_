@@ -55,6 +55,41 @@ def fingerprint(path: Path) -> tuple[int, int, int, int]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+_URL_TRACKING_PARAMS = frozenset({
+    "si", "feature", "fbclid", "gclid", "igshid", "ref", "referrer", "spm",
+    "t", "time_continue", "pp", "ab_channel",
+})
+
+
+def normalize_source_url(value: str) -> str:
+    """Канонический URL для ключа кэша: без fragment и лишних query-хвостов."""
+    raw = str(value or "").strip()
+    parts = urlsplit(raw)
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise ValueError("Нужна корректная http(s)-ссылка на видео.")
+    host = parts.hostname.lower()
+    path = re.sub(r"/{2,}", "/", parts.path or "/")
+    if path != "/":
+        path = path.rstrip("/")
+    query = parts.query
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+        video_id = parse_qs(query).get("v", [""])[0].strip()
+        if video_id:
+            path, query = "/watch", f"v={video_id}"
+        else:
+            query = ""
+    elif host in {"youtu.be", "www.youtu.be"} or host in {"twitch.tv", "www.twitch.tv", "m.twitch.tv", "kick.com", "www.kick.com"} or host.endswith(".kick.com"):
+        query = ""
+    else:
+        kept = [
+            (key, val) for key, val in parse_qs(query, keep_blank_values=True).items()
+            if not key.lower().startswith("utm_") and key.lower() not in _URL_TRACKING_PARAMS
+        ]
+        kept.sort(key=lambda item: item[0])
+        query = "&".join(f"{key}={val}" for key, vals in kept for val in vals)
+    return f"https://{host}{path}" + (f"?{query}" if query else "")
+
+
 def validate_source(value: str) -> str | Path:
     raw = value.strip()
     if not raw or any(ord(c) < 32 for c in raw):
@@ -73,7 +108,7 @@ def validate_source(value: str) -> str | Path:
                 return raw
         if host == "youtu.be" and re.fullmatch(r"/[\w-]+/?", url.path):
             return raw
-        raise ValueError("Нужна ссылка на видео YouTube или запись Twitch вида twitch.tv/videos/123.")
+        raise ValueError("Нужна ссылка на видео YouTube, Twitch, VK Video или Kick.")
     path = Path(raw)
     if not path.is_absolute() or raw.startswith(("\\\\", "//")) or path.suffix.lower() not in VIDEO_EXTENSIONS:
         raise ValueError("Укажите полный путь к локальному видеофайлу.")

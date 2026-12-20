@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown, ArrowRight, ArrowUp, CheckCircle2, Clapperboard, Download, FileVideo,
-  FolderOpen, Link2, Loader2, Maximize, Pause, Play, Plus, RotateCcw, RotateCw,
+  FolderOpen, HardDrive, Link2, Loader2, Maximize, Pause, Play, Plus, RefreshCw, RotateCcw, RotateCw,
   Scissors, Trash2, Volume2, VolumeX, X,
 } from "lucide-react";
-import { api, nativePickVideo, type CensorMode, type HorizontalJob, type HorizontalSource, type HorizontalState } from "../api";
+import { api, nativePickVideo, type CensorMode, type HorizontalCacheEntry, type HorizontalJob, type HorizontalSource, type HorizontalState } from "../api";
 import { isEditableTarget } from "../utils/uiScale";
 import "./HorizontalCutterView.css";
 
@@ -211,6 +211,10 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   const [copy, setCopy] = useState(false);
   const [censor, setCensor] = useState(false);
   const [censorMode, setCensorMode] = useState<CensorMode>("beep");
+  const [cacheItems, setCacheItems] = useState<HorizontalCacheEntry[]>([]);
+  const [cacheOpen, setCacheOpen] = useState(false);
+  const [cacheBusy, setCacheBusy] = useState("");
+  const [cacheMsg, setCacheMsg] = useState("");
   const { source, job } = state;
   const duration = source?.duration ?? 0;
   const busy = working(job);
@@ -222,6 +226,15 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   const rows = cuts.map(c => ({...range(c, duration), title: c.title}));
   const invalid = rows.findIndex(r => !r.valid);
   const total = rows.reduce((v, r) => v + (r.valid ? r.end - r.start : 0), 0);
+
+  const refreshCache = useCallback(async () => {
+    try {
+      const res = await api.horizontalCache();
+      setCacheItems(res.cache || res.items || []);
+    } catch {
+      /* cache list is optional while offline */
+    }
+  }, []);
 
   const accept = useCallback((next: HorizontalState) => {
     setState(next);
@@ -238,15 +251,22 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     api.horizontalState().then(s => { if (!stale) accept(s); })
       .catch(e => { if (!stale) setError(message(e)); })
       .finally(() => { if (!stale) setLoading(false); });
+    void refreshCache();
     return () => { stale = true; };
-  }, [accept]);
+  }, [accept, refreshCache]);
 
   useEffect(() => {
     if (!source) return;
-    setCuts([]);
+    const restored = (state.segments || []).map((segment, index) => ({
+      id: index + 1,
+      title: segment.title || `Отрезок ${index + 1}`,
+      start: time(segment.start),
+      end: time(segment.end),
+    }));
+    setCuts(restored);
     setSelected(null);
     setDraft({start: time(0), end: time(source.duration)});
-    nextId.current = 1;
+    nextId.current = restored.length + 1;
     setCopy(false);
     setCensor(false);
     if (job?.kind !== "export" || job.status !== "done") {
@@ -255,6 +275,20 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     }
     setInput("");
   }, [source?.id]);
+
+  useEffect(() => {
+    const cacheId = source?.cache_id;
+    if (!cacheId || !cuts.length) return;
+    const timer = window.setTimeout(() => {
+      const segments = cuts.map(c => {
+        const bounds = range(c, duration);
+        return { start: bounds.start, end: bounds.end, title: c.title };
+      }).filter(segment => Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.end > segment.start);
+      if (!segments.length) return;
+      void api.horizontalSaveDraft(cacheId, segments).catch(() => {});
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [cuts, duration, source?.cache_id]);
 
   useEffect(() => {
     if (added.current && list.current) list.current.scrollTop = list.current.scrollHeight;
@@ -293,7 +327,46 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     if (!value.trim() || locked) return;
     if (cuts.length && !window.confirm("Открыть другое видео? Текущий список отрезков будет очищен. Готовые файлы сохранятся.")) return;
     video.current?.pause();
-    void run(() => api.horizontalSource(value.trim()));
+    void run(async () => {
+      const next = await api.horizontalSource(value.trim());
+      void refreshCache();
+      return next;
+    });
+  };
+
+  const selectCached = async (entry: HorizontalCacheEntry) => {
+    if (locked) return;
+    if (cuts.length && !window.confirm("Открыть видео из кэша? Текущий список отрезков будет заменён сохранённым.")) return;
+    video.current?.pause();
+    setLoading(true);
+    setError("");
+    setCacheBusy(entry.cache_id);
+    try {
+      const next = await api.horizontalSelectCache(entry.cache_id);
+      accept(next);
+      setCacheMsg("Видео открыто из кэша мгновенно.");
+      void refreshCache();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setCacheBusy("");
+      setLoading(false);
+    }
+  };
+
+  const deleteCached = async (entry: HorizontalCacheEntry) => {
+    if (!window.confirm(`Удалить «${entry.title}» из кэша? Файл будет удалён с диска.`)) return;
+    setCacheBusy(entry.cache_id);
+    try {
+      await api.horizontalDeleteCache(entry.cache_id);
+      setCacheMsg("Видео удалено из кэша.");
+      if (source?.cache_id === entry.cache_id) accept(await api.horizontalState());
+      void refreshCache();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setCacheBusy("");
+    }
   };
 
   const pick = async () => {
@@ -346,6 +419,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
         <h1>Горизонтальная нарезка <span>16:9</span></h1>
         {source && <div className="hc-source" title={source.name}>
           <FileVideo size={15}/><span>{source.name}</span>{source.width}×{source.height}
+          {source.cached && <span className="hc-cache-badge">Загружено из кэша</span>}
         </div>}
       </header>
 
@@ -367,6 +441,36 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
         <span>{problem}</span>
         <button aria-label="Скрыть ошибку" onClick={() => { setError(""); setPollError(""); }}><X size={15}/></button>
       </div>}
+
+      <div className="hc-cache">
+        <button type="button" className="hc-cache-toggle" onClick={() => setCacheOpen(v => !v)} aria-expanded={cacheOpen}>
+          <HardDrive size={15}/> Сохранённые видео (кэш) <span>{cacheItems.length}</span>
+          <RefreshCw size={13} className={cacheBusy ? "animate-spin" : ""} onClick={e => { e.stopPropagation(); void refreshCache(); }}/>
+        </button>
+        {cacheOpen && (
+          <div className="hc-cache-list">
+            {!cacheItems.length ? (
+              <span className="hc-cache-empty">Скачанные по ссылке видео сохранятся здесь для мгновенного открытия.</span>
+            ) : cacheItems.map(entry => (
+              <div key={entry.cache_id} className="hc-cache-item">
+                <button type="button" className="hc-cache-pick" disabled={locked || Boolean(cacheBusy)}
+                  onClick={() => void selectCached(entry)} title="Открыть из кэша с сохранёнными отрезками">
+                  <strong>{entry.title || "Видео"}</strong>
+                  <small>
+                    {lengthText(entry.duration)} · {(Math.max(0, entry.size_bytes) / 1048576).toFixed(1)} МБ
+                    {entry.segments_count ? ` · отрезков: ${entry.segments_count}` : ""}
+                  </small>
+                </button>
+                <button type="button" className="hc-cache-delete" disabled={Boolean(cacheBusy)}
+                  onClick={() => void deleteCached(entry)} aria-label={`Удалить ${entry.title} из кэша`} title="Удалить из кэша">
+                  {cacheBusy === entry.cache_id ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>}
+                </button>
+              </div>
+            ))}
+            {cacheMsg && <span className="hc-cache-msg">{cacheMsg}</span>}
+          </div>
+        )}
+      </div>
 
       <div className="hc-workspace">
         <section className="hc-left" aria-label="Плеер и разметка">

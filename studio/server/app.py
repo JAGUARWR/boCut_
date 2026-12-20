@@ -416,6 +416,11 @@ class PrioritizeReq(BaseModel):
 
 class HorizontalSourceReq(BaseModel):
     source: str = Field(min_length=1, max_length=8192)
+    force_redownload: bool = Field(default=False, strict=True)
+
+
+class HorizontalDraftReq(BaseModel):
+    segments: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
 
 
 class HorizontalExportReq(BaseModel):
@@ -3413,10 +3418,44 @@ def create_app(
     @app.post("/api/horizontal/source", status_code=202)
     def horizontal_source(req: HorizontalSourceReq) -> dict:
         try:
-            return horizontal_jobs.start_source(req.source)
+            return horizontal_jobs.start_source(req.source, force_redownload=req.force_redownload)
         except horizontal.BusyError as exc:
             raise HTTPException(409, str(exc)) from exc
         except (ValueError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/horizontal/cache")
+    def horizontal_cache_list() -> dict:
+        items = horizontal_jobs.list_cache()
+        return {"cache": items, "items": items}
+
+    @app.post("/api/horizontal/cache/{cache_id}/select")
+    def horizontal_cache_select(cache_id: str) -> dict:
+        try:
+            return horizontal_jobs.select_cache(cache_id)
+        except horizontal.BusyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404, "Видео не найдено в кэше.") from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete("/api/horizontal/cache/{cache_id}")
+    def horizontal_cache_delete(cache_id: str) -> dict:
+        try:
+            return horizontal_jobs.delete_cache(cache_id)
+        except horizontal.BusyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404, "Видео не найдено в кэше.") from exc
+
+    @app.post("/api/horizontal/cache/{cache_id}/draft")
+    def horizontal_cache_draft(cache_id: str, req: HorizontalDraftReq) -> dict:
+        try:
+            return horizontal_jobs.save_cache_draft(cache_id, req.segments)
+        except KeyError as exc:
+            raise HTTPException(404, "Видео не найдено в кэше.") from exc
+        except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @app.api_route("/api/media/horizontal/{source_id}", methods=["GET", "HEAD"])
