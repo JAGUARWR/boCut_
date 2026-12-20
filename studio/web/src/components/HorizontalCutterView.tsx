@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown, ArrowRight, ArrowUp, CheckCircle2, Clapperboard, Download, FileVideo,
   FolderOpen, HardDrive, Link2, Loader2, Maximize, Pause, Play, Plus, RefreshCw, RotateCcw, RotateCw,
-  Scissors, Trash2, Volume2, VolumeX, X,
+  Scissors, Trash2, Upload, Volume2, VolumeX, X,
 } from "lucide-react";
 import { api, nativePickVideo, type CensorMode, type HorizontalCacheEntry, type HorizontalJob, type HorizontalSource, type HorizontalState } from "../api";
+import type { BannerAsset } from "../types";
 import { isEditableTarget } from "../utils/uiScale";
 import "./HorizontalCutterView.css";
 
@@ -215,6 +216,19 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   const [cacheOpen, setCacheOpen] = useState(false);
   const [cacheBusy, setCacheBusy] = useState("");
   const [cacheMsg, setCacheMsg] = useState("");
+  const [banners, setBanners] = useState<BannerAsset[]>([]);
+  const [bannerOpen, setBannerOpen] = useState(false);
+  const [bannerFile, setBannerFile] = useState("");
+  const [bannerMode, setBannerMode] = useState<"overlay" | "midroll_pause">("overlay");
+  const [bannerTiming, setBannerTiming] = useState<"middle" | "start" | "end" | "custom">("middle");
+  const [bannerAt, setBannerAt] = useState("0");
+  const [bannerDur, setBannerDur] = useState("5");
+  const [bannerScale, setBannerScale] = useState("0.35");
+  const [bannerPos, setBannerPos] = useState<"bottom" | "top" | "center" | "bottom_right" | "bottom_left">("bottom");
+  const [bannerChroma, setBannerChroma] = useState(false);
+  const [bannerAudio, setBannerAudio] = useState(false);
+  const [bannerBusy, setBannerBusy] = useState(false);
+  const [bannerMsg, setBannerMsg] = useState("");
   const { source, job } = state;
   const duration = source?.duration ?? 0;
   const busy = working(job);
@@ -235,6 +249,34 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
       /* cache list is optional while offline */
     }
   }, []);
+
+  const refreshBanners = useCallback(async () => {
+    try {
+      const res = await api.listBanners();
+      setBanners(res.banners || []);
+    } catch (e) {
+      setBannerMsg(message(e));
+    }
+  }, []);
+
+  const uploadBannerFile = async (file: File) => {
+    setBannerBusy(true);
+    setBannerMsg("");
+    try {
+      const res = await api.uploadBanner(file);
+      setBanners(res.banners || []);
+      setBannerFile(res.uploaded.name);
+      setBannerMsg("Баннер загружен и выбран.");
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBannerBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (bannerFile) setCopy(false);
+  }, [bannerFile]);
 
   const accept = useCallback((next: HorizontalState) => {
     setState(next);
@@ -278,13 +320,12 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
 
   useEffect(() => {
     const cacheId = source?.cache_id;
-    if (!cacheId || !cuts.length) return;
+    if (!cacheId || duration <= 0) return;
     const timer = window.setTimeout(() => {
       const segments = cuts.map(c => {
         const bounds = range(c, duration);
         return { start: bounds.start, end: bounds.end, title: c.title };
       }).filter(segment => Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.end > segment.start);
-      if (!segments.length) return;
       void api.horizontalSaveDraft(cacheId, segments).catch(() => {});
     }, 450);
     return () => window.clearTimeout(timer);
@@ -402,12 +443,45 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
 
   const exportCuts = () => {
     if (!source || !rows.length || invalid !== -1 || locked) return;
+    let bannerAtSec: number | undefined;
+    let bannerDurationSec: number | undefined;
+    let bannerScaleValue: number | undefined;
+    if (bannerFile) {
+      bannerDurationSec = Number(bannerDur.replace(",", "."));
+      bannerScaleValue = Number(bannerScale.replace(",", "."));
+      if (!Number.isFinite(bannerDurationSec) || bannerDurationSec <= 0) {
+        setError("Длительность баннера должна быть больше нуля.");
+        return;
+      }
+      if (!Number.isFinite(bannerScaleValue) || bannerScaleValue < 0.1 || bannerScaleValue > 1) {
+        setError("Масштаб баннера должен быть от 0.1 до 1.");
+        return;
+      }
+      if (bannerTiming === "custom") {
+        bannerAtSec = parseTime(bannerAt);
+        if (!Number.isFinite(bannerAtSec) || bannerAtSec < 0) {
+          setError("Укажите секунду показа баннера, например 12 или 00:12.");
+          return;
+        }
+      }
+    }
     setShowFiles(false);
     void run(() => api.horizontalExport({
       source_id: source.id,
       segments: rows.map(({ start, end, title }) => ({ start, end, title })),
-      merge, stream_copy: copy,
+      merge, stream_copy: bannerFile ? false : copy,
       censor_profanity: censor, censor_mode: censorMode,
+      ...(bannerFile ? {
+        banner_file: bannerFile,
+        banner_mode: bannerMode,
+        banner_timing: bannerTiming,
+        banner_at_sec: bannerAtSec,
+        banner_duration_sec: bannerDurationSec,
+        banner_scale: bannerScaleValue,
+        banner_position: bannerPos,
+        banner_chromakey: bannerChroma,
+        banner_audio: bannerAudio,
+      } : {}),
     }));
   };
 
@@ -571,9 +645,9 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
               </select>
             </label>
             <label>Режим
-              <select value={copy && canCopy ? "copy" : "exact"} onChange={e => setCopy(e.target.value === "copy")} disabled={locked}>
+              <select value={copy && canCopy && !bannerFile ? "copy" : "exact"} onChange={e => setCopy(e.target.value === "copy")} disabled={locked}>
                 <option value="exact">Точно по кадрам (16:9)</option>
-                <option value="copy" disabled={!canCopy}>{censor ? "Быстро · копировать видео" : "Быстро без перекодирования"}</option>
+                <option value="copy" disabled={!canCopy || Boolean(bannerFile)}>{censor ? "Быстро · копировать видео" : "Быстро без перекодирования"}</option>
               </select>
             </label>
             <div className="hc-censor">
@@ -594,8 +668,98 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
               <small>{source && !source.has_audio ? "В записи нет аудиодорожки." :
                 "Распознаём речь только в выбранных отрезках."}</small>
             </div>
+            <details className="hc-banner" open={bannerOpen} onToggle={e => {
+              const isOpen = e.currentTarget.open;
+              setBannerOpen(isOpen);
+              if (isOpen && !banners.length) void refreshBanners();
+            }}>
+              <summary>Баннер / реклама {bannerFile && <span>выбран</span>}</summary>
+              <div className="hc-banner-body">
+                <label>Файл
+                  <select value={bannerFile} disabled={locked || bannerBusy}
+                    onChange={e => { setBannerFile(e.target.value); setBannerMsg(""); }}>
+                    <option value="">Без баннера</option>
+                    {banners.map(b => (
+                      <option key={b.name} value={b.name}>
+                        {b.name}{b.is_video && b.duration ? ` · ${Number(b.duration.toFixed(1))} с` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hc-banner-upload" title="Загрузить изображение или видео баннера в папку баннеров">
+                  {bannerBusy ? <Loader2 size={14} className="animate-spin"/> : <Upload size={14}/>}
+                  Загрузить
+                  <input type="file" accept="image/*,video/*" disabled={locked || bannerBusy}
+                    onChange={e => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) void uploadBannerFile(file);
+                    }} />
+                </label>
+                <label>Режим
+                  <select value={bannerMode} disabled={locked || !bannerFile}
+                    onChange={e => setBannerMode(e.target.value as "overlay" | "midroll_pause")}>
+                    <option value="overlay">Поверх видео</option>
+                    <option value="midroll_pause">Пауза и вставка</option>
+                  </select>
+                </label>
+                <label>Когда
+                  <select value={bannerTiming} disabled={locked || !bannerFile}
+                    onChange={e => setBannerTiming(e.target.value as "middle" | "start" | "end" | "custom")}>
+                    <option value="middle">В середине</option>
+                    <option value="start">В начале</option>
+                    <option value="end">В конце</option>
+                    <option value="custom">На секунде</option>
+                  </select>
+                </label>
+                <label>Секунда
+                  <input className="hc-banner-num" value={bannerAt} disabled={locked || !bannerFile || bannerTiming !== "custom"}
+                    aria-label="Секунда показа баннера" placeholder="12"
+                    onChange={e => setBannerAt(e.target.value)} />
+                </label>
+                <label>Показ, с
+                  <input className="hc-banner-num" value={bannerDur} disabled={locked || !bannerFile}
+                    aria-label="Длительность показа баннера в секундах" inputMode="decimal"
+                    onChange={e => setBannerDur(e.target.value)} />
+                </label>
+                <label>Масштаб
+                  <input className="hc-banner-num" value={bannerScale} disabled={locked || !bannerFile}
+                    aria-label="Масштаб баннера от 0.1 до 1" inputMode="decimal"
+                    onChange={e => setBannerScale(e.target.value)} />
+                </label>
+                <label>Место
+                  <select value={bannerPos} disabled={locked || !bannerFile || bannerMode === "midroll_pause"}
+                    onChange={e => setBannerPos(e.target.value as "bottom" | "top" | "center" | "bottom_right" | "bottom_left")}>
+                    <option value="bottom">Снизу</option>
+                    <option value="top">Сверху</option>
+                    <option value="center">По центру</option>
+                    <option value="bottom_right">Снизу справа</option>
+                    <option value="bottom_left">Снизу слева</option>
+                  </select>
+                </label>
+              </div>
+              <div className="hc-banner-checks">
+                <label>
+                  <input type="checkbox" checked={bannerChroma} disabled={locked || !bannerFile || bannerMode === "midroll_pause"}
+                    onChange={e => setBannerChroma(e.target.checked)} />
+                  Убрать зелёный фон
+                </label>
+                <label>
+                  <input type="checkbox" checked={bannerAudio} disabled={locked || !bannerFile}
+                    onChange={e => setBannerAudio(e.target.checked)} />
+                  Звук баннера
+                </label>
+              </div>
+              <small>
+                {bannerFile
+                  ? "С баннером потоковое копирование отключается: экспорт идёт точным рендером 1920×1080. Для склейки баннер вставляется один раз в готовое видео."
+                  : "Баннер можно наложить поверх видео или вставить паузой в середине, начале, конце или на заданной секунде."}
+              </small>
+              {bannerMsg && <span className="hc-banner-msg">{bannerMsg}</span>}
+            </details>
             <p className={invalid >= 0 ? "hc-warning" : ""}>
               {invalid >= 0 ? "Проверьте время в отрезке " + (invalid + 1) + "." :
+                bannerFile ? "Точный рендер 1920×1080 с баннером · копирование потока отключено." :
                 copy ? (censor ? "Видео без перекодирования, звук AAC." : "Исходное качество.") +
                   " Границы зависят от ключевых кадров." :
                 source && !canCopy ? "1920×1080 с полями. Для копирования нужен H.264 16:9" +

@@ -430,6 +430,15 @@ class HorizontalExportReq(BaseModel):
     stream_copy: bool = Field(default=False, strict=True)
     censor_profanity: bool = Field(default=False, strict=True)
     censor_mode: Literal["beep", "mute"] = "beep"
+    banner_file: str | None = Field(default=None, max_length=255)
+    banner_mode: Literal["overlay", "midroll_pause"] | None = None
+    banner_timing: Literal["middle", "start", "end", "custom"] | None = None
+    banner_at_sec: float | None = None
+    banner_duration_sec: float | None = None
+    banner_scale: float | None = Field(default=None, ge=0.1, le=1.0)
+    banner_position: Literal["bottom", "top", "center", "bottom_right", "bottom_left"] | None = None
+    banner_chromakey: bool = False
+    banner_audio: bool = False
 
 
 class DownloaderProbeReq(BaseModel):
@@ -3470,10 +3479,24 @@ def create_app(
 
     @app.post("/api/horizontal/export", status_code=202)
     def horizontal_export(req: HorizontalExportReq) -> dict:
+        banner = None
+        if req.banner_file:
+            banner = {
+                "banner_file": req.banner_file,
+                "banner_mode": req.banner_mode or "overlay",
+                "banner_timing": req.banner_timing or "middle",
+                "banner_at_sec": req.banner_at_sec,
+                "banner_duration_sec": req.banner_duration_sec,
+                "banner_scale": req.banner_scale if req.banner_scale is not None else 0.35,
+                "banner_position": req.banner_position or "bottom",
+                "banner_chromakey": req.banner_chromakey,
+                "banner_audio": req.banner_audio,
+            }
         try:
             return horizontal_jobs.start_export(
                 req.source_id, req.segments, merge=req.merge, copy=req.stream_copy,
                 censor_profanity=req.censor_profanity, censor_mode=req.censor_mode,
+                banner=banner,
             )
         except KeyError as exc:
             raise HTTPException(404, "Откройте источник заново.") from exc

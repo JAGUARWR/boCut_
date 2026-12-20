@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -11,7 +13,7 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 from core import horizontal_cutter as cutter
-from core import paths
+from core import paths, runtime
 from studio.server.app import create_app
 from studio.server.db import StudioDB
 
@@ -234,6 +236,199 @@ def _run_ffmpeg(args: list[str]) -> None:
     )
     if proc.returncode != 0:
         raise AssertionError(proc.stderr)
+
+
+class TestHorizontalBanners(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not runtime.find_ffmpeg() or not runtime.find_ffprobe():
+            raise unittest.SkipTest("FFmpeg/FFprobe не найдены")
+        cls._temp = tempfile.TemporaryDirectory()
+        cls.assets = Path(cls._temp.name).resolve()
+        cls.base_av = cls.assets / "base_av.mp4"
+        cls.base_silent = cls.assets / "base_silent.mp4"
+        cls.banner_mp4 = cls.assets / "banner_green.mp4"
+        cls.banner_png = cls.assets / "banner_green.png"
+        _run_ffmpeg([
+            "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=2",
+            "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", str(cls.base_av),
+        ])
+        _run_ffmpeg([
+            "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-an",
+            str(cls.base_silent),
+        ])
+        _run_ffmpeg([
+            "-f", "lavfi", "-i", "color=c=0x00ff00:s=640x360:d=1:r=30",
+            "-f", "lavfi", "-i", "sine=f=880:r=48000:d=1",
+            "-vf", "drawbox=x=160:y=90:w=320:h=180:color=red:t=fill",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", str(cls.banner_mp4),
+        ])
+        _run_ffmpeg([
+            "-f", "lavfi", "-i", "color=c=0x00ff00:s=640x360:d=0.1",
+            "-vf", "drawbox=x=160:y=90:w=320:h=180:color=red:t=fill",
+            "-frames:v", "1", str(cls.banner_png),
+        ])
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._temp.cleanup()
+
+    def test_real_ffmpeg_banner_overlay_chromakey_audio_and_no_audio(self) -> None:
+        exe = runtime.find_ffmpeg()
+        ffprobe = runtime.find_ffprobe()
+        spec = cutter.BannerSpec(
+            path=self.banner_mp4, mode="overlay", timing="middle", duration_sec=1.0,
+            scale=0.35, position="bottom_right", chromakey=True, audio=True,
+        )
+        banner_duration, banner_has_audio = cutter.resolve_banner_runtime(spec, ffprobe)
+        self.assertEqual(banner_duration, 1.0)
+        self.assertTrue(banner_has_audio)
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            # 1) Обычное видео + chromakey + звук баннера.
+            out1 = work / "overlay_chroma_audio.mp4"
+            cmd = cutter.banner_command(
+                exe, self.base_av, out1, spec, 2.0, has_audio=True,
+                banner_duration=banner_duration, banner_has_audio=banner_has_audio,
+            )
+            cmd_text = " ".join(cmd)
+            self.assertIn("colorkey=", cmd_text)
+            self.assertIn("overlay=", cmd_text)
+            cutter.Operation().encode(cmd, 2.0, lambda _p: None)
+            info1 = _ffprobe_json(out1)
+            self.assertAlmostEqual(float(info1["format"]["duration"]), 2.0, delta=0.25)
+            video1 = next(s for s in info1["streams"] if s["codec_type"] == "video")
+            self.assertEqual((video1["width"], video1["height"]), (1920, 1080))
+            self.assertTrue(any(s["codec_type"] == "audio" for s in info1["streams"]))
+
+            # 2) Немое видео + звук баннера: основная дорожка создаётся через anullsrc.
+            out2 = work / "overlay_silent_with_audio.mp4"
+            cmd2 = cutter.banner_command(
+                exe, self.base_silent, out2, spec, 2.0, has_audio=False,
+                banner_duration=banner_duration, banner_has_audio=banner_has_audio,
+            )
+            self.assertIn("anullsrc", " ".join(cmd2))
+            cutter.Operation().encode(cmd2, 2.0, lambda _p: None)
+            info2 = _ffprobe_json(out2)
+            self.assertAlmostEqual(float(info2["format"]["duration"]), 2.0, delta=0.25)
+            self.assertTrue(any(s["codec_type"] == "audio" for s in info2["streams"]))
+
+            # 3) Немое видео + PNG-баннер без звука: на выходе только видеодорожка.
+            silent_spec = cutter.BannerSpec(
+                path=self.banner_png, mode="overlay", timing="start", duration_sec=1.0,
+                scale=0.4, position="top", chromakey=True, audio=False,
+            )
+            out3 = work / "overlay_silent_no_audio.mp4"
+            cmd3 = cutter.banner_command(
+                exe, self.base_silent, out3, silent_spec, 2.0, has_audio=False,
+                banner_duration=1.0, banner_has_audio=False,
+            )
+            cutter.Operation().encode(cmd3, 2.0, lambda _p: None)
+            info3 = _ffprobe_json(out3)
+            self.assertAlmostEqual(float(info3["format"]["duration"]), 2.0, delta=0.25)
+            self.assertFalse(any(s["codec_type"] == "audio" for s in info3["streams"]))
+            video3 = next(s for s in info3["streams"] if s["codec_type"] == "video")
+            self.assertEqual((video3["width"], video3["height"]), (1920, 1080))
+
+    def test_real_ffmpeg_midroll_pause_merged_banner_via_api_forces_exact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            projects = root / "projects"
+            banners = root / "banners"
+            banners.mkdir()
+            shutil.copy2(self.banner_mp4, banners / "banner.mp4")
+            self.enterContext(patch.object(paths, "projects_root_dir", return_value=projects))
+            self.enterContext(patch.object(paths, "horizontal_cache_dir", return_value=root / "horizontal_cache"))
+            self.enterContext(patch.object(paths, "banner_search_dirs", return_value=[banners]))
+            app = create_app(
+                db=StudioDB(root / "studio.db"),
+                job_manager=Mock(is_busy=lambda: False),
+                web_dist=root, api_token="banner-test",
+            )
+            manager = app.state.horizontal
+            client = TestClient(app, headers={"X-API-Token": "banner-test"})
+            try:
+                started = client.post("/api/horizontal/source", json={"source": str(self.base_av)})
+                self.assertEqual(started.status_code, 202, started.text)
+                source_state = self._wait_job(client, started.json()["job"]["job_id"])
+                self.assertIsNotNone(source_state["source"])
+                source_id = source_state["source"]["id"]
+
+                # stream_copy=True намеренно: при баннере сервер обязан включить точный рендер.
+                exported = client.post("/api/horizontal/export", json={
+                    "source_id": source_id,
+                    "segments": [{"start": 0.0, "end": 2.0, "title": "Баннер"}],
+                    "merge": True, "stream_copy": True,
+                    "banner_file": "banner.mp4", "banner_mode": "midroll_pause",
+                    "banner_timing": "middle", "banner_duration_sec": 1.0,
+                    "banner_scale": 0.35, "banner_position": "bottom",
+                    "banner_chromakey": False, "banner_audio": True,
+                })
+                self.assertEqual(exported.status_code, 202, exported.text)
+                finished = self._wait_job(client, exported.json()["job"]["job_id"], timeout=90)
+                job = finished["job"]
+                self.assertEqual(job["files"], ["Монтаж 16-9.mp4"], finished)
+                folder = Path(job["folder"])
+                movie = folder / "Монтаж 16-9.mp4"
+                self.assertTrue(movie.is_file(), movie)
+                info = _ffprobe_json(movie)
+                # 2 с исходника + 1 с пауза-баннера = 3 с; баннер вставлен один раз.
+                self.assertAlmostEqual(float(info["format"]["duration"]), 3.0, delta=0.3)
+                video = next(s for s in info["streams"] if s["codec_type"] == "video")
+                self.assertEqual((video["width"], video["height"]), (1920, 1080))
+                self.assertTrue(any(s["codec_type"] == "audio" for s in info["streams"]))
+
+                # Path traversal и несуществующий баннер отклоняются до запуска рендера.
+                bad = client.post("/api/horizontal/export", json={
+                    "source_id": source_id,
+                    "segments": [{"start": 0.0, "end": 2.0, "title": "x"}],
+                    "banner_file": "../banner.mp4",
+                })
+                self.assertEqual(bad.status_code, 400, bad.text)
+            finally:
+                client.close()
+                manager.shutdown()
+
+    def test_real_ffmpeg_censor_beep_merge_with_banner_stays_synced(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td).resolve()
+            op = cutter.Operation()
+            source = op.prepare(self.base_av, work, lambda _stage, _pct: None)
+            banner = cutter.BannerSpec(
+                path=self.banner_mp4, mode="midroll_pause", timing="middle",
+                duration_sec=1.0, scale=0.35, position="bottom", audio=False,
+            )
+            with patch.object(op, "_analyze", return_value=[[(0.5, 0.9)]]):
+                files = op.export(
+                    source, [cutter.Segment(0.0, 2.0, "Цензура")], work,
+                    merge=True, copy=False, update=lambda _stage, _pct: None,
+                    censor_profanity=True, censor_mode="beep", banner=banner,
+                )
+            self.assertEqual(files, ["Монтаж 16-9.mp4"])
+            movie = work / "output" / files[0]
+            self.assertTrue(movie.is_file())
+            info = _ffprobe_json(movie)
+            self.assertAlmostEqual(float(info["format"]["duration"]), 3.0, delta=0.3)
+            self.assertTrue(any(s["codec_type"] == "audio" for s in info["streams"]))
+            video = next(s for s in info["streams"] if s["codec_type"] == "video")
+            self.assertEqual((video["width"], video["height"]), (1920, 1080))
+            self.assertEqual(op.censored_count, 1)
+
+    def _wait_job(self, client: TestClient, job_id: str, timeout: float = 45.0) -> dict:
+        deadline = time.monotonic() + timeout
+        last: dict = {}
+        while time.monotonic() < deadline:
+            last = client.get(f"/api/horizontal/jobs/{job_id}").json()
+            job = last.get("job") or {}
+            if job.get("status") not in ("running", "cancelling"):
+                self.assertEqual(job.get("status"), "done", last)
+                return last
+            time.sleep(0.05)
+        self.fail(f"horizontal job timeout: {last}")
 
 
 

@@ -240,6 +240,15 @@ export const api = {
     stream_copy: boolean;
     censor_profanity: boolean;
     censor_mode: CensorMode;
+    banner_file?: string;
+    banner_mode?: "overlay" | "midroll_pause";
+    banner_timing?: "middle" | "start" | "end" | "custom";
+    banner_at_sec?: number;
+    banner_duration_sec?: number;
+    banner_scale?: number;
+    banner_position?: "bottom" | "top" | "center" | "bottom_right" | "bottom_left";
+    banner_chromakey?: boolean;
+    banner_audio?: boolean;
   }) => req<HorizontalState>("/api/horizontal/export", { method: "POST", body: JSON.stringify(payload) }),
   horizontalStatus: (id: string) => req<HorizontalState>("/api/horizontal/jobs/" + encodeURIComponent(id)),
   horizontalCancel: (id: string) =>

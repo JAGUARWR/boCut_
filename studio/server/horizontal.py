@@ -465,7 +465,12 @@ class HorizontalManager:
         return {"ok": True, "cache_id": cid, "segments": stored}
 
     def start_export(self, source_id: str, items: list[dict], *, merge: bool, copy: bool,
-                     censor_profanity: bool = False, censor_mode: str = "beep") -> dict:
+                     censor_profanity: bool = False, censor_mode: str = "beep",
+                     banner: dict | None = None) -> dict:
+        banner_spec = cutter.validate_banner_config(banner)
+        if banner_spec is not None:
+            # FFmpeg overlay/pause filters cannot stream-copy video; force exact render.
+            copy = False
         with self._lock:
             source = self._source
             if not source or source_id != self._source_id:
@@ -475,7 +480,7 @@ class HorizontalManager:
                 raise ValueError("Для этого видео выберите точный режим 16:9.")
 
             def export(op: cutter.Operation, work: Path, update: cutter.Progress):
-                heavy = not copy or (censor_profanity and source.has_audio)
+                heavy = not copy or (censor_profanity and source.has_audio) or banner_spec is not None
                 guard = runtime.render_lock(
                     lock_dir=self._render_dir, cancel_event=op.cancelled,
                     on_wait=lambda: update("Ожидание свободного рендера", 0),
@@ -484,6 +489,7 @@ class HorizontalManager:
                     return op.export(
                         source, segments, work, merge=merge, copy=copy, update=update,
                         censor_profanity=censor_profanity, censor_mode=censor_mode,
+                        banner=banner_spec,
                     )
 
             cache_id = self._source_cache_id
