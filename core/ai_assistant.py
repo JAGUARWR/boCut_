@@ -17,6 +17,8 @@ import httpx
 from core import runtime
 from core.runtime import APP_VERSION
 
+MAX_MUSIC_CLIP_DURATION = 59.0
+
 DEFAULT_AI_PROXY_URL = "https://bocut-ai-proxy.vercel.app"
 LEGACY_AI_PROXY_URLS = ("https://cold-firefly-7e8c.jaguarwrlol77.workers.dev",)
 AI_TIMEOUT_SEC = 15.0
@@ -492,6 +494,8 @@ def select_moments_with_ai(
     max_duration: int = 60,
     style: str = "",
     proxy_url: str | None = None,
+    music: bool = False,
+    music_file: str | None = None,
 ) -> dict[str, Any]:
     """POST /v1/ai/select-moments: AI выбирает моменты и хуки из транскрипта."""
     if not is_enabled():
@@ -506,6 +510,9 @@ def select_moments_with_ai(
     requested = max(1, min(50, int(num_clips or 5)))
     min_d = max(5, int(min_duration or 25))
     max_d = max(min_d, int(max_duration or 60))
+    if music or str(music_file or "").strip():
+        max_d = min(max_d, int(MAX_MUSIC_CLIP_DURATION))
+        min_d = min(min_d, max_d)
     style_text = (style or "яркие моменты для Shorts/Reels").strip()
 
     chunk_count = 1

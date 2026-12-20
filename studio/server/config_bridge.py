@@ -10,7 +10,7 @@ from typing import Any
 
 from core import hardware, paths, retention_bg, time_range
 from core.pipeline import JobConfig
-from core.processor import BannerSettings, SplitSettings
+from core.processor import MAX_MUSIC_CLIP_DURATION, BannerSettings, SplitSettings
 from utils import env_file
 
 _UNIQUIFY_MODES = ("off", "light", "light_no_zoom")
@@ -65,6 +65,9 @@ def default_studio_config() -> dict:
         "randomize_style_per_clip": False,  # True = каждому клипу батча свой случайный стиль текста
         "uniquify_mode": _default_uniquify_mode(),
         "audio_stream_index": None,
+        "music_file": None,                 # имя трека из DATA_DIR/music | None
+        "music_volume": 0.25,               # 0.05..1.0 (25% по умолчанию)
+        "music_fade_out": True,             # плавное затухание в конце клипа
         "movie_autocrop": True,
         "movie_split_mode": "parts",        # highlights | parts
         "movie_part_len": 75.0,
@@ -393,6 +396,23 @@ def _normalize_config_types(cfg: dict, *, explicit_retention_enabled: bool | Non
         parsed = _as_float(raw_sub_y, None)
         cfg["subtitle_y_pct"] = None if parsed is None else max(10.0, min(92.0, parsed))
 
+    raw_music = cfg.get("music_file")
+    if raw_music is not None:
+        raw_music = str(raw_music).strip()
+    cfg["music_file"] = raw_music or None
+    vol = _as_float(cfg.get("music_volume"), 0.25)
+    cfg["music_volume"] = max(0.05, min(1.0, float(vol if vol is not None else 0.25)))
+    cfg["music_fade_out"] = bool(_as_bool(cfg.get("music_fade_out"), True))
+    if cfg.get("music_file"):
+        for key, default in (("clip_len", 45.0), ("movie_part_len", 75.0)):
+            val = _as_float(cfg.get(key), default)
+            cfg[key] = min(float(val if val is not None else default), MAX_MUSIC_CLIP_DURATION)
+        for key in ("max_duration", "target_duration", "min_duration"):
+            if key in cfg and cfg[key] not in (None, ""):
+                val = _as_float(cfg[key], None)
+                if val is not None:
+                    cfg[key] = min(val, MAX_MUSIC_CLIP_DURATION)
+
     return _normalize_retention(cfg, explicit_enabled=explicit_retention_enabled)
 
 
@@ -411,7 +431,7 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
             # а не «оставить значение из базы».
             if (
                 v is not None
-                or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end")
+                or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end", "music_file")
                 or k in RETENTION_KEYS
             ):
                 cfg[k] = v
@@ -576,6 +596,20 @@ def build_job_config(
         ret_videos = []
         ret_video = ""
     uniquify_mode = normalize_uniquify_mode(cfg.get("uniquify_mode"))
+    music_raw = cfg.get("music_file")
+    music_file = str(music_raw).strip() if music_raw is not None else ""
+    music_file = music_file or None
+    music_vol_parsed = _as_float(cfg.get("music_volume"), 0.25)
+    music_volume = max(0.05, min(1.0, float(music_vol_parsed if music_vol_parsed is not None else 0.25)))
+    music_fade_out = bool(_as_bool(cfg.get("music_fade_out"), True))
+    clip_len = float(cfg.get("clip_len") or 45.0)
+    movie_part_len = max(
+        20.0,
+        min(300.0, float(cfg.get("movie_part_len") or cfg.get("part_duration_sec") or 75.0)),
+    )
+    if music_file:
+        clip_len = min(clip_len, MAX_MUSIC_CLIP_DURATION)
+        movie_part_len = min(movie_part_len, MAX_MUSIC_CLIP_DURATION)
     try:
         ret_height_pct = max(35, min(65, int(cfg.get("retention_height_pct", 50))))
     except (TypeError, ValueError):
@@ -684,7 +718,7 @@ def build_job_config(
         mode=str(cfg.get("mode") or "local"),
         search_engine=str(cfg.get("search_engine") or "smart").lower(),
         smart_fill_mode=str(cfg.get("smart_fill_mode") or "strict").lower(),
-        clip_len=float(cfg.get("clip_len") or 45.0),
+        clip_len=clip_len,
         timecodes=str(cfg.get("timecodes") or ""),
         range_start=range_start,
         range_end=range_end,
@@ -787,9 +821,12 @@ def build_job_config(
         randomize_style_per_clip=bool(_as_bool(cfg.get("randomize_style_per_clip"), False)),
         uniquify_mode=uniquify_mode,
         audio_stream_index=audio_stream_index,
+        music_file=music_file,
+        music_volume=music_volume,
+        music_fade_out=music_fade_out,
         movie_autocrop=is_movies and bool(cfg.get("movie_autocrop", True)),
         movie_split_mode=str(cfg.get("movie_split_mode") or "parts") if is_movies else "highlights",
-        movie_part_len=max(20.0, min(300.0, float(cfg.get("movie_part_len") or cfg.get("part_duration_sec") or 75.0))),
+        movie_part_len=movie_part_len,
         movie_start_min=max(0.0, float(cfg.get("movie_start_min") or 0.0)),
         movie_start_part=max(1, int(cfg.get("part_start_number") or cfg.get("movie_start_part") or 1)),
         movie_part_badge=bool(

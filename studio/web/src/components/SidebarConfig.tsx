@@ -1,8 +1,9 @@
 ﻿import React from "react";
 import { Clapperboard, Download, ExternalLink, Film, FolderKanban, Heart, Radio, RefreshCw, Scissors, Settings } from "lucide-react";
 import { api } from "../api";
-import type { HealthInfo } from "../types";
+import type { AssetsInfo, HealthInfo, MusicTrack, StudioConfig } from "../types";
 import type { UpdateController } from "../hooks/useUpdateStatus";
+import { MusicControls } from "./MusicControls";
 
 export type NavTab = "studio" | "horizontal" | "downloader" | "projects" | "streamers" | "settings";
 
@@ -11,6 +12,10 @@ interface Props {
   onTabChange: (t: NavTab) => void;
   health: HealthInfo | null;
   update?: UpdateController;
+  config?: StudioConfig;
+  assets?: AssetsInfo | null;
+  onConfigPatch?: (patch: Partial<StudioConfig>) => void;
+  onMusicUpdated?: (items: MusicTrack[]) => void;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
@@ -22,7 +27,16 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
   { id: "settings", label: "Настройки", icon: <Settings className="w-4 h-4 stroke-[1.5]" /> },
 ];
 
-export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health, update }) => {
+export const SidebarConfig: React.FC<Props> = ({
+  tab,
+  onTabChange,
+  health,
+  update,
+  config,
+  assets,
+  onConfigPatch,
+  onMusicUpdated,
+}) => {
   const encoderLabel = health
     ? health.encoder_badge || (health.nvenc ? "NVENC" : "CPU")
     : "…";
@@ -48,7 +62,7 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health, updat
             boCut Studio
           </div>
           <div className="text-[13px] text-[#A1A1AA] mt-1 tabular-nums leading-none">
-            v{health?.app_version || "1.7.8"}
+            v{health?.app_version || "1.7.9"}
           </div>
         </div>
       </div>
@@ -76,6 +90,19 @@ export const SidebarConfig: React.FC<Props> = ({ tab, onTabChange, health, updat
           );
         })}
       </nav>
+
+      {config && onConfigPatch && (
+        <div className="px-2.5 pb-2.5 border-t border-white/[0.06] pt-2.5">
+          <MusicControls
+            compact
+            value={config}
+            fallback={config}
+            music={assets?.music}
+            onChange={onConfigPatch}
+            onMusicUpdated={onMusicUpdated}
+          />
+        </div>
+      )}
 
       {/* Update available */}
       {showUpdate && upd && (

@@ -20,7 +20,7 @@ import { useDialog } from "../hooks/useDialog";
 import { WebcamPickerModal } from "./WebcamPickerModal";
 import { subtitleCues } from "../utils/clipPreview";
 import { api } from "../api";
-import type { AssetsInfo, Clip, ClipWord, StudioConfig } from "../types";
+import type { AssetsInfo, Clip, ClipWord, MusicTrack, StudioConfig } from "../types";
 import { isProfaneRu } from "../utils/profanity";
 import {
   EMPTY_RETENTION,
@@ -32,6 +32,7 @@ import {
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
+import { MusicControls } from "./MusicControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 import { AiClipCopyPanel } from "./AiClipCopyPanel";
 import { ColorPalettePicker } from "./ColorPalettePicker";
@@ -49,6 +50,7 @@ interface Props {
   onSaved: (clip: Clip, rerendering: boolean) => void;
   onApplyToAll?: (overrides: Partial<StudioConfig>) => Promise<void>;
   onRetentionsUpdated?: (items: AssetsInfo["retentions"]) => void;
+  onMusicUpdated?: (items: MusicTrack[]) => void;
 }
 
 function cropPreviewKey(cfg: Partial<StudioConfig>): string {
@@ -97,6 +99,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   onSaved,
   onApplyToAll,
   onRetentionsUpdated,
+  onMusicUpdated,
 }) => {
   const safeGlobal = useMemo(
     () =>
@@ -376,6 +379,19 @@ export const ClipEditorModal: React.FC<Props> = ({
     }
     return merged;
   }, [safeGlobal, overrides]);
+  const musicActive = Boolean(String(previewConfig.music_file || "").trim());
+  useEffect(() => {
+    if (!musicActive) return;
+    if (endSec - startSec > 59 + 1e-6) {
+      const nextEnd = Math.min(maxEnd, Number((startSec + 59).toFixed(3)));
+      setEndSec(nextEnd);
+      setEndText(fmtMmSsDec(nextEnd));
+      setNotice(
+        "С музыкой длительность клипа автоматически ограничена до 59 сек, чтобы YouTube не блокировал ролик за авторские права."
+      );
+    }
+  }, [musicActive, startSec, endSec, maxEnd]);
+
   const cues = useMemo(
     () => subtitleCues(words, startSec, endSec, previewConfig.sub_style === "Караоке"),
     [words, startSec, endSec, previewConfig.sub_style]
@@ -537,6 +553,15 @@ export const ClipEditorModal: React.FC<Props> = ({
 
   const handleSave = async (rerender: boolean) => {
     if (!clipId || !projectId || saving) return;
+    let targetEndSec = endSec;
+    if (musicActive && targetEndSec - startSec > 59 + 1e-6) {
+      targetEndSec = Math.min(maxEnd, Number((startSec + 59).toFixed(3)));
+      setEndSec(targetEndSec);
+      setEndText(fmtMmSsDec(targetEndSec));
+      setNotice(
+        "С музыкой длительность клипа автоматически ограничена до 59 сек, чтобы YouTube не блокировал ролик за авторские права."
+      );
+    }
     if (retentionError) {
       setError(retentionError);
       return;
@@ -545,7 +570,7 @@ export const ClipEditorModal: React.FC<Props> = ({
       setError(overlayError);
       return;
     }
-    if (endSec - startSec < 1.0) {
+    if (targetEndSec - startSec < 1.0) {
       setError("Длительность клипа должна быть минимум 1 секунда.");
       return;
     }
@@ -569,7 +594,7 @@ export const ClipEditorModal: React.FC<Props> = ({
         const res = await api.rerenderClip(clipId, rerenderOverrides, {
           title: title.trim(),
           start_sec: startSec,
-          end_sec: endSec,
+          end_sec: targetEndSec,
           words,
         });
         onSaved(res.clip, true);
@@ -577,7 +602,7 @@ export const ClipEditorModal: React.FC<Props> = ({
         const res = await api.patchClip(clipId, {
           title: title.trim(),
           start_sec: startSec,
-          end_sec: endSec,
+          end_sec: targetEndSec,
           words,
           overrides: prepared,
         });
@@ -1564,6 +1589,15 @@ export const ClipEditorModal: React.FC<Props> = ({
                         </p>
                       </div>
 
+                      <MusicControls
+                        value={overrides}
+                        fallback={safeGlobal}
+                        music={assets?.music}
+                        onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                        onMusicUpdated={onMusicUpdated}
+                        onError={(message) => setError(message)}
+                      />
+
                       <BannerControls
                         compact
                         value={overrides}
@@ -1819,9 +1853,9 @@ export const ClipEditorModal: React.FC<Props> = ({
                     }
                   }}
                   className="px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-slate-200 disabled:opacity-40 transition"
-                  title="Применить настройки кадра, текста и картинки ко всем клипам проекта"
+                  title="Применить настройки кадра, текста, музыки и картинки ко всем клипам проекта"
                 >
-                  Оформление ко всем клипам
+                  Применить ко всем клипам
                 </button>
               )}
               <span

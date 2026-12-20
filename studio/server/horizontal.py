@@ -1,7 +1,10 @@
 """Per-Studio horizontal workspace. Media and folders are addressed by opaque IDs."""
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import os
 import secrets
 import shutil
 import tempfile
@@ -10,6 +13,7 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from core import horizontal_cutter as cutter
@@ -21,6 +25,241 @@ log = logging.getLogger("studio.horizontal")
 
 class BusyError(RuntimeError):
     pass
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _cache_id_for(cache_key: str) -> str:
+    return hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:16]
+
+
+def _atomic_copy(src: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+class HorizontalCache:
+    """Persistent cache of downloaded 16:9 videos, previews and latest segment drafts."""
+
+    INDEX_NAME = "cache_index.json"
+
+    def __init__(self, directory: Path | None = None) -> None:
+        self._directory = Path(directory) if directory is not None else paths.horizontal_cache_dir()
+        self._index_path = self._directory / self.INDEX_NAME
+        self._lock = threading.RLock()
+
+    @property
+    def directory(self) -> Path:
+        return self._directory
+
+    def _cleanup_stale_unlocked(self) -> None:
+        """Убирает только недокачанные .part/.ytdl/.tmp, не трогая готовые видео."""
+        try:
+            candidates = list(self._directory.rglob("*"))
+        except OSError:
+            return
+        for candidate in candidates:
+            if candidate.is_file() and candidate.suffix.lower() in (".part", ".ytdl", ".tmp"):
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError:
+                    continue
+
+    def _read_unlocked(self) -> list[dict]:
+        self._directory.mkdir(parents=True, exist_ok=True)
+        self._cleanup_stale_unlocked()
+        if not self._index_path.is_file():
+            return []
+        try:
+            data = json.loads(self._index_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if isinstance(data, dict):
+            data = data.get("items") if isinstance(data.get("items"), list) else list(data.values())
+        if not isinstance(data, list):
+            return []
+        items: list[dict] = []
+        for raw in data:
+            if isinstance(raw, dict) and str(raw.get("cache_key") or "").strip():
+                item = dict(raw)
+                item.setdefault("cache_id", _cache_id_for(str(item["cache_key"])))
+                item.setdefault("id", item["cache_id"])
+                item.setdefault("segments", [])
+                item.setdefault("last_used_at", item.get("created_at", ""))
+                items.append(item)
+        return items
+
+    def _write_unlocked(self, items: list[dict]) -> None:
+        self._directory.mkdir(parents=True, exist_ok=True)
+        tmp = self._index_path.with_name(
+            f".{self.INDEX_NAME}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+        )
+        payload = json.dumps(items, ensure_ascii=False, indent=2)
+        try:
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, self._index_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def list_entries(self) -> list[dict]:
+        with self._lock:
+            items = self._read_unlocked()
+        return sorted(items, key=lambda item: str(item.get("last_used_at") or ""), reverse=True)
+
+    def find(self, identifier: str) -> dict | None:
+        needle = str(identifier or "").strip()
+        if not needle:
+            return None
+        with self._lock:
+            items = self._read_unlocked()
+        for item in items:
+            if needle in {str(item.get("cache_id") or ""), str(item.get("id") or ""), str(item.get("cache_key") or "")}:
+                return item
+        try:
+            normalized = cutter.normalize_source_url(needle)
+        except ValueError:
+            normalized = ""
+        if normalized:
+            for item in items:
+                if str(item.get("cache_key") or "") == normalized:
+                    return item
+        return None
+
+    def source_from_entry(self, entry: dict) -> cutter.Source | None:
+        video = Path(str(entry.get("video_path") or ""))
+        preview = Path(str(entry.get("preview_path") or ""))
+        if not video.is_file() or video.stat().st_size <= 0:
+            return None
+        if not preview.is_file() or preview.stat().st_size <= 0:
+            preview = video
+        try:
+            stamp = cutter.fingerprint(video)
+            return cutter.Source(
+                video, preview,
+                float(entry.get("duration") or 0.0),
+                int(entry.get("width") or 1920), int(entry.get("height") or 1080),
+                bool(entry.get("copy_ok")), stamp, bool(entry.get("has_audio", True)),
+                bool(entry.get("video_copy_ok", True)),
+            )
+        except (OSError, ValueError):
+            return None
+
+    def touch(self, cache_id: str) -> dict | None:
+        with self._lock:
+            items = self._read_unlocked()
+            found = None
+            for item in items:
+                if str(item.get("cache_id")) == cache_id:
+                    item["last_used_at"] = _now_iso()
+                    found = item
+                    break
+            if found is not None:
+                self._write_unlocked(items)
+            return dict(found) if found is not None else None
+
+    def save_segments(self, cache_id: str, segments: list[dict]) -> dict | None:
+        with self._lock:
+            items = self._read_unlocked()
+            found = None
+            for item in items:
+                if str(item.get("cache_id")) == cache_id:
+                    item["segments"] = [dict(s) for s in segments]
+                    found = item
+                    break
+            if found is not None:
+                self._write_unlocked(items)
+            return dict(found) if found is not None else None
+
+    def store_source(
+        self,
+        cache_key: str,
+        source_url: str,
+        source: cutter.Source,
+        *,
+        segments: list[dict] | None = None,
+    ) -> tuple[dict, cutter.Source]:
+        key = cutter.normalize_source_url(cache_key)
+        cache_id = _cache_id_for(key)
+        with self._lock:
+            items = self._read_unlocked()
+            existing = next((item for item in items if str(item.get("cache_id")) == cache_id), None)
+            entry_dir = self._directory / "entries" / cache_id
+            entry_dir.mkdir(parents=True, exist_ok=True)
+            suffix = source.original.suffix.lower() or ".mp4"
+            video_dest = entry_dir / f"video{suffix}"
+            _atomic_copy(source.original, video_dest)
+            if source.playback.resolve() != source.original.resolve():
+                preview_dest = entry_dir / "preview.mp4"
+                _atomic_copy(source.playback, preview_dest)
+            else:
+                preview_dest = video_dest
+                (entry_dir / "preview.mp4").unlink(missing_ok=True)
+            now = _now_iso()
+            created = str(existing.get("created_at")) if existing and existing.get("created_at") else now
+            stored_segments = (
+                [dict(s) for s in segments] if segments is not None
+                else list((existing or {}).get("segments") or [])
+            )
+            title = str((existing or {}).get("title") or "").strip() or video_dest.stem or "Видео"
+            entry = {
+                "cache_id": cache_id,
+                "id": cache_id,
+                "cache_key": key,
+                "source_url": source_url,
+                "title": title,
+                "video_path": str(video_dest.resolve()),
+                "preview_path": str(preview_dest.resolve()),
+                "duration": float(source.duration),
+                "has_audio": bool(source.has_audio),
+                "video_copy_ok": bool(source.video_copy_ok),
+                "copy_ok": bool(source.copy_ok),
+                "width": int(source.width),
+                "height": int(source.height),
+                "size_bytes": int(video_dest.stat().st_size),
+                "created_at": created,
+                "last_used_at": now,
+                "segments": stored_segments,
+            }
+            items = [item for item in items if str(item.get("cache_id")) != cache_id]
+            items.append(entry)
+            self._write_unlocked(items)
+        cached_source = self.source_from_entry(entry)
+        if cached_source is None:
+            cached_source = cutter.Source(
+                video_dest.resolve(), preview_dest.resolve(), entry["duration"],
+                entry["width"], entry["height"], entry["copy_ok"],
+                cutter.fingerprint(video_dest.resolve()), entry["has_audio"],
+                entry["video_copy_ok"],
+            )
+        return entry, cached_source
+
+    def remove(self, cache_id: str) -> dict | None:
+        with self._lock:
+            items = self._read_unlocked()
+            found = next((item for item in items if str(item.get("cache_id")) == cache_id), None)
+            if found is None:
+                return None
+            remaining = [item for item in items if str(item.get("cache_id")) != cache_id]
+            self._write_unlocked(remaining)
+        entry_dir = (self._directory / "entries" / cache_id).resolve()
+        cache_root = self._directory.resolve()
+        paths_to_remove: list[Path] = []
+        for key in ("video_path", "preview_path"):
+            candidate = Path(str(found.get(key) or "")).resolve()
+            if candidate.is_relative_to(cache_root):
+                paths_to_remove.append(candidate)
+        if entry_dir.is_relative_to(cache_root) and entry_dir.is_dir():
+            shutil.rmtree(entry_dir, ignore_errors=True)
+        for candidate in paths_to_remove:
+            candidate.unlink(missing_ok=True)
+        return found
 
 
 @dataclass
@@ -50,7 +289,7 @@ class Job:
 class HorizontalManager:
     """One active operation. A failed replacement leaves the current source playable."""
 
-    def __init__(self, render_dir: Path | None = None) -> None:
+    def __init__(self, render_dir: Path | None = None, cache_dir: Path | None = None) -> None:
         self._render_dir = render_dir
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
@@ -59,8 +298,12 @@ class HorizontalManager:
         self._closed = False
         self._source: cutter.Source | None = None
         self._source_id = ""
+        self._source_cache_id = ""
+        self._source_from_cache = False
+        self._segments: list[dict] = []
         self._workspace: Path | None = None
         self._retired: list[Path] = []
+        self._cache = HorizontalCache(cache_dir)
 
     def busy(self) -> bool:
         with self._lock:
@@ -75,7 +318,10 @@ class HorizontalManager:
                 "width": source.width, "height": source.height, "copy_ok": source.copy_ok,
                 "url": f"/api/media/horizontal/{self._source_id}",
                 "has_audio": source.has_audio, "video_copy_ok": source.video_copy_ok,
+                "cached": bool(self._source_from_cache), "cache_id": self._source_cache_id,
             } if source else None,
+            "segments": [dict(item) for item in self._segments],
+            "cached": bool(self._source_from_cache),
         }
 
     def status(self, job_id: str | None = None) -> dict:
@@ -100,15 +346,131 @@ class HorizontalManager:
             raise FileNotFoundError
         return path
 
-    def start_source(self, value: str) -> dict:
+    def _activate_cached(self, entry: dict, *, touch: bool = True) -> dict:
+        source = self._cache.source_from_entry(entry)
+        if source is None:
+            raise FileNotFoundError("Файл кэша видео не найден или повреждён.")
+        cache_id = str(entry.get("cache_id") or "")
+        with self._lock:
+            if self._closed or self._active:
+                raise BusyError("Дождитесь завершения текущей операции или отмените её.")
+            old_workspace = self._workspace
+            self._workspace = None
+            self._source = source
+            self._source_id = secrets.token_hex(10)
+            self._source_cache_id = cache_id
+            self._source_from_cache = True
+            self._segments = [dict(item) for item in (entry.get("segments") or [])]
+            job = Job("source", status="done", stage="Готово", progress=100)
+            self._jobs[job.id] = job
+            if len(self._jobs) > 40:
+                self._jobs.pop(next(iter(self._jobs)))
+        if old_workspace is not None:
+            self._cleanup(old_workspace)
+        if touch:
+            self._cache.touch(cache_id)
+        return self._snapshot(job)
+
+    def _prepare_remote(
+        self, op: cutter.Operation, url: str, work: Path, update: cutter.Progress,
+        cache_key: str, force_redownload: bool,
+    ) -> tuple[cutter.Source, str, list[dict]]:
+        existing = self._cache.find(cache_key)
+        preserved = list((existing or {}).get("segments") or [])
+        source = op.prepare(url, work, update)
+        entry, cached_source = self._cache.store_source(
+            cache_key, url, source,
+            segments=preserved if force_redownload else None,
+        )
+        return cached_source, str(entry["cache_id"]), list(entry.get("segments") or [])
+
+    def start_source(self, value: str, *, force_redownload: bool = False) -> dict:
         checked = cutter.validate_source(value)
+        if isinstance(checked, str):
+            cache_key = cutter.normalize_source_url(checked)
+            if not force_redownload:
+                entry = self._cache.find(cache_key)
+                if entry is not None and self._cache.source_from_entry(entry) is not None:
+                    return self._activate_cached(entry, touch=True)
+            with self._lock:
+                if self._closed or self._active:
+                    raise BusyError("Дождитесь завершения текущей операции или отмените её.")
+                return self._start(
+                    "source",
+                    lambda op, work, update: self._prepare_remote(
+                        op, checked, work, update, cache_key, force_redownload
+                    ),
+                )
         with self._lock:
             if isinstance(checked, Path) and self._workspace and checked.is_relative_to(self._workspace):
                 raise ValueError("Скопируйте временный файл за пределы рабочей папки перед выбором.")
             return self._start("source", lambda op, work, update: op.prepare(checked, work, update))
 
+    def list_cache(self) -> list[dict]:
+        out: list[dict] = []
+        for entry in self._cache.list_entries():
+            item = dict(entry)
+            segments = list(item.get("segments") or [])
+            item["segments"] = segments
+            item["segments_count"] = len(segments)
+            video = Path(str(item.get("video_path") or ""))
+            item["video_exists"] = video.is_file() and video.stat().st_size > 0
+            out.append(item)
+        return out
+
+    def select_cache(self, cache_id: str) -> dict:
+        entry = self._cache.find(cache_id)
+        if entry is None:
+            raise KeyError(cache_id)
+        return self._activate_cached(entry, touch=True)
+
+    def delete_cache(self, cache_id: str) -> dict:
+        entry = self._cache.find(cache_id)
+        if entry is None:
+            raise KeyError(cache_id)
+        cid = str(entry["cache_id"])
+        old_workspace = None
+        with self._lock:
+            if self._active is not None and self._source_cache_id == cid:
+                raise BusyError("Видео используется активным экспортом или операцией.")
+            if self._source_cache_id == cid:
+                self._source = None
+                self._source_id = ""
+                self._source_cache_id = ""
+                self._source_from_cache = False
+                self._segments = []
+                old_workspace, self._workspace = self._workspace, None
+        removed = self._cache.remove(cid)
+        if old_workspace is not None:
+            self._cleanup(old_workspace)
+        if removed is None:
+            raise KeyError(cache_id)
+        return {"ok": True, "deleted": True, "cache_id": cid, "cache": self.list_cache()}
+
+    def save_cache_draft(self, cache_id: str, items: list[dict]) -> dict:
+        entry = self._cache.find(cache_id)
+        if entry is None:
+            raise KeyError(cache_id)
+        cid = str(entry["cache_id"])
+        duration = float(entry.get("duration") or 0.0)
+        if items:
+            validated = cutter.validate_segments(items, duration)
+            stored = [{"start": s.start, "end": s.end, "title": s.title} for s in validated]
+        else:
+            stored = []
+        self._cache.save_segments(cid, stored)
+        with self._lock:
+            if self._source_cache_id == cid:
+                self._segments = [dict(item) for item in stored]
+        return {"ok": True, "cache_id": cid, "segments": stored}
+
     def start_export(self, source_id: str, items: list[dict], *, merge: bool, copy: bool,
-                     censor_profanity: bool = False, censor_mode: str = "beep") -> dict:
+                     censor_profanity: bool = False, censor_mode: str = "beep",
+                     banner: dict | None = None) -> dict:
+        banner_spec = cutter.validate_banner_config(banner)
+        if banner_spec is not None:
+            # FFmpeg overlay/pause filters cannot stream-copy video; force exact render.
+            copy = False
         with self._lock:
             source = self._source
             if not source or source_id != self._source_id:
@@ -118,7 +480,7 @@ class HorizontalManager:
                 raise ValueError("Для этого видео выберите точный режим 16:9.")
 
             def export(op: cutter.Operation, work: Path, update: cutter.Progress):
-                heavy = not copy or (censor_profanity and source.has_audio)
+                heavy = not copy or (censor_profanity and source.has_audio) or banner_spec is not None
                 guard = runtime.render_lock(
                     lock_dir=self._render_dir, cancel_event=op.cancelled,
                     on_wait=lambda: update("Ожидание свободного рендера", 0),
@@ -127,9 +489,22 @@ class HorizontalManager:
                     return op.export(
                         source, segments, work, merge=merge, copy=copy, update=update,
                         censor_profanity=censor_profanity, censor_mode=censor_mode,
+                        banner=banner_spec,
                     )
 
-            return self._start("export", export, censor_profanity=censor_profanity, censor_mode=censor_mode)
+            cache_id = self._source_cache_id
+            stored_segments = [
+                {"start": segment.start, "end": segment.end, "title": segment.title}
+                for segment in segments
+            ]
+            result = self._start("export", export, censor_profanity=censor_profanity, censor_mode=censor_mode)
+            if cache_id:
+                self._segments = [dict(item) for item in stored_segments]
+                try:
+                    self._cache.save_segments(cache_id, stored_segments)
+                except OSError:
+                    log.warning("Не удалось сохранить черновик отрезков в кэш %s", cache_id)
+            return result
 
     def _start(self, kind: str, action: Callable, *, censor_profanity: bool = False,
                censor_mode: str = "beep") -> dict:
@@ -184,9 +559,22 @@ class HorizontalManager:
                 # The cancellation check and atomic publication form one critical section.
                 job.operation.check()
                 if job.kind == "source":
-                    self._source = result
+                    cache_id = ""
+                    segments: list[dict] = []
+                    prepared_source = result
+                    if isinstance(result, tuple) and len(result) == 3:
+                        prepared_source, cache_id, segments = result
+                    self._source = prepared_source
                     self._source_id = job.id
-                    work, self._workspace = self._workspace, work
+                    self._source_cache_id = str(cache_id or "")
+                    self._source_from_cache = False
+                    self._segments = [dict(item) for item in segments]
+                    if cache_id:
+                        if self._workspace is not None:
+                            self._retired.append(self._workspace)
+                        self._workspace = None
+                    else:
+                        work, self._workspace = self._workspace, work
                 else:
                     folder = root / f"horizontal_{job.id}"
                     (work / "output").rename(folder)
@@ -238,6 +626,11 @@ class HorizontalManager:
             retired, self._retired = self._retired, []
             if self._workspace:
                 retired.append(self._workspace)
-                self._workspace = self._source = None
+                self._workspace = None
+            self._source = None
+            self._source_id = ""
+            self._source_cache_id = ""
+            self._source_from_cache = False
+            self._segments = []
         for directory in retired:
             self._cleanup(directory)

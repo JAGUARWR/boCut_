@@ -27,6 +27,46 @@ const DEFAULT_QUALITIES = [
   { id: "360p", label: "360p" },
 ];
 
+function mediaUrlError(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return "Вставьте ссылку на видео";
+  if (clean.startsWith("-")) return "Введите корректную http(s) ссылку";
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return "Ссылка должна начинаться с http:// или https://";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "Ссылка должна начинаться с http:// или https://";
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^(www|m|new)\./, "");
+  if (host === "vk.com" || host === "vk.ru" || host === "vkvideo.ru") {
+    let decodedPath = parsed.pathname || "";
+    try { decodedPath = decodeURIComponent(decodedPath); } catch { /* keep raw */ }
+    const looksLikeVk =
+      /^\/(?:video|clip)-?\d+_\d+/i.test(decodedPath) ||
+      /video_ext\.php/i.test(decodedPath) ||
+      /(?:^|[?&])z=[^&]*(?:video|clip)-?\d+_\d+/i.test(parsed.search);
+    if (!looksLikeVk) {
+      return "Нужна ссылка на видео VK Video вида https://vk.com/video-123_456.";
+    }
+  }
+  if (host === "kick.com") {
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    const valid =
+      segments.length === 1 ||
+      (segments.length === 3 && segments[1].toLowerCase() === "clips") ||
+      (segments.length === 3 &&
+        segments[1].toLowerCase() === "videos" &&
+        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(segments[2]));
+    if (!valid) {
+      return "Нужна ссылка Kick на канал, клип /clips/<id> или запись /videos/<uuid>.";
+    }
+  }
+  return "";
+}
+
 function fmtDuration(sec: number): string {
   const s = Math.max(0, Math.round(sec || 0));
   const h = Math.floor(s / 3600);
@@ -104,6 +144,11 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
       setProbeError("Вставьте ссылку на видео");
       return;
     }
+    const linkError = mediaUrlError(clean);
+    if (linkError) {
+      setProbeError(linkError);
+      return;
+    }
     setProbing(true);
     setProbeError("");
     setActionError("");
@@ -122,6 +167,11 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
     const targetUrl = (probeData?.url || url).trim();
     if (!targetUrl) {
       setActionError("Сначала вставьте ссылку");
+      return;
+    }
+    const linkError = mediaUrlError(targetUrl);
+    if (linkError) {
+      setActionError(linkError);
       return;
     }
     setStartingMode(mode);
@@ -185,7 +235,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                     void handleProbe();
                   }
                 }}
-                placeholder="Вставьте ссылку на YouTube, Twitch, TikTok и др.…"
+                placeholder="Вставьте ссылку YouTube, Twitch, VK Video, Kick, TikTok и др.…"
                 className="w-full bg-[#09090B] border border-white/[0.08] focus:border-white/[0.2] rounded-xl pl-9 pr-3 py-2.5 text-[13px] text-[#F4F4F5] placeholder:text-[#9CA3AF] outline-none transition"
               />
             </div>

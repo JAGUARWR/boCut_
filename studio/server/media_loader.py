@@ -51,7 +51,7 @@ def validate_media_url(url: str) -> str:
     low = clean.lower()
     if not (low.startswith("https://") or low.startswith("http://")):
         raise ValueError("Ссылка должна начинаться с http:// или https://")
-    return clean
+    return downloader.normalize_platform_url(clean)
 
 
 def parse_timecode_sec(raw: str | None) -> float | None:
@@ -223,6 +223,7 @@ def _run_with_cli_fallbacks(
     saw_bot_check = False
     saw_client_failure = False
     tried_without_cookies = False
+    tried_kick_impersonate = False
     idx = 0
     while idx < len(queue):
         opts = queue[idx]
@@ -272,6 +273,25 @@ def _run_with_cli_fallbacks(
                 )
                 idx += 1
                 continue
+            if not is_youtube:
+                if downloader.is_vk_url(url) and downloader.is_vk_auth_error(message):
+                    raise RuntimeError(downloader.vk_auth_message(message)) from exc
+                if downloader.is_kick_url(url) and downloader.is_kick_block_error(message):
+                    target = downloader.ytdlp_impersonate_target()
+                    if target and not tried_kick_impersonate:
+                        tried_kick_impersonate = True
+                        log(f"Kick: Cloudflare/403 — пробую обход с --impersonate {target}…")
+                        retry_opts = dict(opts)
+                        retry_opts["impersonate"] = target
+                        try:
+                            return call(retry_opts)
+                        except downloader.DownloadCancelled:
+                            raise
+                        except Exception as exc2:
+                            raise RuntimeError(
+                                downloader.kick_block_message(str(exc2))
+                            ) from exc2
+                    raise RuntimeError(downloader.kick_block_message(message)) from exc
             raise
     if is_youtube and saw_bot_check:
         raise RuntimeError(YOUTUBE_LOGIN_REQUIRED_MSG)
@@ -361,7 +381,9 @@ def _build_download_request(
     opts["outtmpl"] = out_tmpl
 
     if eff_mode == "video":
-        if eff_quality == "max":
+        if downloader.is_vk_url(clean_url):
+            opts["format"] = downloader.vk_format_for_quality(eff_quality)
+        elif eff_quality == "max":
             opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[vcodec!=none]"
         else:
             max_h = int(eff_quality.rstrip("p"))

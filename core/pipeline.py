@@ -26,6 +26,7 @@ from core.downloader import (
     probe_media_metadata,
 )
 from core.processor import (
+    MAX_MUSIC_CLIP_DURATION,
     BannerSettings,
     Renderer,
     SplitSettings,
@@ -265,6 +266,9 @@ class JobConfig:
     randomize_style_per_clip: bool = False
     uniquify_mode: str = "off"
     audio_stream_index: int | None = None
+    music_file: str | None = None
+    music_volume: float = 0.25
+    music_fade_out: bool = True
     movie_autocrop: bool = False
     movie_split_mode: str = "highlights"  # highlights | parts
     movie_part_len: float = 75.0
@@ -367,19 +371,32 @@ def _section_range(config: JobConfig) -> tuple[float, float | None] | None:
     return start, float(end)
 
 
-def _ai_clip_duration_bounds(clip_len: float) -> tuple[int, int]:
+def _music_active(config_or_cfg: Any) -> bool:
+    raw = getattr(config_or_cfg, "music_file", None)
+    if raw is None and isinstance(config_or_cfg, dict):
+        raw = config_or_cfg.get("music_file")
+    return bool(str(raw or "").strip())
+
+
+def _ai_clip_duration_bounds(clip_len: float, *, has_music: bool = False) -> tuple[int, int]:
     """Диапазон длительности AI-момента вокруг целевой длины клипа.
 
     Для целевых 45 с это 30-60 с; для коротких клипов минимум не ниже 20 с,
-    максимум не ниже 60 с.
+    максимум не ниже 60 с. С фоновой музыкой максимум и минимум поджимаются
+    до 59 с, чтобы ролик не попал под блокировку YouTube за авторские права.
     """
     try:
         target = float(clip_len)
     except (TypeError, ValueError):
         target = 45.0
     target = max(15.0, min(180.0, target))
+    if has_music:
+        target = min(target, MAX_MUSIC_CLIP_DURATION)
     min_duration = max(20, int(round(target * 2 / 3)))
     max_duration = max(60, int(round(target * 4 / 3)))
+    if has_music:
+        max_duration = min(max_duration, int(MAX_MUSIC_CLIP_DURATION))
+        min_duration = min(min_duration, max_duration)
     return min_duration, max(min_duration, max_duration)
 
 
@@ -400,9 +417,32 @@ def _find_moment_candidates(
     """
     candidates: list = []
     used_smart = False
+    music_active = _music_active(config)
     engine = str(getattr(config, "search_engine", "smart") or "smart").lower()
     batch_limit = int(getattr(config, "max_clips", None) or 0)
     count = min(config.ai_count, batch_limit) if batch_limit > 0 else config.ai_count
+
+    def _cap_candidates(items: list) -> list:
+        if not music_active:
+            return items
+        for cand in items:
+            start = float(getattr(cand, "start", 0.0))
+            end = float(getattr(cand, "end", start))
+            if end - start > MAX_MUSIC_CLIP_DURATION + 1e-6:
+                cand.end = round(start + MAX_MUSIC_CLIP_DURATION, 3)
+            parts = getattr(cand, "parts", None)
+            if isinstance(parts, dict):
+                bounds = parts.get("render_bounds")
+                if isinstance(bounds, (tuple, list)) and len(bounds) == 2:
+                    b_start = float(bounds[0])
+                    b_end = float(bounds[1])
+                    if b_end - b_start > MAX_MUSIC_CLIP_DURATION + 1e-6:
+                        parts["render_bounds"] = (
+                            b_start,
+                            round(b_start + MAX_MUSIC_CLIP_DURATION, 3),
+                        )
+        return items
+
     if engine == "ai":
         if cancel_event is not None and cancel_event.is_set():
             raise runtime.CancelledError("Умный поиск отменён пользователем")
@@ -418,14 +458,18 @@ def _find_moment_candidates(
             for item in sentences
         ]
         try:
-            min_duration, max_duration = _ai_clip_duration_bounds(config.clip_len)
-            result = ai_assistant.select_moments_with_ai(
-                segments,
-                num_clips=config.ai_count,
-                min_duration=min_duration,
-                max_duration=max_duration,
-                style="яркие вирусные моменты для Shorts/Reels",
+            min_duration, max_duration = _ai_clip_duration_bounds(
+                config.clip_len, has_music=music_active
             )
+            ai_kwargs: dict[str, Any] = {
+                "num_clips": config.ai_count,
+                "min_duration": min_duration,
+                "max_duration": max_duration,
+                "style": "яркие вирусные моменты для Shorts/Reels",
+            }
+            if music_active:
+                ai_kwargs["music"] = True
+            result = ai_assistant.select_moments_with_ai(segments, **ai_kwargs)
         except ai_assistant.AIAssistantError as exc:
             status = int(getattr(exc, "status", 0) or 0)
             log(f"[50%] AI-отбор не удался: {exc}")
@@ -446,6 +490,8 @@ def _find_moment_candidates(
         for idx, moment in enumerate(moments):
             start = float(moment["start"])
             end = float(moment["end"])
+            if music_active and end - start > MAX_MUSIC_CLIP_DURATION:
+                end = round(start + MAX_MUSIC_CLIP_DURATION, 3)
             text = " ".join(
                 w.text for w in words if w.start < end and w.end > start
             )[:1500]
@@ -471,11 +517,16 @@ def _find_moment_candidates(
             f"осталось {remaining} из {limit} запросов"
         )
         on_progress("Моменты найдены (AI)…", 0.6)
-        return candidates, True
+        return _cap_candidates(candidates), True
 
     target = max(15.0, min(120.0, float(config.clip_len)))
+    if music_active:
+        target = min(target, MAX_MUSIC_CLIP_DURATION)
     minimum = max(10.0, target * .45)
     maximum = target * 1.45
+    if music_active:
+        maximum = min(maximum, MAX_MUSIC_CLIP_DURATION)
+        minimum = min(minimum, maximum)
     fill_mode = getattr(config, "smart_fill_mode", "strict")
     if engine == "smart":
         log("[50%] Whisper завершён, освобождаю память…")
@@ -485,23 +536,24 @@ def _find_moment_candidates(
         try:
             from core import smart_cutter
 
-            candidates = smart_cutter.find_smart_clips(
-                words,
-                duration,
-                count=count,
-                min_len=minimum,
-                max_len=maximum,
-                target_len=target,
-                source_mode=config.source_mode,
-                smart_fill_mode=fill_mode,
-                media=video_path,
-                log=log,
-                progress=lambda frac: on_progress(
+            smart_kwargs: dict[str, Any] = {
+                "count": count,
+                "min_len": minimum,
+                "max_len": maximum,
+                "target_len": target,
+                "source_mode": config.source_mode,
+                "smart_fill_mode": fill_mode,
+                "media": video_path,
+                "log": log,
+                "progress": lambda frac: on_progress(
                     "Умный поиск моментов (E5)…",
                     0.5 + 0.1 * max(0.0, min(1.0, float(frac))),
                 ),
-                cancel_event=cancel_event,
-            )
+                "cancel_event": cancel_event,
+            }
+            if music_active:
+                smart_kwargs["music"] = True
+            candidates = smart_cutter.find_smart_clips(words, duration, **smart_kwargs)
             if candidates:
                 used_smart = True
                 on_progress("Моменты найдены (E5)…", 0.6)
@@ -514,12 +566,20 @@ def _find_moment_candidates(
 
     if not candidates:
         on_progress("Локальный автопоиск моментов…", 0.5)
-        candidates = local_analyze.find_local(
-            words, duration, count=count, media=video_path,
-            min_dur=minimum, max_dur=maximum, target_dur=target,
-            strict=engine == "smart" and fill_mode != "fill",
-            log=log, cancel_event=cancel_event)
-    return candidates, used_smart
+        local_kwargs: dict[str, Any] = {
+            "count": count,
+            "media": video_path,
+            "min_dur": minimum,
+            "max_dur": maximum,
+            "target_dur": target,
+            "strict": engine == "smart" and fill_mode != "fill",
+            "log": log,
+            "cancel_event": cancel_event,
+        }
+        if music_active:
+            local_kwargs["music"] = True
+        candidates = local_analyze.find_local(words, duration, **local_kwargs)
+    return _cap_candidates(candidates), used_smart
 
 
 def run_job(
@@ -814,6 +874,20 @@ def run_job(
     events = None
     words = None
     candidates = []
+    music_active = _music_active(config)
+    clip_len_eff = (
+        min(float(config.clip_len), MAX_MUSIC_CLIP_DURATION)
+        if music_active else float(config.clip_len)
+    )
+    movie_part_len_eff = (
+        min(float(config.movie_part_len), MAX_MUSIC_CLIP_DURATION)
+        if music_active else float(config.movie_part_len)
+    )
+    if music_active and (
+        float(config.movie_part_len) > MAX_MUSIC_CLIP_DURATION
+        or float(config.clip_len) > MAX_MUSIC_CLIP_DURATION
+    ):
+        log(f"Фоновая музыка активна: длительность клипа ограничена {MAX_MUSIC_CLIP_DURATION:.0f} с")
     is_movies = config.source_mode == "movies"
     is_movie_parts = is_movies and config.movie_split_mode == "parts"
     needs_transcribe = config.subs_enabled or ((not is_movie_parts) and config.mode in ("ai", "local"))
@@ -937,7 +1011,7 @@ def run_job(
             badge_on = bool(config.part_badge_enabled is True)
             parts = splitter.build_movie_parts(
                 duration,
-                part_len=config.movie_part_len,
+                part_len=movie_part_len_eff,
                 start_minute=config.movie_start_min,
                 start_part=start_num,
                 movie_title=movie_name,
@@ -959,7 +1033,7 @@ def run_job(
                 for i, p in enumerate(parts)
             ]
         elif config.mode == "duration":
-            segments = splitter.equal_segments(duration, config.clip_len)
+            segments = splitter.equal_segments(duration, clip_len_eff)
         elif config.mode == "timecodes":
             segments = splitter.parse_timecodes(config.timecodes)
             beyond = [s for s in segments if s.end > duration + 0.5]
@@ -969,7 +1043,7 @@ def run_job(
         elif config.mode == "loudness":
             log("Поиск пауз по громкости (silencedetect)…")
             segments = splitter.loudness_segments(
-                config.ffmpeg, config.ffprobe, video_path, config.clip_len)
+                config.ffmpeg, config.ffprobe, video_path, clip_len_eff)
         else:
             if not words:
                 raise ValueError("В видео не распознана речь — автопоиск невозможен, выберите нарезку по длине")
@@ -1029,6 +1103,17 @@ def run_job(
             ],
         )
     log(f"Длительность: {splitter.format_ts(duration)}, клипов: {len(segments)}")
+    if music_active:
+        limited_segments: list = []
+        for idx, seg in enumerate(segments):
+            if seg.duration > MAX_MUSIC_CLIP_DURATION + 1e-6:
+                seg = splitter.Segment(seg.start, round(seg.start + MAX_MUSIC_CLIP_DURATION, 3))
+                log(
+                    f"Клип {idx + 1}: фоновая музыка — длительность ограничена "
+                    f"{MAX_MUSIC_CLIP_DURATION:.0f} с"
+                )
+            limited_segments.append(seg)
+        segments = limited_segments
 
     def excerpt(seg) -> str:
         if not words:
@@ -1460,5 +1545,8 @@ def run_job(
         overlay_scale=config.overlay_scale,
         overlay_start=config.overlay_start,
         overlay_end=config.overlay_end,
+        music_file=getattr(config, "music_file", None),
+        music_volume=getattr(config, "music_volume", 0.25),
+        music_fade_out=getattr(config, "music_fade_out", True),
     )
     return JobResult(paths=results, metas=metas, temp_files=temp_files, duration=duration)

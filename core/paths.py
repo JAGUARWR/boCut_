@@ -26,6 +26,10 @@ RETENTION_EXTENSIONS = frozenset({
     ".mp4", ".mov", ".mkv", ".webm",
 })
 
+MUSIC_EXTENSIONS = frozenset({
+    ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac",
+})
+
 _WINDOWS_RESERVED_NAMES = frozenset({
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -363,6 +367,135 @@ def unique_retention_output_path(name: str | None, *, fallback: str = "retention
     return candidate
 
 
+# ------------------------------------------------------------- фоновая музыка
+def music_dir() -> Path:
+    """Постоянная папка пользовательских музыкальных треков DATA_DIR/music."""
+    folder = runtime.user_data_dir() / "music"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def validate_music_filename(filename: str) -> str:
+    """Проверяет, что имя трека — только basename с допустимым аудио-расширением."""
+    raw = str(filename or "").strip()
+    if not raw or raw in (".", "..") or any(ord(c) < 32 for c in raw):
+        raise ValueError("Некорректное имя музыкального файла.")
+    if "/" in raw or "\\" in raw or ":" in raw or ".." in raw or Path(raw).name != raw:
+        raise ValueError("Имя трека не должно содержать путь или '..'.")
+    suffix = Path(raw).suffix.lower()
+    if suffix not in MUSIC_EXTENSIONS:
+        allowed = ", ".join(sorted(MUSIC_EXTENSIONS))
+        raise ValueError(f"Неподдерживаемый формат аудио '{suffix or '?'}'. Разрешены: {allowed}")
+    return raw
+
+
+def resolve_music_path(name_or_path: str, *, must_exist: bool = True) -> Path | None:
+    """Безопасно находит трек в music_dir по имени (или существующий абсолютный путь)."""
+    raw = str(name_or_path or "").strip()
+    if not raw:
+        return None
+    suffix = Path(raw.replace("\\", "/")).suffix.lower()
+    if suffix not in MUSIC_EXTENSIONS:
+        return None
+    p = Path(raw)
+    base = music_dir().resolve()
+    try:
+        if p.is_absolute():
+            cand = p.resolve()
+            if cand.suffix.lower() not in MUSIC_EXTENSIONS:
+                return None
+            if must_exist and not cand.is_file():
+                return None
+            return cand if (not must_exist or cand.is_file()) else None
+        safe = validate_music_filename(raw)
+        cand = (base / safe).resolve()
+        if not cand.is_relative_to(base):
+            return None
+        if must_exist and not cand.is_file():
+            return None
+        return cand
+    except (OSError, ValueError):
+        return None
+
+
+def scan_music(ffprobe: str | None = None) -> list[dict]:
+    """Список загруженных музыкальных треков с длительностью (если доступен ffprobe)."""
+    folder = music_dir()
+    items: list[dict] = []
+    probe = ffprobe
+    if probe is None:
+        try:
+            probe = runtime.find_ffprobe()
+        except Exception:
+            probe = None
+    for p in sorted(folder.iterdir(), key=lambda x: x.name.lower()):
+        if not p.is_file() or p.suffix.lower() not in MUSIC_EXTENSIONS:
+            continue
+        try:
+            size = int(p.stat().st_size)
+        except OSError:
+            size = 0
+        duration = 0.0
+        if probe:
+            try:
+                from core import splitter
+                duration = round(float(splitter.probe_duration(probe, p)), 2)
+            except Exception:
+                duration = 0.0
+        items.append({
+            "name": p.name,
+            "ext": p.suffix.lower().lstrip("."),
+            "size": size,
+            "path": str(p),
+            "url": f"/api/music/{quote(p.name)}",
+            "duration": duration,
+        })
+    return items
+
+
+def save_uploaded_music_file(tmp_path: Path, original_name: str) -> Path:
+    """Атомарно переносит проверенный временный файл трека в music_dir."""
+    src = Path(tmp_path)
+    if not src.is_file() or src.stat().st_size <= 0:
+        raise ValueError("Пустой музыкальный файл")
+    raw_name = Path((original_name or "").replace("\\", "/")).name
+    suffix = Path(raw_name).suffix.lower()
+    if suffix not in MUSIC_EXTENSIONS:
+        allowed = ", ".join(sorted(MUSIC_EXTENSIONS))
+        raise ValueError(f"Неподдерживаемый формат аудио '{suffix or '?'}'. Разрешены: {allowed}")
+    stem = sanitize_windows_name(Path(raw_name).stem, max_len=80, fallback="music")
+    dest_dir = music_dir()
+    candidate = dest_dir / f"{stem}{suffix}"
+    n = 2
+    while candidate.exists():
+        candidate = dest_dir / f"{stem} ({n}){suffix}"
+        n += 1
+    tmp_dest = candidate.with_name(f".{candidate.name}.{os.getpid()}.upload.tmp")
+    try:
+        shutil.copy2(src, tmp_dest)
+        os.replace(tmp_dest, candidate)
+    finally:
+        tmp_dest.unlink(missing_ok=True)
+    return candidate
+
+
+def delete_music(filename: str) -> bool:
+    """Удаляет трек из music_dir; принимает только безопасное имя файла."""
+    try:
+        safe = validate_music_filename(filename)
+    except ValueError:
+        return False
+    base = music_dir().resolve()
+    cand = (base / safe).resolve()
+    try:
+        if cand.is_relative_to(base) and cand.is_file() and cand.suffix.lower() in MUSIC_EXTENSIONS:
+            cand.unlink()
+            return True
+    except OSError:
+        return False
+    return False
+
+
 def cleanup_retention_parts(out_path: Path | str) -> None:
     """Удаляет недописанные `.part`-файлы генератора рядом с итоговым роликом."""
     p = Path(out_path)
@@ -480,6 +613,13 @@ def projects_root_dir() -> Path:
     if runtime._data_mode():
         return runtime.default_storage_root() / "projects"
     return OUTPUT_DIR / "studio_projects"
+
+
+def horizontal_cache_dir() -> Path:
+    """Постоянный кэш скачанных видео и превью для горизонтальной нарезки 16:9."""
+    directory = runtime.user_data_dir() / "horizontal_cache"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
 def downloads_dir() -> Path:

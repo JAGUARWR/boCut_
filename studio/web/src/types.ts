@@ -140,6 +140,9 @@ export interface StudioConfig {
   randomize_style_per_clip?: boolean;
   uniquify_mode?: "off" | "light" | "light_no_zoom";
   audio_stream_index?: number | null;
+  music_file?: string | null;
+  music_volume?: number;
+  music_fade_out?: boolean;
   movie_autocrop?: boolean;
   movie_split_mode?: "highlights" | "parts";
   movie_part_len?: number;
@@ -469,9 +472,19 @@ export interface BannerAsset {
   is_video?: boolean;
 }
 
+export interface MusicTrack {
+  name: string;
+  ext?: string;
+  size: number;
+  path?: string;
+  url?: string;
+  duration?: number;
+}
+
 export interface AssetsInfo {
   banners: BannerAsset[];
   retentions?: RetentionVideoItem[];
+  music?: MusicTrack[];
   fonts: string[];
   accents: { name: string; hex: string }[];
   retention_presets?: RetentionPreset[];
