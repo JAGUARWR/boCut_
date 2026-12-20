@@ -61,6 +61,9 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   randomize_style_per_clip: false,
   uniquify_mode: "off",
   audio_stream_index: null,
+  music_file: null,
+  music_volume: 0.25,
+  music_fade_out: true,
   movie_autocrop: true,
   movie_split_mode: "parts",
   movie_part_len: 75,
@@ -361,8 +364,17 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     retentionVideos = ["ring_escape"];
   }
 
+  const rawMusicFile =
+    typeof merged.music_file === "string" && merged.music_file.trim()
+      ? merged.music_file.trim()
+      : null;
+  const clipLen = safeNum(merged.clip_len, 45);
+  const moviePartLen = safeNum(merged.movie_part_len, 75);
   return {
     ...merged,
+    music_file: rawMusicFile,
+    music_volume: Math.max(0.05, Math.min(1, safeNum(merged.music_volume, 0.25))),
+    music_fade_out: merged.music_fade_out !== false,
     range_start:
       typeof merged.range_start === "string"
         ? merged.range_start
@@ -375,7 +387,7 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
         : merged.range_end == null
           ? ""
           : String(merged.range_end),
-    clip_len: safeNum(merged.clip_len, 45),
+    clip_len: rawMusicFile ? Math.min(clipLen, 59) : clipLen,
     ai_count: Math.max(1, Math.min(50, Math.round(safeNum(merged.ai_count, 5)))),
     cam_pct: safeNum(merged.cam_pct, 35),
     webcam_region: [
@@ -399,7 +411,7 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
       src.subtitle_y_pct == null
         ? null
         : Math.max(10, Math.min(92, safeNum(src.subtitle_y_pct, 78))),
-    movie_part_len: safeNum(merged.movie_part_len, 75),
+    movie_part_len: rawMusicFile ? Math.min(moviePartLen, 59) : moviePartLen,
     movie_start_min: safeNum(merged.movie_start_min, 0),
     movie_start_part: safeNum(merged.movie_start_part, 1),
     part_badge_y: safeNum(merged.part_badge_y, 140),

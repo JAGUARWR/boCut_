@@ -31,6 +31,8 @@ from core.splitter import Segment, format_ts
 from utils.system_check import run_hidden
 
 WIDTH, HEIGHT = 1080, 1920
+MAX_MUSIC_CLIP_DURATION = 59.0
+MUSIC_FADE_OUT_SEC = 1.5
 _logger = logging.getLogger("core.processor")
 _OVERLAY_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 # Единый FPS для всех веток filter_complex: рассинхрон FPS/PTS между
@@ -1385,6 +1387,24 @@ def _timeline_plan(plan: uniquifier.UniquifyPlan | None, pause: float) -> uniqui
     return plan
 
 
+def music_max_source_duration(speed: float = 1.0, pause_duration: float = 0.0) -> float:
+    """Максимальная длина исходного отрезка с музыкой, чтобы итог был строго <= 59 с.
+
+    Учитывает замедление уникализации (speed < 1.0) и паузу-баннер, которая
+    вставляется в таймлайн до применения скорости.
+    """
+    sp = max(0.01, float(speed or 1.0))
+    pause = max(0.0, float(pause_duration or 0.0))
+    return max(0.2, MAX_MUSIC_CLIP_DURATION * sp - pause - 0.02)
+
+
+def _music_fade_filter(duration: float) -> str:
+    dur = max(0.2, float(duration))
+    fade_d = min(MUSIC_FADE_OUT_SEC, dur)
+    fade_start = max(0.0, dur - fade_d)
+    return f",afade=t=out:st={fade_start:.3f}:d={fade_d:.3f}"
+
+
 def build_command(
     ffmpeg: str,
     input_path,
@@ -1421,7 +1441,45 @@ def build_command(
     overlay_start: float | None = None,
     overlay_end: float | None = None,
     has_audio: bool = True,
+    music_file: str | None = None,
+    music_volume: float = 0.25,
+    music_fade_out: bool = True,
 ) -> list[str]:
+    ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
+    if not Path(ffprobe).is_file():
+        ffprobe = shutil.which("ffprobe") or "ffprobe"
+
+    music_name = str(music_file or "").strip()
+    music_path = paths.resolve_music_path(music_name, must_exist=False) if music_name else None
+    music_active = music_path is not None
+    music_vol = max(0.05, min(1.0, float(music_volume if music_volume is not None else 0.25)))
+    music_fade = bool(music_fade_out)
+
+    plan = uniquify_plan
+    if plan is None and uniquifier.normalize_mode(uniquify_mode) != "off":
+        plan = uniquifier.make_plan(uniquify_mode, segment.duration)
+    banner_dur = _pause_duration(banner, timed_plan)
+    pause_mode = banner_dur > 0
+    if music_active:
+        speed = plan.speed if plan is not None and plan.active else 1.0
+        max_source = music_max_source_duration(speed, banner_dur if pause_mode else 0.0)
+        if segment.duration > max_source + 1e-6:
+            segment = Segment(segment.start, round(segment.start + max_source, 3))
+            if plan is not None and plan.active:
+                plan = replace(plan, source_duration=segment.duration)
+    plan = _timeline_plan(plan, banner_dur)
+    uniq_af = uniquifier.audio_filters(plan)
+
+    base_duration = segment.duration
+    out_duration = base_duration + banner_dur
+    if plan is not None and plan.active:
+        trimmed = max(0.1, out_duration - plan.trim_start - plan.trim_end)
+        # trim/atrim уже точно ограничивают потоки. Выходной -t должен быть
+        # в шкале после setpts= PTS/speed, иначе замедленный клип обрежется.
+        out_duration = trimmed / max(0.01, plan.speed) + 0.05
+    if music_active:
+        out_duration = min(out_duration, MAX_MUSIC_CLIP_DURATION)
+
     args = [
         ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
         # -ss/-t ДО -i: быстрый seek по ключевым кадрам, читается только нужный кусок.
@@ -1429,17 +1487,6 @@ def build_command(
         "-t", f"{segment.duration:.3f}",
         "-i", str(input_path),
     ]
-    ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
-    if not Path(ffprobe).is_file():
-        ffprobe = shutil.which("ffprobe") or "ffprobe"
-
-    plan = uniquify_plan
-    if plan is None and uniquifier.normalize_mode(uniquify_mode) != "off":
-        plan = uniquifier.make_plan(uniquify_mode, segment.duration)
-    banner_dur = _pause_duration(banner, timed_plan)
-    pause_mode = banner_dur > 0
-    plan = _timeline_plan(plan, banner_dur)
-    uniq_af = uniquifier.audio_filters(plan)
 
     next_idx = 1
     ret_idx = 1
@@ -1477,6 +1524,12 @@ def build_command(
         overlay_idx = next_idx
         overlay_path = candidate
         args += ["-i", str(candidate)]
+        next_idx += 1
+
+    music_idx: int | None = None
+    if music_active and music_path is not None:
+        music_idx = next_idx
+        args += ["-stream_loop", "-1", "-i", str(music_path)]
         next_idx += 1
 
     resolved_key_color = None
@@ -1530,11 +1583,16 @@ def build_command(
 
     # Цензура, пауза и озвучка заданы в исходных секундах. Меняем темп
     # только после сборки дорожки, синхронно с общей видеодорожкой.
-    audio_out = f",{uniq_af}[a_out]" if uniq_af else "[a_out]"
+    if music_active:
+        audio_out = f",{uniq_af}[a_main_pre]" if uniq_af else "[a_main_pre]"
+    else:
+        audio_out = f",{uniq_af}[a_out]" if uniq_af else "[a_out]"
 
     if has_censor:
         cens_out = "[a_cens]" if (mix_audio or pause_mode) else audio_out
         graph += ";" + censor_audio_graph(f"[{a_spec}]{_main_audio_filter()}", cens_out, cens_list, segment.duration)
+    if music_active and source_has_audio and not has_censor and not pause_mode and not mix_audio:
+        graph += f";[{a_spec}]{_main_audio_filter()}{audio_out}"
     if pause_mode and timed_plan is not None:
         t_insert = max(0.05, float(timed_plan[0]))
         if has_censor:
@@ -1596,11 +1654,30 @@ def build_command(
             f";[a_duck][a_del]amix=inputs=2:duration=first:dropout_transition=0:"
             f"normalize=0,alimiter=limit=0.95{audio_out}"
         )
+    if music_active and music_idx is not None:
+        music_chain = (
+            f"[{music_idx}:a]aresample=48000,"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"atrim=0:{out_duration:.3f},asetpts=PTS-STARTPTS,"
+            f"volume={music_vol:.3f}"
+        )
+        if music_fade:
+            music_chain += _music_fade_filter(out_duration)
+        has_main_audio = bool(source_has_audio or mix_audio or pause_mode or has_censor)
+        if has_main_audio:
+            graph += f";{music_chain}[a_music]"
+            graph += (
+                ";[a_main_pre][a_music]amix=inputs=2:duration=first:"
+                "dropout_transition=2:normalize=0,alimiter=limit=0.95[a_out]"
+            )
+        else:
+            # Немой исходник: музыка становится основной аудиодорожкой клипа.
+            graph += f";{music_chain}[a_out]"
     args += [
         "-filter_complex", graph,
         "-map", "[vout]",
     ]
-    mapped_audio_label = bool(mix_audio or has_censor or pause_mode)
+    mapped_audio_label = bool(music_active or mix_audio or has_censor or pause_mode)
     if mapped_audio_label:
         args += ["-map", "[a_out]"]
     elif source_has_audio:
@@ -1630,13 +1707,6 @@ def build_command(
     plain_af = f"{plain_af},{_async_audio}" if plain_af else _async_audio
     if source_has_audio and not mapped_audio_label:
         args += ["-af", plain_af]
-    base_duration = segment.duration
-    out_duration = base_duration + banner_dur
-    if plan is not None and plan.active:
-        trimmed = max(0.1, out_duration - plan.trim_start - plan.trim_end)
-        # trim/atrim уже точно ограничивают потоки. Выходной -t должен быть
-        # в шкале после setpts= PTS/speed, иначе замедленный клип обрежется.
-        out_duration = trimmed / max(0.01, plan.speed) + 0.05
     args += uniquifier.metadata_args(plan)
     args += [
         "-pix_fmt", "yuv420p",
@@ -1946,6 +2016,9 @@ def render_clips(
     overlay_start: float | None = None,
     overlay_end: float | None = None,
     has_audio: bool | None = None,
+    music_file: str | None = None,
+    music_volume: float = 0.25,
+    music_fade_out: bool = True,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -2151,6 +2224,19 @@ def render_clips(
             plan_i = plans[index]
             if plan_i is None:
                 banner_i = None  # вставка не помещается по правилам партнёрки
+        render_segment = segment
+        if music_file:
+            music_pause = _pause_duration(banner_i, plan_i)
+            music_speed = uniq_plan.speed if uniq_plan is not None and uniq_plan.active else 1.0
+            music_limit = music_max_source_duration(music_speed, music_pause)
+            if segment.duration > music_limit + 1e-6:
+                render_segment = Segment(segment.start, round(segment.start + music_limit, 3))
+                if uniq_plan is not None and uniq_plan.active:
+                    uniq_plan = replace(uniq_plan, source_duration=render_segment.duration)
+                log(
+                    f"Клип {index + 1}: фоновая музыка — длительность ограничена до "
+                    f"{music_limit:.1f} с (итог не больше {MAX_MUSIC_CLIP_DURATION:.0f} с)"
+                )
         # Staged-файл рядом с выходом: при сбое старый MP4 остаётся доступен.
         # Отменённый воркер ещё может удалять свой файл при старте повторного рендера.
         staged = out_dir / f".staged_{index + 1:03d}_{uuid.uuid4().hex[:10]}.mp4"
@@ -2186,7 +2272,7 @@ def render_clips(
                 if mode_i == "full_retention" and clip_ret_video is None:
                     log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
                 cmd = build_command(
-                    ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
+                    ffmpeg, source, render_segment, staged, mode_i, enc_name, banner_i,
                     subtitles=safe_sub,
                     audio_filter=audio_filter, fonts_dir=safe_fonts, crop_path=path_i,
                     split=split, timed_plan=plan_i, banner_has_audio=banner_has_audio,
@@ -2206,9 +2292,12 @@ def render_clips(
                     overlay_start=overlay_start,
                     overlay_end=overlay_end,
                     has_audio=source_has_audio,
+                    music_file=music_file,
+                    music_volume=music_volume,
+                    music_fade_out=music_fade_out,
                 )
                 renderer.render_clip(
-                    cmd, segment.duration, progress=clip_progress,
+                    cmd, render_segment.duration, progress=clip_progress,
                     cancel_event=cancel_event, below_normal=below_normal,
                 )
                 if not staged.is_file() or staged.stat().st_size < 10000:

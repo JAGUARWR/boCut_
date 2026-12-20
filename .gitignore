@@ -48,6 +48,7 @@ desktop.dist/
 AGENT_REPORT.txt
 FIX_REPORT_*.txt
 horizontal_cache/
+music/
 runtime_rules.cache.json
 
 # Studio web: зависимости игнорируем, собранный dist РАЗРЕШЁН (установка без Node.js)

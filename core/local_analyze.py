@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import moment_quality, runtime
-from core.processor import CancelledError
+from core.processor import MAX_MUSIC_CLIP_DURATION, CancelledError
 from core.splitter import Segment
 from core.transcriber import Word
 
@@ -581,9 +581,16 @@ def find_local(
     cancel_event=None,
     *,
     strict: bool = False,
+    music: bool = False,
+    music_file: str | None = None,
 ) -> list[Candidate]:
     """Local search returns sentence edges, with non-overlapping handles for rendering."""
     log = log or (lambda _msg: None)
+    music_active = bool(music or str(music_file or "").strip())
+    if music_active:
+        min_dur = min(float(min_dur), MAX_MUSIC_CLIP_DURATION)
+        max_dur = max(min_dur, min(float(max_dur), MAX_MUSIC_CLIP_DURATION))
+        target_dur = min(max_dur, max(min_dur, min(float(target_dur), MAX_MUSIC_CLIP_DURATION)))
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Поиск моментов отменён")
     sents = build_sentences(words)
@@ -605,11 +612,21 @@ def find_local(
     for window in picked:
         i, j = window.i, window.j
         text = " ".join(line.text for line in lines[i:j + 1])
-        parts = {**window.parts, "engine": "fast", "render_bounds": padded_edges(lines, i, j, duration)}
+        c_start = round(lines[i].start, 3)
+        c_end = round(lines[j].end, 3)
+        render_bounds = padded_edges(lines, i, j, duration)
+        if music_active:
+            limit = MAX_MUSIC_CLIP_DURATION
+            if c_end - c_start > limit + 1e-6:
+                c_end = round(c_start + limit, 3)
+            b_start, b_end = render_bounds
+            if b_end - b_start > limit + 1e-6:
+                render_bounds = (b_start, round(b_start + limit, 3))
+        parts = {**window.parts, "engine": "fast", "render_bounds": render_bounds}
         # Keep fixed-window diagnostics available to callers of the old API.
         _, legacy = score_window(sents[i:j + 1], *(energy or ([], -30.0)))
         parts = {**legacy, **parts}
-        out.append(Candidate(round(lines[i].start, 3), round(lines[j].end, 3), round(window.score, 2),
+        out.append(Candidate(c_start, c_end, round(window.score, 2),
                              parts, _make_title(sents[i:j + 1]), text, extract_hook_text_heuristic(text)))
     log(f"Локальный скоринг: {len(out)} кандидат(ов) из {total} окон")
     return out

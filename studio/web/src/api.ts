@@ -5,6 +5,7 @@ import type {
   AssetsInfo,
   AudioTrackInfo,
   BannerAsset,
+  MusicTrack,
   BatchReelsJob,
   BatchRerenderStatus,
   BlockingJobInfo,
@@ -266,6 +267,27 @@ export const api = {
       body: JSON.stringify({ source }),
     }),
   listBanners: () => req<{ banners: BannerAsset[]; folder: string }>("/api/banners"),
+  listMusic: () => req<{ music: MusicTrack[]; items?: MusicTrack[]; folder: string }>("/api/music"),
+  uploadMusic: async (file: File) => {
+    await initSession();
+    const fd = new FormData();
+    fd.append("file", file);
+    const resp = await fetch("/api/music/upload", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: authHeaders(),
+      body: fd,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new ApiError(data.detail || `Ошибка загрузки (${resp.status})`, data.code);
+    }
+    return data as { ok: boolean; uploaded: MusicTrack; music: MusicTrack[]; items?: MusicTrack[] };
+  },
+  deleteMusic: (filename: string) =>
+    req<{ ok: boolean; deleted?: boolean; music: MusicTrack[]; items?: MusicTrack[] }>(
+      "/api/music/" + encodeURIComponent(filename), { method: "DELETE" },
+    ),
   uploadBanner: async (file: File) => {
     await initSession();
     const fd = new FormData();

@@ -50,6 +50,7 @@ from core import (
 from core import (
     updater as core_updater,
 )
+from core.processor import MAX_MUSIC_CLIP_DURATION
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
 from studio.server import horizontal, live_capture, scheduler, streamers
@@ -75,6 +76,7 @@ MAX_OVERLAY_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_BANNER_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_RETENTION_UPLOAD_BYTES = 500 * 1024 * 1024
 MAX_COOKIES_UPLOAD_BYTES = 2 * 1024 * 1024
+MAX_MUSIC_UPLOAD_BYTES = 100 * 1024 * 1024
 OVERLAY_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 IMAGE_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 VIDEO_UPLOAD_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
@@ -214,12 +216,33 @@ def _validate_video_upload(path: Path) -> None:
         raise ValueError("Файл не является корректным видео (видеопоток не найден).")
 
 
+def _validate_audio_upload(path: Path) -> None:
+    try:
+        sysinfo = check_system()
+        ffprobe = str(sysinfo.ffprobe)
+        proc = run_hidden(
+            [
+                ffprobe, "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+                str(path),
+            ],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=25.0,
+        )
+    except Exception as exc:
+        raise ValueError(f"Не удалось проверить аудио через ffprobe: {exc}") from exc
+    if proc.returncode != 0 or "audio" not in (proc.stdout or "").lower():
+        raise ValueError("Файл не содержит аудиопоток (это не музыкальный трек).")
+
+
 def _validate_uploaded_content(path: Path, suffix: str) -> None:
     suffix = suffix.lower()
     if suffix in IMAGE_UPLOAD_SUFFIXES:
         _validate_image_upload(path)
     elif suffix in VIDEO_UPLOAD_SUFFIXES:
         _validate_video_upload(path)
+    elif suffix in paths.MUSIC_EXTENSIONS:
+        _validate_audio_upload(path)
     else:
         raise ValueError(f"Неподдерживаемый тип файла: {suffix or '?'}")
 
@@ -1143,7 +1166,9 @@ def create_app(
         ov = dict(clip.get("overrides") or {})
         if extra_overrides:
             for k, v in extra_overrides.items():
-                if v is not None or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end"):
+                if v is not None or k in (
+                    "subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end", "music_file"
+                ):
                     ov[k] = v
         return merge_studio_config(base, ov)
 
@@ -1742,6 +1767,15 @@ def create_app(
         new_end = min(new_end, max_limit)
         if new_end - new_start < 1.0:
             raise HTTPException(status_code=400, detail="Длительность клипа должна быть не меньше 1 секунды")
+        try:
+            effective_cfg = _effective_clip_config(clip, proj, overrides or {})
+            if (
+                str(effective_cfg.get("music_file") or "").strip()
+                and new_end - new_start > MAX_MUSIC_CLIP_DURATION + 1e-6
+            ):
+                new_end = round(new_start + MAX_MUSIC_CLIP_DURATION, 3)
+        except Exception:
+            pass
 
         fields: dict[str, Any] = {
             "start_sec": round(new_start, 3),
@@ -2763,11 +2797,74 @@ def create_app(
         res = source_cache.clear_source_cache(active_keys=active_keys if isinstance(active_keys, set) else set())
         return {"ok": True, **res, "stats": source_cache.get_cache_stats()}
 
+    @app.get("/api/music")
+    def list_music() -> dict:
+        items = paths.scan_music()
+        return {"music": items, "items": items, "folder": str(paths.music_dir())}
+
+    @app.post("/api/music/upload")
+    async def upload_music(file: UploadFile = File(...)) -> dict:
+        original_name = file.filename or "track.mp3"
+        suffix = Path(original_name.replace("\\", "/")).suffix.lower()
+        if suffix not in paths.MUSIC_EXTENSIONS:
+            allowed = ", ".join(sorted(paths.MUSIC_EXTENSIONS))
+            raise HTTPException(
+                status_code=400,
+                detail=f"Недопустимый формат аудио '{suffix or '?'}'. Допустимо: {allowed}",
+            )
+        tmp_path, _total = await _stream_upload_to_temp(
+            file, MAX_MUSIC_UPLOAD_BYTES, prefix="music_"
+        )
+        try:
+            try:
+                _validate_uploaded_content(tmp_path, suffix)
+                saved = paths.save_uploaded_music_file(tmp_path, original_name)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        items = paths.scan_music()
+        uploaded = next((m for m in items if m["name"] == saved.name), {
+            "name": saved.name,
+            "ext": saved.suffix.lower().lstrip("."),
+            "size": saved.stat().st_size if saved.is_file() else _total,
+            "path": str(saved),
+            "url": f"/api/music/{saved.name}",
+            "duration": 0.0,
+        })
+        return {"ok": True, "uploaded": uploaded, "music": items, "items": items}
+
+    @app.delete("/api/music/{filename:path}")
+    def remove_music(filename: str) -> dict:
+        try:
+            safe_name = paths.validate_music_filename(filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not paths.delete_music(safe_name):
+            raise HTTPException(status_code=404, detail="Музыкальный трек не найден")
+        items = paths.scan_music()
+        return {"ok": True, "deleted": True, "music": items, "items": items}
+
+    @app.get("/api/music/{filename:path}")
+    def media_music(filename: str):
+        import mimetypes
+
+        try:
+            safe_name = paths.validate_music_filename(filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        p = paths.resolve_music_path(safe_name, must_exist=True)
+        if p is None:
+            raise HTTPException(status_code=404, detail="Музыкальный трек не найден")
+        media_type, _ = mimetypes.guess_type(str(p))
+        return FileResponse(p, media_type=media_type or "application/octet-stream")
+
     @app.get("/api/assets")
     def list_assets() -> dict:
         return {
             "banners": paths.scan_banners(),
             "retentions": paths.scan_retentions(),
+            "music": paths.scan_music(),
             "fonts": list(SUBTITLE_FONTS),
             "accents": [{"name": k, "hex": f"#{v}"} for k, v in KARAOKE_ACCENTS.items()],
             "retention_presets": retention_bg.list_retention_presets(),

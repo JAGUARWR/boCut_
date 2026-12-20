@@ -22,7 +22,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { api } from "../api";
-import type { AssetsInfo, Preset, RetentionVideoItem, StudioConfig } from "../types";
+import type { AssetsInfo, MusicTrack, Preset, RetentionVideoItem, StudioConfig } from "../types";
 import {
   EMPTY_RETENTION,
   cropModeLabel,
@@ -31,11 +31,13 @@ import {
   normalizeStudioConfig,
   retentionPatchFromPreset,
   retentionSummary,
+  safeNum,
   uniquifyLabel,
 } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
+import { MusicControls } from "./MusicControls";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 import { ColorPalettePicker } from "./ColorPalettePicker";
 import { rangeSummary, validateTimeRange } from "../utils/timeRange";
@@ -59,6 +61,7 @@ interface Props {
   onUploadBanner: (file: File) => Promise<string | void>;
   onSavePreset: (name: string, config: StudioConfig) => Promise<Preset | void>;
   onLaunch: (config: StudioConfig) => Promise<void>;
+  onMusicUpdated?: (items: MusicTrack[]) => void;
 }
 
 type WizardStep = "frame" | "retention" | "subs" | "slicing" | "uniquify";
@@ -128,6 +131,7 @@ export const SetupWizardModal: React.FC<Props> = ({
   onUploadBanner,
   onSavePreset,
   onLaunch,
+  onMusicUpdated,
 }) => {
   const isRerender = mode === "rerender";
   const visibleSteps = isRerender ? STEPS.filter((s) => s.id !== "slicing") : STEPS;
@@ -151,6 +155,10 @@ export const SetupWizardModal: React.FC<Props> = ({
   useEffect(() => {
     if (!open) return;
     const norm = normalizeStudioConfig(initialConfig);
+    if (norm.music_file) {
+      norm.clip_len = Math.min(safeNum(norm.clip_len, 45), 59);
+      norm.movie_part_len = Math.min(safeNum(norm.movie_part_len, 75), 59);
+    }
     const isMovies = norm.source_mode === "movies";
     setDraft(
       isMovies
@@ -225,6 +233,14 @@ export const SetupWizardModal: React.FC<Props> = ({
   const patch = (p: Partial<StudioConfig>) => {
     setDraft((prev) => {
       const next = { ...prev, ...p };
+      const musicActive =
+        p.music_file !== undefined ? Boolean(p.music_file) : Boolean(prev.music_file);
+      if (musicActive) {
+        const clipValue = safeNum(next.clip_len, 45);
+        if (clipValue > 59) next.clip_len = 59;
+        const partValue = safeNum(next.movie_part_len, 75);
+        if (partValue > 59) next.movie_part_len = 59;
+      }
       if (p.source_mode === "movies") {
         if (next.crop_mode === "split" || next.crop_mode === "webcam_retention" || next.crop_mode === "webcam_blur") {
           next.crop_mode = "blur";
@@ -288,6 +304,10 @@ export const SetupWizardModal: React.FC<Props> = ({
       // Пресет без uniquify_mode не должен сбрасывать текущий выбор.
       uniquify_mode: preset.config.uniquify_mode ?? draft.uniquify_mode,
     });
+    if (next.music_file) {
+      next.clip_len = Math.min(safeNum(next.clip_len, 45), 59);
+      next.movie_part_len = Math.min(safeNum(next.movie_part_len, 75), 59);
+    }
     setDraft(
       next.source_mode === "movies"
         ? next
@@ -321,8 +341,12 @@ export const SetupWizardModal: React.FC<Props> = ({
     setLaunching(true);
     try {
       const payload: StudioConfig = { ...draft };
+      if (payload.music_file) {
+        payload.clip_len = Math.min(safeNum(payload.clip_len, 45), 59);
+        payload.movie_part_len = Math.min(safeNum(payload.movie_part_len, 75), 59);
+      }
       if (payload.source_mode === "movies" && (payload.movie_split_mode || "parts") === "parts") {
-        const partLen = Math.max(20, Math.min(300, Number(payload.movie_part_len) || 75));
+        const partLen = Math.max(20, Math.min(payload.music_file ? 59 : 300, Number(payload.movie_part_len) || 75));
         payload.movie_split_mode = "parts";
         payload.movie_part_len = partLen;
         payload.clip_len = partLen;
@@ -1236,12 +1260,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                         <input
                           type="number"
                           min={20}
-                          max={300}
+                          max={draft.music_file ? 59 : 300}
                           value={draft.movie_part_len ?? 75}
                           onChange={(e) => {
                             const raw = Number(e.target.value);
                             if (Number.isFinite(raw) && raw > 0) {
-                              patch({ movie_part_len: raw, clip_len: raw });
+                              const limited = draft.music_file ? Math.min(raw, 59) : raw;
+                              patch({ movie_part_len: limited, clip_len: limited });
                             }
                           }}
                           className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6] tabular-nums"
@@ -1437,9 +1462,9 @@ export const SetupWizardModal: React.FC<Props> = ({
                             <input
                               type="range"
                               min={15}
-                              max={120}
+                              max={draft.music_file ? 59 : 120}
                               step={5}
-                              value={draft.clip_len}
+                              value={Math.min(draft.clip_len, draft.music_file ? 59 : 120)}
                               onChange={(e) => patch({ clip_len: Number(e.target.value) })}
                               className="w-full"
                             />
@@ -1448,6 +1473,15 @@ export const SetupWizardModal: React.FC<Props> = ({
                       )}
                     </>
                   )}
+
+                  <MusicControls
+                    value={draft}
+                    fallback={draft}
+                    music={assets?.music}
+                    onChange={patch}
+                    onMusicUpdated={onMusicUpdated}
+                    onError={(message) => setLaunchError(message)}
+                  />
 
                   <div className="rounded-xl border border-white/[0.08] bg-[#09090B]">
                     <button

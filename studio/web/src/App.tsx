@@ -15,7 +15,7 @@ import { WebcamPickerModal } from "./components/WebcamPickerModal";
 import { useUpdateStatus } from "./hooks/useUpdateStatus";
 import { applyUiScale, isEditableTarget, loadUiScale, persistUiScale, stepUiScale } from "./utils/uiScale";
 import { WysiwygPreview } from "./components/WysiwygPreview";
-import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, RepairResult, StudioConfig } from "./types";
+import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, MusicTrack, Preset, Project, QueuedJobSummary, RepairResult, StudioConfig } from "./types";
 
 const ClipEditorModal = React.lazy(() => import("./components/ClipEditorModal").then(m => ({ default: m.ClipEditorModal })));
 const SetupWizardModal = React.lazy(() => import("./components/SetupWizardModal").then(m => ({ default: m.SetupWizardModal })));
@@ -85,6 +85,9 @@ const FALLBACK_CONFIG: StudioConfig = {
   overlay_scale: 0.65,
   overlay_start: null,
   overlay_end: null,
+  music_file: null,
+  music_volume: 0.25,
+  music_fade_out: true,
   banner_file: "",
   banner_mode: "loop",
   banner_y: 320,
@@ -364,6 +367,10 @@ export default function App() {
 
   const handleOpenBannersFolder = async () => {
     await api.openBannersFolder();
+  };
+
+  const handleMusicUpdated = (items: MusicTrack[]) => {
+    setAssets((prev) => (prev ? { ...prev, music: items } : prev));
   };
 
   const updateSource = (nextSource: string) => {
@@ -739,6 +746,10 @@ export default function App() {
         }}
         health={health}
         update={updater}
+        config={config}
+        assets={assets}
+        onConfigPatch={patchConfig}
+        onMusicUpdated={handleMusicUpdated}
       />
 
       {tab === "studio" && (
@@ -976,6 +987,7 @@ export default function App() {
                 handleOpenWebcamPicker();
               }}
               onUploadBanner={handleUploadBanner}
+              onMusicUpdated={handleMusicUpdated}
               onSavePreset={async (name, cfgToSave) => {
                 const res = await api.savePreset(name, cfgToSave);
                 setPresets(res.presets);
@@ -1125,6 +1137,7 @@ export default function App() {
               onRetentionsUpdated={(items) =>
                 setAssets((prev) => (prev ? { ...prev, retentions: items } : prev))
               }
+              onMusicUpdated={handleMusicUpdated}
             />
           </React.Suspense>
         )}
