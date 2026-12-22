@@ -62,7 +62,7 @@ export const SidebarConfig: React.FC<Props> = ({
             boCut Studio
           </div>
           <div className="text-[13px] text-[#A1A1AA] mt-1 tabular-nums leading-none">
-            v{health?.app_version || "1.7.9"}
+            v{health?.app_version || "1.8.0"}
           </div>
         </div>
       </div>
