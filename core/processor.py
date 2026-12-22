@@ -55,16 +55,6 @@ _FFMPEG_NOISE_MARKERS = (
     "libavcodec", "libavformat", "libswscale", "built with",
     "ffmpeg version", "stream mapping:", "last message repeated",
 )
-_FFMPEG_ERROR_MARKERS = (
-    "error", "invalid", "no space left", "cannot allocate", "out of memory",
-    "killed", "conversion failed", "permission denied", "not found",
-    "could not", "failed", "unable to", "unknown encoder", "muxer",
-    "av_interleaved_write_frame", "disk full", "cannot open", "no such file",
-    "stream specifier", "matches no streams", "cannot find a matching stream",
-    "output pad", "input pad", "unconnected", "filtergraph",
-)
-
-
 def ffmpeg_watchdog_reason(
     now: float,
     *,

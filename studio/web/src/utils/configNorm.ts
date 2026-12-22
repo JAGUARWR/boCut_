@@ -155,7 +155,7 @@ export const EMPTY_RETENTION: Pick<
   retention_videos: [],
 };
 
-export const CROP_MODE_LABELS: Record<string, string> = {
+const CROP_MODE_LABELS: Record<string, string> = {
   auto: "Умный кроп",
   blur: "Размытый фон",
   center: "Центр кадра",
@@ -227,7 +227,6 @@ export function retentionPatchFromPreset(
 }
 
 export const WEB_HEIGHT = 1920;
-export const WEB_WIDTH = 1080;
 export const WEBCAM_BLUR_FG_HEIGHT = 1200;
 export const WEBCAM_SAFE_GAP = 16;
 

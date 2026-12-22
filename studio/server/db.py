@@ -450,17 +450,6 @@ class StudioDB:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         return self._row_to_project(row) if row else None
 
-    def update_project_checkpoint(self, project_id: str, patch: dict) -> dict | None:
-        with self._tx() as conn:
-            row = conn.execute("SELECT checkpoint_json FROM projects WHERE id = ?", (project_id,)).fetchone()
-            if not row:
-                return None
-            cur = _loads(row["checkpoint_json"], {})
-            cur.update(patch)
-            conn.execute("UPDATE projects SET checkpoint_json = ? WHERE id = ?", (_dumps(cur), project_id))
-            updated = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-        return self._row_to_project(updated) if updated else None
-
     def delete_project(self, project_id: str) -> bool:
         with self._tx() as conn:
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))

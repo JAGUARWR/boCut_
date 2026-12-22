@@ -119,8 +119,6 @@ export default function App() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const [errorMsg, setErrorMsg] = useState("");
-  const [webcamLoading, setWebcamLoading] = useState(false);
-  const [webcamStatus, setWebcamStatus] = useState("");
   const [webcamFrameUrl, setWebcamFrameUrl] = useState<string | null>(null);
   const [webcamPickerOpen, setWebcamPickerOpen] = useState(false);
   const [publishTarget, setPublishTarget] = useState<Clip | null>(null);
@@ -396,7 +394,6 @@ export default function App() {
   const updateSource = (nextSource: string) => {
     setSource(nextSource);
     setWebcamFrameUrl(null);
-    setWebcamStatus("");
     if (config.webcam_locked || config.audio_stream_index != null) {
       patchConfig({ webcam_locked: false, audio_stream_index: null });
     }
@@ -615,40 +612,8 @@ export default function App() {
       ? activeProject.id
       : undefined;
 
-  const handleAutoWebcam = async () => {
-    if (!effectiveWebcamSource) {
-      setWebcamStatus("Сначала укажите видеофайл или ссылку.");
-      return;
-    }
-    setWebcamLoading(true);
-    setWebcamStatus("Ищу вебку (OpenCV)…");
-    try {
-      const res = await api.autoDetectWebcam(effectiveWebcamSource, undefined, effectiveProjectId);
-      if (res.frame_url) {
-        setWebcamFrameUrl(`${res.frame_url}?t=${Date.now()}`);
-      }
-      if (res.found && res.bbox) {
-        patchConfig({ webcam_region: res.bbox, webcam_locked: true });
-        const srcTxt = res.source === "local" ? "локально (OpenCV)" : "Qwen-VL";
-        setWebcamStatus(`Найдено (${srcTxt}): ${res.bbox.map((v) => v.toFixed(2)).join(", ")}`);
-      } else {
-        setWebcamStatus("Вебка не найдена автоматически — укажите её мышью на кадре.");
-        if (res.frame_url) {
-          setWebcamPickerOpen(true);
-        }
-      }
-    } catch (e) {
-      setWebcamStatus((e as Error).message);
-    } finally {
-      setWebcamLoading(false);
-    }
-  };
-
   const handleOpenWebcamPicker = () => {
-    if (!effectiveWebcamSource) {
-      setWebcamStatus("Сначала укажите видеофайл или ссылку.");
-      return;
-    }
+    if (!effectiveWebcamSource) return;
     setWebcamPickerOpen(true);
   };
 
@@ -843,7 +808,6 @@ export default function App() {
               }
             }}
             batchRerender={batchRerender}
-            assets={assets}
             presets={presets}
             onApplyPreset={(p) =>
               setConfig(
@@ -1090,7 +1054,6 @@ export default function App() {
           }
           patchConfig({ webcam_region: region, webcam_locked: true });
           if (frameUrl) setWebcamFrameUrl(frameUrl);
-          setWebcamStatus(`Вебка выбрана вручную: ${region.map((v) => v.toFixed(2)).join(", ")}`);
           setWebcamPickerOpen(false);
         }}
       />

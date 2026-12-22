@@ -9,7 +9,6 @@ import {
   RefreshCw,
   Rocket,
   Settings,
-  Sparkles,
   StopCircle,
   X,
 } from "lucide-react";

@@ -62,14 +62,6 @@ def _decode_output(raw: Any) -> str:
     return str(raw)
 
 
-def _safe_filename_part(text: str, fallback: str = "live") -> str:
-    try:
-        return paths.sanitize_windows_name(text, max_len=55, fallback=fallback)
-    except Exception:
-        cleaned = "".join(ch for ch in str(text or "") if ch not in '\\/:*?"<>|\r\n\t').strip()
-        return cleaned[:55] or fallback
-
-
 class LiveCaptureManager:
     """Управляет активными захватами эфиров и их финализацией."""
 
@@ -727,18 +719,6 @@ class LiveCaptureManager:
 
     def has_active(self) -> bool:
         return self.active_count() > 0
-
-    is_busy = has_active
-
-    def active_for_streamer(self, streamer_id: str) -> dict[str, Any] | None:
-        sid = str(streamer_id or "").strip()
-        if not sid:
-            return None
-        with self._lock:
-            for rec in self._captures.values():
-                if rec.get("status") in ACTIVE_STATUSES and str(rec.get("streamer_id") or "") == sid:
-                    return self._public(rec)
-        return None
 
     def stop_and_clip(self, capture_id: str, *, timeout: float = 20.0) -> dict[str, Any]:
         rec = self._get_raw(capture_id)

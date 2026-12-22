@@ -548,35 +548,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
 
   const hw = health?.hardware;
 
-  const renderSecret = (
-    value: string,
-    saved: boolean | undefined,
-    placeholder: string,
-    onChange: (v: string) => void,
-    onClear: () => void
-  ) => (
-    <div className="flex gap-1.5">
-      <input
-        type="password"
-        value={(value || "").includes("•") ? "" : value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={saved ? `Ключ сохранён (${value || "••••"}). Вставьте новый, чтобы заменить` : placeholder}
-        className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
-      />
-      {saved && (
-        <button
-          type="button"
-          disabled={saving}
-          onClick={onClear}
-          className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-300 hover:text-[#E57373]"
-          title="Очистить сохранённый ключ"
-        >
-          Очистить
-        </button>
-      )}
-    </div>
-  );
-
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#09090B]">
       <div className="max-w-4xl mx-auto space-y-4">

@@ -228,7 +228,7 @@ def lookup_cached_video(
         if not meta or not meta.get("is_full"):
             return None
         video_file = _find_video_file(entry_dir)
-        if video_file is None or video_file.name.endswith((".part", ".ytdl")):
+        if video_file is None:
             return None
 
         req_h = parse_quality_height(max_quality)

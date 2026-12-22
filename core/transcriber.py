@@ -96,17 +96,6 @@ def is_profane_ru(text: str) -> bool:
     return False
 
 
-def auto_censor_words(words: list[dict]) -> list[dict]:
-    """Помечает слова с матерными корнями флагом censored=True."""
-    out: list[dict] = []
-    for w in words:
-        item = dict(w)
-        if is_profane_ru(str(item.get("word") or "")):
-            item["censored"] = True
-        out.append(item)
-    return out
-
-
 _MODELS: dict = {}
 
 # Чанкованная транскрибация длинных VOD (фикс OOM на 4-часовых стримах).

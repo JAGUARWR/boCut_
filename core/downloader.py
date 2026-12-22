@@ -2998,18 +2998,6 @@ def _probe_video_source(url: str, log) -> dict:
             "fallback_image": fallback_image, "error": last_err}
 
 
-def _direct_video_info(url: str, log) -> tuple[str | None, str, float]:
-    """Прямой URL видеоформата, заголовки и длительность (сек) без загрузки."""
-    res = _probe_video_source(url, log)
-    return res["url"], res["headers"], res["duration"]
-
-
-def _direct_video_url(url: str, log) -> tuple[str | None, str]:
-    """Прямой URL видеоформата для покадрового чтения ffmpeg без загрузки."""
-    direct_url, headers, _ = _direct_video_info(url, log)
-    return direct_url, headers
-
-
 def grab_frame(
     source,
     t: float,

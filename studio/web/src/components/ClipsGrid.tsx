@@ -27,7 +27,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, isYoutubeAuthError } from "../api";
-import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
+import type { AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { cropModeLabel, retentionSummary } from "../utils/configNorm";
 import { rangeSummary } from "../utils/timeRange";
 import { HelpTip } from "./HelpTip";
@@ -85,7 +85,6 @@ interface Props {
   onOpenSettings?: () => void;
   aiEnabled?: boolean;
   batchRerender?: BatchRerenderStatus | null;
-  assets?: AssetsInfo | null;
   presets?: Preset[];
   onApplyPreset?: (preset: Preset) => void;
   onQuickStartPreset?: (preset: Preset) => void;
@@ -184,7 +183,6 @@ export const ClipsGrid: React.FC<Props> = ({
   onOpenSettings,
   aiEnabled = false,
   batchRerender,
-  assets,
   presets = [],
   onApplyPreset,
   onQuickStartPreset,
@@ -206,7 +204,6 @@ export const ClipsGrid: React.FC<Props> = ({
     project?.status === "transcribing" ||
     project?.status === "rendering";
   const isMovies = config.source_mode === "movies";
-  const isMovieParts = isMovies && (config.movie_split_mode || "parts") === "parts";
   const canResume =
     project?.status === "error" ||
     project?.status === "failed" ||

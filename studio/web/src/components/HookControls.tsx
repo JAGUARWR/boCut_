@@ -1,4 +1,3 @@
-import React from "react";
 import type { StudioConfig } from "../types";
 import { safeNum } from "../utils/configNorm";
 
