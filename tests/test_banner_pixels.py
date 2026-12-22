@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 
 from core import banner_utils, processor
 from core import horizontal_cutter as cutter
+from core.splitter import Segment
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 FFMPEG = str(TOOLS / "ffmpeg.exe")
@@ -58,6 +59,8 @@ class BannerPixels(unittest.TestCase):
             self.assertLess(rgb[1], 48, rgb)
 
     def test_preview_and_vertical_mp4(self):
+        raw = self.work / "blue.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=blue:s=180x320:r=30:d=0.4", "-c:v", "libx264", raw)
         for mode, color in (("black", "#000000"), ("black_screen", "#040404"),
                             ("green", "#00B140"), ("green", "#99FF00")):
             with self.subTest(mode=mode, color=color):
@@ -66,14 +69,31 @@ class BannerPixels(unittest.TestCase):
                 png = Image.open(io.BytesIO(preview))
                 self.assertEqual([png.getpixel((x, 40))[3] for x in (10, 80, 130)], [0, 255, 0])
                 banner = processor.BannerSettings(path=str(path), key_mode=mode, position="center", offset_y=0)
-                graph = processor.build_filter_complex(
-                    "center", banner, banner_key_color=banner_utils.detect_green_key_color(path, FFMPEG)
-                )
                 movie = self.work / "vertical.mp4"
-                ffmpeg("-f", "lavfi", "-i", "color=blue:s=180x320:r=30:d=0.3",
-                       *processor._banner_input_args(str(path), FFPROBE), "-filter_complex", graph,
-                       "-map", "[vout]", "-t", "0.3", "-c:v", "libx264", "-preset", "ultrafast", movie)
+                cmd = processor.build_command(
+                    FFMPEG, raw, Segment(0, 0.4), movie, "center", "libx264", banner=banner,
+                    has_audio=False, ffmpeg_preset="ultrafast",
+                )
+                subprocess.run(cmd, check=True, capture_output=True, timeout=30)
                 self.assert_composite(frame(movie, 0.1), 648)
+
+    def test_delayed_video_starts_from_first_frame(self):
+        raw, badge, movie = (self.work / name for name in ("source.mp4", "anim.mp4", "result.mp4"))
+        ffmpeg("-f", "lavfi", "-i", "color=blue:s=320x180:r=30:d=1.2", "-c:v", "libx264", raw)
+        # Red logo only in the first 0.2 s. A running but hidden overlay
+        # would have skipped it by the time the cue at 0.5 s arrives.
+        ffmpeg("-f", "lavfi", "-i", "color=0x99FF00:s=160x80:r=30:d=1.2",
+               "-vf", "drawbox=x=50:y=20:w=60:h=40:color=red:t=fill:enable='lt(t,0.2)'",
+               "-c:v", "libx264", badge)
+        spec = cutter.BannerSpec(badge, timing="custom", at_sec=0.5, position="center", chromakey=True)
+        cmd = cutter.banner_command(FFMPEG, raw, movie, spec, 1.2, has_audio=False,
+                                    banner_duration=0.5, banner_has_audio=False)
+        subprocess.run(cmd, check=True, capture_output=True, timeout=30)
+        for t in (0.3, 0.85):
+            self.assertGreater(frame(movie, t).getpixel((960, 540))[2], 220)
+        rgb = frame(movie, 0.55)
+        self.assertGreater(rgb.getpixel((960, 540))[0], 220)
+        self.assertGreater(rgb.getpixel((700, 540))[2], 220)
 
     def test_horizontal_export_pixels(self):
         raw = self.work / "source.mp4"

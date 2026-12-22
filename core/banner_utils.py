@@ -203,6 +203,7 @@ def render_banner_preview_png(
     ffprobe: str,
     *,
     bg_mode: str = "green",
+    key_color: str | None = None,
     similarity: float = 0.22,
     blend: float = 0.08,
     duration: float | None = None,
@@ -229,10 +230,11 @@ def render_banner_preview_png(
             seek_ts = max(0.1, round(dur * 0.35, 3))
             seek_args = ["-ss", f"{seek_ts:.3f}"]
 
-    key_color = detect_green_key_color(p, ffmpeg=ffmpeg) if mode == "green" else DEFAULT_GREEN_HEX
+    if mode == "green" and not key_color:
+        key_color = detect_green_key_color(p, ffmpeg=ffmpeg)
     key_filter = build_banner_key_filter(
         mode,
-        key_color=key_color,
+        key_color=key_color or DEFAULT_GREEN_HEX,
         similarity=similarity,
         blend=blend,
     )

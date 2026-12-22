@@ -178,6 +178,7 @@ export interface StudioConfig {
   banner_scale: number;
   banner_key_mode: "off" | "green" | "black";
   banner_bg_mode?: "none" | "green" | "black" | "black_screen";
+  banner_key_color?: string;
   banner_key_similarity?: number;
   banner_key_blend?: number;
   banner_pause_video?: boolean | null;

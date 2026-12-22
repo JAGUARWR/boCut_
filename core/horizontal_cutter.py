@@ -139,7 +139,10 @@ def resolve_banner_start(
         return total if pause_mode else max(0.0, total - bd)
     if spec.timing == "custom" and spec.at_sec is not None:
         start = max(0.0, float(spec.at_sec))
-        return min(start, total) if pause_mode else min(start, max(0.0, total - bd))
+        if pause_mode:
+            return min(start, total)
+        # Honour an explicit cue even if the banner has to end early.
+        return start if start < total - 1 / 30 else max(0.0, total - bd)
     if pause_mode:
         return max(0.0, min(total, total / 2.0))
     return max(0.0, total / 2.0 - bd / 2.0)

@@ -166,6 +166,7 @@ export const ClipLivePreview: React.FC<Props> = ({
   const bannerIsVideo = bannerAsset?.is_video ?? ["mp4", "webm", "mov", "mkv", "avi"].includes(bannerExt);
   const rawBgMode = config.banner_bg_mode || (config.banner_key_mode === "off" ? "none" : config.banner_key_mode) || "none";
   const bannerBgMode = (rawBgMode as string) === "off" ? "none" : rawBgMode;
+  const keyColor = bannerBgMode === "green" ? config.banner_key_color?.trim() || "" : "";
   const bannerSim = Number(config.banner_key_similarity ?? (bannerBgMode === "black" ? 0.12 : 0.20));
   const bannerBlend = Number(config.banner_key_blend ?? 0.08);
   const needsKeyPreview = bannerBgMode !== "none";
@@ -245,6 +246,7 @@ export const ClipLivePreview: React.FC<Props> = ({
     const timer = window.setTimeout(() => {
       const qs = new URLSearchParams({
         bg_mode: bannerBgMode,
+        key_color: keyColor,
         similarity: bannerSim.toFixed(3),
         blend: bannerBlend.toFixed(3),
       });
@@ -278,7 +280,7 @@ export const ClipLivePreview: React.FC<Props> = ({
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [bannerFileKey, needsKeyPreview, bannerIsVideo, keyCanvasFallback, bannerBgMode, bannerSim, bannerBlend]);
+  }, [bannerFileKey, needsKeyPreview, bannerIsVideo, keyCanvasFallback, bannerBgMode, keyColor, bannerSim, bannerBlend]);
 
   // Живая вырезка фона (зелёного/чёрного) для видео-баннеров на <canvas> без перезапуска видео
   useEffect(() => {
@@ -289,7 +291,10 @@ export const ClipLivePreview: React.FC<Props> = ({
     let rafId = 0;
     let stopped = false;
     let hasDrawnFrame = false;
-    let detectedKey: [number, number, number] | null = null;
+    const rgb = /^(?:#|0x)?([a-f0-9]{6})(?:[a-f0-9]{2})?$/i.exec(keyColor)?.[1];
+    const packed = parseInt(rgb || "00B140", 16);
+    let detectedKey: [number, number, number] | null = keyColor
+      ? [packed >> 16, (packed >> 8) & 255, packed & 255] : null;
 
     const fallbackTimer = window.setTimeout(() => {
       if (!stopped && !hasDrawnFrame) {
@@ -376,7 +381,7 @@ export const ClipLivePreview: React.FC<Props> = ({
       window.clearTimeout(fallbackTimer);
       window.cancelAnimationFrame(rafId);
     };
-  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, keyCanvasFallback]);
+  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, keyCanvasFallback, keyColor]);
 
   useEffect(() => {
     const video = keyVideoRef.current;
