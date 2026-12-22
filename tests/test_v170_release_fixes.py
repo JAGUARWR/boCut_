@@ -101,7 +101,7 @@ class TestBannerChromaRender(unittest.TestCase):
             graph = self._graph(mode)
             self.assertIn("colorkey=0x14C832:0.220:0.080", graph)
             self.assertIn("format=rgba,colorkey=0x14C832", graph)
-            self.assertIn("colorkey=0x14C832:0.220:0.080,format=rgba,fps=30,scale=", graph)
+            self.assertLess(graph.index("colorkey="), graph.index("premultiply=inplace=1,scale="))
             self.assertLess(graph.index("colorkey="), graph.index("[bn]"))
             self.assertIn("overlay=", graph)
 

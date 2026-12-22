@@ -484,6 +484,7 @@ class HorizontalExportReq(BaseModel):
     banner_scale: float | None = Field(default=None, ge=0.1, le=1.0)
     banner_position: Literal["bottom", "top", "center", "bottom_right", "bottom_left"] | None = None
     banner_chromakey: bool = False
+    banner_bg_mode: Literal["none", "green", "black", "black_screen"] | None = None
     banner_audio: bool = False
 
 
@@ -3757,6 +3758,7 @@ def create_app(
                 "banner_scale": req.banner_scale if req.banner_scale is not None else 0.35,
                 "banner_position": req.banner_position or "bottom",
                 "banner_chromakey": req.banner_chromakey,
+                "banner_bg_mode": req.banner_bg_mode,
                 "banner_audio": req.banner_audio,
             }
         try:

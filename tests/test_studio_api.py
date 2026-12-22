@@ -162,7 +162,7 @@ class TestStudioApi(unittest.TestCase):
         self.assertEqual(job_cfg.hook_y, 190)
 
         graph = processor.build_filter_complex("split", job_cfg.banner, split=job_cfg.split)
-        self.assertIn("overlay=x=(W-w)/2:y=(H-h)/2-500:format=auto", graph)
+        self.assertIn("overlay=x=(W-w)/2:y=(H-h)/2-500:format=rgb:alpha=straight", graph)
         self.assertIn("scale=810:-2", graph)
         self.assertIn("colorkey=", graph)
         self.assertIn("format=rgba,colorkey=", graph)

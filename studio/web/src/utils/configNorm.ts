@@ -381,9 +381,8 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
   const rawBannerMode = String(src.banner_mode ?? merged.banner_mode ?? "loop");
   const bannerMode: StudioConfig["banner_mode"] =
     rawBannerMode === "timed" ? "timed" : "loop";
-  const bannerBgMode = ["none", "green", "black"].includes(String(merged.banner_bg_mode))
-    ? merged.banner_bg_mode
-    : "none";
+  const bg = src.banner_bg_mode || src.banner_key_mode;
+  const bannerBgMode = bg === "green" || bg === "black" || bg === "black_screen" ? bg : "none";
   const hookBgStyle = ["dark_box", "none", "bar"].includes(String(merged.hook_bg_style))
     ? merged.hook_bg_style
     : "dark_box";

@@ -274,6 +274,7 @@ export const api = {
     banner_scale?: number;
     banner_position?: "bottom" | "top" | "center" | "bottom_right" | "bottom_left";
     banner_chromakey?: boolean;
+    banner_bg_mode?: "none" | "green" | "black" | "black_screen";
     banner_audio?: boolean;
   }) => req<HorizontalState>("/api/horizontal/export", { method: "POST", body: JSON.stringify(payload) }),
   horizontalStatus: (id: string) => req<HorizontalState>("/api/horizontal/jobs/" + encodeURIComponent(id)),

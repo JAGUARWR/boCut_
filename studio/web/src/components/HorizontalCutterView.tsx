@@ -225,7 +225,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   const [bannerDur, setBannerDur] = useState("5");
   const [bannerScale, setBannerScale] = useState("0.35");
   const [bannerPos, setBannerPos] = useState<"bottom" | "top" | "center" | "bottom_right" | "bottom_left">("bottom");
-  const [bannerChroma, setBannerChroma] = useState(false);
+  const [bannerBg, setBannerBg] = useState<"none" | "green" | "black" | "black_screen">("none");
   const [bannerAudio, setBannerAudio] = useState(false);
   const [bannerBusy, setBannerBusy] = useState(false);
   const [bannerMsg, setBannerMsg] = useState("");
@@ -479,7 +479,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
         banner_duration_sec: bannerDurationSec,
         banner_scale: bannerScaleValue,
         banner_position: bannerPos,
-        banner_chromakey: bannerChroma,
+        banner_bg_mode: bannerBg,
         banner_audio: bannerAudio,
       } : {}),
     }));
@@ -728,7 +728,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
                     onChange={e => setBannerScale(e.target.value)} />
                 </label>
                 <label>Место
-                  <select value={bannerPos} disabled={locked || !bannerFile || bannerMode === "midroll_pause"}
+                  <select value={bannerPos} disabled={locked || !bannerFile}
                     onChange={e => setBannerPos(e.target.value as "bottom" | "top" | "center" | "bottom_right" | "bottom_left")}>
                     <option value="bottom">Снизу</option>
                     <option value="top">Сверху</option>
@@ -739,10 +739,14 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
                 </label>
               </div>
               <div className="hc-banner-checks">
-                <label>
-                  <input type="checkbox" checked={bannerChroma} disabled={locked || !bannerFile || bannerMode === "midroll_pause"}
-                    onChange={e => setBannerChroma(e.target.checked)} />
-                  Убрать зелёный фон
+                <label>Фон
+                  <select aria-label="Фон баннера" value={bannerBg} disabled={locked || !bannerFile}
+                    onChange={e => setBannerBg(e.target.value as typeof bannerBg)}>
+                    <option value="none">Сохранить</option>
+                    <option value="green">Зелёный / салатовый</option>
+                    <option value="black">Чёрный</option>
+                    <option value="black_screen">Чёрный (свечение)</option>
+                  </select>
                 </label>
                 <label>
                   <input type="checkbox" checked={bannerAudio} disabled={locked || !bannerFile}

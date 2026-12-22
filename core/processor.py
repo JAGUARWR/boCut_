@@ -1095,7 +1095,7 @@ def build_filter_complex(
         )
         if key_filter:
             chain += f",{key_filter},format=rgba"
-        chain += f",fps={_RENDER_FPS},scale={banner_w}:-2,format=rgba"
+        chain += f",fps={_RENDER_FPS}," + banner_utils.scale_banner(f"{banner_w}:-2")
         if pause_mode and timed_plan is not None:
             _b_dur = max(0.2, float(timed_plan[1]) - float(timed_plan[0]))
             # Короткий GIF/видео-баннер клонирует последний кадр до конца паузы,
@@ -1124,13 +1124,13 @@ def build_filter_complex(
                 f"trim=0:{banner_dur:.3f},setpts=PTS-STARTPTS[v_freeze]"
             )
             parts.append(
-                f"[v_freeze][bn]overlay=x=(W-w)/2:y={y_expr}:format=auto:eof_action=pass:shortest=0,"
+                f"[v_freeze][bn]overlay=x=(W-w)/2:y={y_expr}:format=rgb:alpha=straight:eof_action=pass:shortest=0,"
                 f"trim=0:{banner_dur:.3f},setpts=PTS-STARTPTS[v_seg2]"
             )
             parts.append(f"[b_post]trim=start={t_insert:.3f},setpts=PTS-STARTPTS[v_seg3]")
             parts.append(f"[v_seg1][v_seg2][v_seg3]concat=n=3:v=1:a=0{out_label}")
         else:
-            overlay = f"[base][bn]overlay=x=(W-w)/2:y={y_expr}:format=auto"
+            overlay = f"[base][bn]overlay=x=(W-w)/2:y={y_expr}:format=rgb:alpha=straight"
             if timed_plan is not None:
                 overlay += (f":eof_action=pass:enable='between(t,{timed_plan[0]:.3f},"
                             f"{timed_plan[1]:.3f})'")
