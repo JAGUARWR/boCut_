@@ -364,14 +364,15 @@ def normalize_source_url(value: str) -> str:
     if path != "/":
         path = path.rstrip("/")
     query = parts.query
-    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"}:
         video_id = parse_qs(query).get("v", [""])[0].strip()
+        if host in {"youtu.be", "www.youtu.be"} or path.startswith(("/live/", "/shorts/", "/embed/")):
+            video_id = path.rsplit("/", 1)[-1]
         if video_id:
-            path, query = "/watch", urlencode({"v": video_id})
-        else:
-            query = ""
-    elif host in {"youtu.be", "www.youtu.be"} or host in {"twitch.tv", "www.twitch.tv", "m.twitch.tv", "kick.com", "www.kick.com"} or host.endswith(".kick.com"):
+            return "https://www.youtube.com/watch?" + urlencode({"v": video_id})
         query = ""
+    elif host in {"twitch.tv", "www.twitch.tv", "m.twitch.tv"}:
+        return "https://www.twitch.tv" + path
     else:
         kept = [
             (key, val) for key, val in parse_qs(query, keep_blank_values=True).items()
@@ -588,7 +589,7 @@ class Operation:
     def encode(self, cmd: list[str], duration: float, progress: Callable[[float], None]) -> None:
         self.check()
         stall_timeout = max(1.0, float(ENCODE_STALL_TIMEOUT))
-        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        with tempfile.TemporaryFile(dir=Path(cmd[-1]).parent) as errors, subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=errors,
             env=runtime.clean_subprocess_env(),
             **runtime.subprocess_hidden_kwargs(below_normal=True)

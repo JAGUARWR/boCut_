@@ -212,6 +212,10 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   const [copy, setCopy] = useState(false);
   const [censor, setCensor] = useState(false);
   const [censorMode, setCensorMode] = useState<CensorMode>("beep");
+  const restoredCuts = useRef<Cut[]>([]);
+  const pendingDraft = useRef<(() => Promise<void>) | null>(null);
+  const saves = useRef(Promise.resolve());
+  const [draftStatus, setDraftStatus] = useState("");
   const [cacheItems, setCacheItems] = useState<HorizontalCacheEntry[]>([]);
   const [cacheOpen, setCacheOpen] = useState(false);
   const [cacheBusy, setCacheBusy] = useState("");
@@ -245,8 +249,8 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     try {
       const res = await api.horizontalCache();
       setCacheItems(res.cache || res.items || []);
-    } catch {
-      /* cache list is optional while offline */
+    } catch (e) {
+      setCacheMsg("Кэш недоступен. " + message(e));
     }
   }, []);
 
@@ -289,22 +293,33 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   }, []);
 
   useEffect(() => {
+    if (!active) return;
     let stale = false;
     api.horizontalState().then(s => { if (!stale) accept(s); })
       .catch(e => { if (!stale) setError(message(e)); })
       .finally(() => { if (!stale) setLoading(false); });
-    void refreshCache();
     return () => { stale = true; };
-  }, [accept, refreshCache]);
+  }, [active, accept]);
 
   useEffect(() => {
-    if (!source) return;
+    if (active) void refreshCache();
+  }, [active, source?.id, refreshCache]);
+
+  useEffect(() => {
+    setDraftStatus("");
+    if (!source) {
+      setCuts([]);
+      setSelected(null);
+      setShowFiles(false);
+      return;
+    }
     const restored = (state.segments || []).map((segment, index) => ({
       id: index + 1,
       title: segment.title || `Отрезок ${index + 1}`,
       start: time(segment.start),
       end: time(segment.end),
     }));
+    restoredCuts.current = restored;
     setCuts(restored);
     setSelected(null);
     setDraft({start: time(0), end: time(source.duration)});
@@ -320,16 +335,38 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
 
   useEffect(() => {
     const cacheId = source?.cache_id;
-    if (!cacheId || duration <= 0) return;
-    const timer = window.setTimeout(() => {
-      const segments = cuts.map(c => {
-        const bounds = range(c, duration);
-        return { start: bounds.start, end: bounds.end, title: c.title };
-      }).filter(segment => Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.end > segment.start);
-      void api.horizontalSaveDraft(cacheId, segments).catch(() => {});
-    }, 450);
-    return () => window.clearTimeout(timer);
+    if (!cacheId || duration <= 0 || cuts === restoredCuts.current) return;
+    const segments = cuts.map(c => ({ ...range(c, duration), title: c.title }));
+    if (segments.some(s => !s.valid)) {
+      setDraftStatus("Исправьте границы для сохранения");
+      return;
+    }
+    let timer: number;
+    const save = () => {
+      window.clearTimeout(timer);
+      pendingDraft.current = null;
+      saves.current = saves.current.then(async () => {
+        await api.horizontalSaveDraft(cacheId, segments.map(({start, end, title}) => ({start, end, title})));
+        setCacheItems(items => items.map(item => item.cache_id === cacheId
+          ? {...item, segments_count: segments.length} : item));
+        setDraftStatus("Отрезки сохранены");
+      }).catch(() => setDraftStatus("Не удалось сохранить отрезки"));
+      return saves.current;
+    };
+    setDraftStatus("Сохранение…");
+    pendingDraft.current = save;
+    timer = window.setTimeout(save, 450);
+    return () => {
+      window.clearTimeout(timer);
+      pendingDraft.current = null;
+    };
   }, [cuts, duration, source?.cache_id]);
+
+  const flushDraft = () => pendingDraft.current?.() ?? saves.current;
+
+  useEffect(() => {
+    if (!active) void flushDraft();
+  }, [active]);
 
   useEffect(() => {
     if (added.current && list.current) list.current.scrollTop = list.current.scrollHeight;
@@ -369,9 +406,8 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     if (cuts.length && !window.confirm("Открыть другое видео? Текущий список отрезков будет очищен. Готовые файлы сохранятся.")) return;
     video.current?.pause();
     void run(async () => {
-      const next = await api.horizontalSource(value.trim());
-      void refreshCache();
-      return next;
+      await flushDraft();
+      return api.horizontalSource(value.trim());
     });
   };
 
@@ -383,10 +419,11 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     setError("");
     setCacheBusy(entry.cache_id);
     try {
+      await flushDraft();
       const next = await api.horizontalSelectCache(entry.cache_id);
       accept(next);
-      setCacheMsg("Видео открыто из кэша мгновенно.");
-      void refreshCache();
+      setCacheOpen(false);
+      setCacheMsg("");
     } catch (e) {
       setError(message(e));
     } finally {
@@ -493,7 +530,9 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
         <h1>Горизонтальная нарезка <span>16:9</span></h1>
         {source && <div className="hc-source" title={source.name}>
           <FileVideo size={15}/><span>{source.name}</span>{source.width}×{source.height}
-          {source.cached && <span className="hc-cache-badge">Загружено из кэша</span>}
+          {source.cache_id && <span className="hc-cache-badge" role="status">
+            {draftStatus || (source.cached ? "Загружено из кэша" : "Сохранено в кэше")}
+          </span>}
         </div>}
       </header>
 
@@ -527,15 +566,16 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
               <span className="hc-cache-empty">Скачанные по ссылке видео сохранятся здесь для мгновенного открытия.</span>
             ) : cacheItems.map(entry => (
               <div key={entry.cache_id} className="hc-cache-item">
-                <button type="button" className="hc-cache-pick" disabled={locked || Boolean(cacheBusy)}
-                  onClick={() => void selectCached(entry)} title="Открыть из кэша с сохранёнными отрезками">
-                  <strong>{entry.title || "Видео"}</strong>
+                <button type="button" className="hc-cache-pick" disabled={locked || Boolean(cacheBusy) || entry.video_exists === false}
+                  onClick={() => void selectCached(entry)} title={entry.cache_key}>
+                  <strong>{entry.video_exists === false ? "Файл недоступен" :
+                    entry.title && entry.title !== "video" ? entry.title : entry.cache_key}</strong>
                   <small>
                     {lengthText(entry.duration)} · {(Math.max(0, entry.size_bytes) / 1048576).toFixed(1)} МБ
                     {entry.segments_count ? ` · отрезков: ${entry.segments_count}` : ""}
                   </small>
                 </button>
-                <button type="button" className="hc-cache-delete" disabled={Boolean(cacheBusy)}
+                <button type="button" className="hc-cache-delete" disabled={locked || Boolean(cacheBusy)}
                   onClick={() => void deleteCached(entry)} aria-label={`Удалить ${entry.title} из кэша`} title="Удалить из кэша">
                   {cacheBusy === entry.cache_id ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>}
                 </button>
