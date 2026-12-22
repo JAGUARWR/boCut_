@@ -76,6 +76,7 @@ export const BannerControls: React.FC<Props> = ({
                   void onUploadBanner(file)
                     .then((uploadedName) => {
                       onChange({
+                        banner_key_color: "",
                         banner_file:
                           typeof uploadedName === "string" && uploadedName
                             ? uploadedName
@@ -97,7 +98,7 @@ export const BannerControls: React.FC<Props> = ({
         onChange={(e) => {
           const nextName = e.target.value;
           const nextAsset = banners.find((b) => b.name === nextName);
-          const patch: Partial<StudioConfig> = { banner_file: nextName };
+          const patch: Partial<StudioConfig> = { banner_file: nextName, banner_key_color: "" };
           if (bannerMode !== "loop" && nextAsset?.has_audio && value.banner_pause_video == null) {
             patch.banner_pause_video = true;
           }
@@ -145,7 +146,7 @@ export const BannerControls: React.FC<Props> = ({
                     banner_key_mode:
                       nextBg === "green" ? "green" : nextBg === "black" || nextBg === "black_screen" ? "black" : "off",
                   };
-                  if (nextBg === "green") {
+                  if (nextBg === "green" || nextBg === "black_screen") {
                     nextPatch.banner_key_similarity = 0.20;
                     nextPatch.banner_key_blend = Number(value.banner_key_blend ?? fallback.banner_key_blend ?? 0.08);
                   } else if (nextBg === "black") {
@@ -165,7 +166,7 @@ export const BannerControls: React.FC<Props> = ({
             </div>
           </div>
 
-          {(bgMode === "green" || bgMode === "black") && (
+          {bgMode !== "none" && (
             <div className="p-2.5 rounded-lg bg-[#111113] border border-white/[0.07] space-y-2">
               <div className="grid grid-cols-2 gap-3">
                 <div>

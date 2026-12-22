@@ -66,12 +66,24 @@ let total = 0;
 window.onerror = msg => issues.push(String(msg));
 window.onunhandledrejection = e => issues.push(String(e.reason));
 const delay = () => new Promise(resolve => setTimeout(resolve, 60));
+const wheel = (el, deltaY) => el.dispatchEvent(new WheelEvent("wheel", {bubbles:true, cancelable:true, deltaY}));
 const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", cancelable:true}));
 async function checkHorizontal(app, scale) {
   const root = createRoot(app);
-  const source = {id:"vod", name:"Стрим.mp4", width:1920, height:1080, duration:7200, copy_ok:true, video_copy_ok:true, has_audio:true};
-  let payload, opened, cancelled;
+  const source = {id:"vod", cache_id:"cache-test", cached:true, name:"Стрим.mp4", width:1920, height:1080, duration:7200, copy_ok:true, video_copy_ok:true, has_audio:true};
+  let payload, opened, cancelled, saved, preview;
+  const fetchBefore = window.fetch;
+  window.fetch = async (url, opts) => {
+    if (!String(url).startsWith("/api/banners/badge.png/preview?")) return fetchBefore(url, opts);
+    preview = String(url);
+    return new Response(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"/>'],
+      {type:"image/svg+xml"}));
+  };
+  api.horizontalCache = async () => ({cache:[{cache_id:source.cache_id, title:source.name,
+    duration:source.duration, size_bytes:1000, segments_count:0}]});
+  api.horizontalSaveDraft = async (id, segments) => { saved = {id, segments}; };
   const running = {job_id:"working", status:"running", kind:"export", stage:"Поиск мата в отрезке 2/5", progress:42, censor_profanity:true, censor_mode:"beep"};
+  api.listBanners = async () => ({banners:[{name:"badge.png", is_video:false}]});
   api.horizontalState = async () => ({source, job:null});
   api.horizontalStatus = async () => ({source, job:running});
   api.horizontalCancel = async id => {
@@ -104,6 +116,17 @@ async function checkHorizontal(app, scale) {
     if (plays !== 1 || video.currentTime !== 5) throw Error("player shortcuts");
     key("ArrowLeft");
     if (video.currentTime !== 0) throw Error("seek");
+    const choose = (el, value) => {
+      if (!el || el.disabled) throw Error("select unavailable " + value);
+      el.value = value;
+      el.dispatchEvent(new Event("change", {bubbles:true}));
+    };
+    choose(get(".hc-speed"), "1.5");
+    get(".hc-scale button").click();
+    await delay();
+    if (video.playbackRate !== 1.5 || get(".hc-track input").max !== "60") throw Error("timeline zoom or speed");
+    get(".hc-scale button").click();
+    await delay();
     const initial = video.getBoundingClientRect();
     for (let i = 0; i < 6; i++) {
       video.currentTime = 90 + 100*i;
@@ -115,7 +138,7 @@ async function checkHorizontal(app, scale) {
       await delay();
     }
     const rect = video.getBoundingClientRect();
-    if (app.querySelectorAll(".hc-cut").length !== 6 || !get(".hc-region")) throw Error("add cuts");
+    if (app.querySelectorAll(".hc-cut").length !== 6 || !get(".hc-region") || app.querySelectorAll(".hc-mark").length !== 6) throw Error("add cuts");
     if (rect.height < 100 || Math.abs(rect.width - rect.height * 16/9) > 2 || rect.top !== initial.top ||
         get(".hc-primary").getBoundingClientRect().bottom > innerHeight + 1 ||
         get(".hc").scrollWidth > get(".hc").clientWidth + 2 ||
@@ -165,9 +188,34 @@ async function checkHorizontal(app, scale) {
         !get(".hc-file")?.textContent.includes("Монтаж.mp4")) throw Error("export");
     get(".hc-list .hc-secondary").click();
     if (opened !== "export") throw Error("folder");
+    if (saved?.id !== source.cache_id || saved.segments.length !== 5 ||
+        saved.segments[0].title !== "Вступление") throw Error("cache draft");
+    get(".hc-cache-toggle").click();
+    await delay();
+    if (!get(".hc-cache-pick")?.textContent.includes("отрезков: 5")) throw Error("cache count");
+    get(".hc-cache-toggle").click();
+    await delay();
+    get(".hc-banner summary").click();
+    await delay();
+    const selects = app.querySelectorAll(".hc-banner-body select");
+    choose(selects[0], "badge.png");
+    await delay();
+    choose(selects[1], "midroll_pause");
+    await delay();
+    choose(get('[aria-label="Фон баннера"]'), "black");
+    await delay();
+    const footer = get(".hc-export");
+    footer.scrollTop = footer.scrollHeight;
+    if (!preview?.includes("bg_mode=black") || !get(".hc-preview img") || footer.scrollWidth > footer.clientWidth + 2 ||
+        get(".hc-primary").getBoundingClientRect().bottom > innerHeight + 1 ||
+        get(".hc-list").clientHeight < 90) throw Error("banner layout");
+    get(".hc-primary").click();
+    await delay();
+    if (payload.banner_file !== "badge.png" || payload.banner_bg_mode !== "black" ||
+        payload.banner_mode !== "midroll_pause" || payload.stream_copy) throw Error("banner request");
     total++;
   } catch (e) { issues.push(["HorizontalCutterView", scale, String(e)]); }
-  finally { root.unmount(); }
+  finally { window.fetch = fetchBefore; root.unmount(); }
 }
 async function run() {
   const app = document.getElementById("root");
@@ -180,6 +228,8 @@ async function run() {
         closed = 0;
         const node = name === "WysiwygPreview"
           ? <Drawer open title="Макет" onClose={close}><C {...shared}/></Drawer>
+          : name === "ClipEditorModal"
+          ? <C {...shared} projectConfig={{...config, banner_file:"sample.png", banner_bg_mode:"green"}}/>
           : <C {...shared}/>;
         flushSync(() => root.render(name.endsWith("View") || name === "ClipsGrid"
           ? <div className="flex h-full w-full overflow-hidden">
@@ -214,6 +264,32 @@ async function run() {
           if (closed !== 1) throw Error("Escape");
         }
         if (name === "ClipEditorModal") {
+          const tabs = dialog.querySelectorAll('[role=tab]');
+          tabs[2].click();
+          await delay();
+          const body = dialog.querySelector("[data-dialog-scroll]");
+          const foot = dialog.querySelector(".modal-compact-foot");
+          const head = dialog.querySelector(".modal-compact-head");
+          const background = document.createElement("div");
+          background.style.cssText = "position:fixed;width:100px;height:50px;overflow:auto";
+          background.innerHTML = '<div style="height:600px"></div>';
+          app.before(background);
+          try {
+            background.scrollTop = 42;
+            if (getComputedStyle(body).overflowY !== "auto" || getComputedStyle(body).overscrollBehaviorY !== "contain"
+                || body.scrollHeight <= body.clientHeight || body.clientHeight < 120) throw Error("editor scroller " + [body.scrollHeight,body.clientHeight,getComputedStyle(body).overscrollBehaviorY]);
+            // Synthetic wheels have no native default action. Exercise the real header
+            // handler and separately check that wheels inside are left to Chromium.
+            if (wheel(head, 100) || !body.scrollTop || !wheel(body, 100)) throw Error("wheel routing");
+            wheel(head, 100000);
+            const bottom = body.firstElementChild.getBoundingClientRect().bottom;
+            if (body.scrollHeight - body.scrollTop - body.clientHeight > 1 ||
+                bottom > foot.getBoundingClientRect().top + 1 || foot.getBoundingClientRect().bottom > innerHeight + 1 ||
+                wheel(background, 100) || background.scrollTop !== 42) throw Error("editor bottom or scroll leak " + [body.scrollTop,bottom,foot.getBoundingClientRect().top,background.scrollTop]);
+            wheel(foot, -100000);
+          } finally { background.remove(); }
+          tabs[0].click();
+          await delay();
           const censor = [...app.querySelectorAll("button")].find(el => el.textContent.includes("Авто-запикать"));
           censor.click();
           await delay();
@@ -234,10 +310,11 @@ async function run() {
     previous.focus();
     render(true);
     escape();
-    if (inner !== 1 || outer !== 0) issues.push(["stack", scale]);
+    if (wheel(previous, 20) || inner !== 1 || outer !== 0) issues.push(["stack", scale]);
     render(false);
     if (document.activeElement !== previous) issues.push(["focus", scale]);
     root.unmount();
+    if (!wheel(app, 20)) issues.push(["wheel lock after close", scale]);
   }
   document.body.textContent = JSON.stringify({w:innerWidth, h:innerHeight, total, issues});
 }
@@ -257,7 +334,7 @@ try {
   for (const size of ["1280,720", "1366,768"]) {
     const html = execFileSync(shell, [
       "--disable-background-networking", "--disable-gpu", "--disable-extensions", "--no-first-run",
-      "--window-size=" + size, "--virtual-time-budget=12000", "--dump-dom", pathToFileURL(file).href,
+      "--window-size=" + size, "--virtual-time-budget=18000", "--dump-dom", pathToFileURL(file).href,
     ], { encoding: "utf8", windowsHide: true, maxBuffer: 5000000, timeout: 45000, stdio: "pipe" });
     const report = JSON.parse(html.match(/<body>(.*)<\/body>/)[1]);
     console.log(JSON.stringify(report));

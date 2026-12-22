@@ -37,13 +37,13 @@ class TestBannerKeyingAndPause(unittest.TestCase):
             "center",
             processor.BannerSettings(path="b.mp4", key_mode="black"),
         )
-        self.assertIn("lumakey=", g_black)
+        self.assertIn("colorkey=0x000000:", g_black)
 
         g_screen = processor.build_filter_complex(
             "center",
             processor.BannerSettings(path="b.mp4", key_mode="black_screen"),
         )
-        self.assertIn("lumakey=", g_screen)
+        self.assertIn("colorkey=0x000000:", g_screen)
 
         g_none = processor.build_filter_complex(
             "center",
@@ -280,7 +280,7 @@ class TestBannerKeyingAndPause(unittest.TestCase):
         self.assertIn("colorkey=0x14C832:0.110:0.040", g_green)
         self.assertIn("format=rgba,colorkey=", g_green)
 
-    def test_filter_graph_custom_lumakey_sliders(self) -> None:
+    def test_filter_graph_custom_black_key_sliders(self) -> None:
         g_black = processor.build_filter_complex(
             "center",
             processor.BannerSettings(
@@ -290,7 +290,7 @@ class TestBannerKeyingAndPause(unittest.TestCase):
                 key_blend=0.03,
             ),
         )
-        self.assertIn("lumakey=threshold=0.070:tolerance=0.030", g_black)
+        self.assertIn("colorkey=0x000000:0.070:0.030", g_black)
 
     def test_rerender_single_clip_preserves_custom_key_sliders(self) -> None:
         import unittest.mock

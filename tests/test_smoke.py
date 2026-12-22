@@ -86,7 +86,7 @@ class TestProcessorCommands(unittest.TestCase):
         self.assertIn("scale=540:-2", graph)
         self.assertIn("y=max(220\\,min(60\\,460-h/2))", graph)
         self.assertIn("[1:v]format=rgba,", graph)
-        self.assertIn(":format=auto", graph)
+        self.assertIn(":format=rgb:alpha=straight", graph)
 
     def test_banner_defaults_top_320_60(self):
         banner = BannerSettings(path="b.png")
@@ -94,15 +94,15 @@ class TestProcessorCommands(unittest.TestCase):
                          ("top", 320, 60))
         graph = build_filter_complex("blur", banner)
         self.assertIn("scale=648:-2", graph)
-        self.assertIn("overlay=x=(W-w)/2:y=max(220\\,min(320\\,460-h/2)):format=auto", graph)
+        self.assertIn("overlay=x=(W-w)/2:y=max(220\\,min(320\\,460-h/2)):format=rgb:alpha=straight", graph)
         self.assertNotIn("colorkey", graph)
 
     def test_banner_black_key(self):
         banner = BannerSettings(path="b.mp4", key_mode="black")
         graph = build_filter_complex("center", banner)
         self.assertIn("[1:v]format=rgba,", graph)
-        self.assertIn("lumakey=threshold=", graph)
-        self.assertIn(":format=auto", graph)
+        self.assertIn("colorkey=0x000000:", graph)
+        self.assertIn(":format=rgb:alpha=straight", graph)
 
     def test_banner_vp9_vp8_decoder_args(self):
         seg = splitter.Segment(0, 3)

@@ -36,6 +36,7 @@ class BannerSpec:
     position: str = "bottom"
     chromakey: bool = False
     audio: bool = False
+    bg_mode: str | None = None
 
 
 def _as_bool(value, name: str) -> bool:
@@ -101,7 +102,11 @@ def validate_banner_config(payload: dict | None) -> BannerSpec | None:
     position = str(payload.get("banner_position") or "bottom").strip().lower()
     if position not in ("bottom", "top", "center", "bottom_right", "bottom_left"):
         raise ValueError("banner_position: bottom, top, center, bottom_right или bottom_left.")
+    bg_mode = payload.get("banner_bg_mode")
+    if bg_mode not in (None, "none", "green", "black", "black_screen"):
+        raise ValueError("Неизвестный режим удаления фона.")
     return BannerSpec(
+        bg_mode=bg_mode,
         path=resolved, mode=mode, timing=timing, at_sec=at_sec,
         duration_sec=duration, scale=scale, position=position,
         chromakey=_as_bool(payload.get("banner_chromakey", False), "banner_chromakey"),
@@ -134,27 +139,27 @@ def resolve_banner_start(
         return total if pause_mode else max(0.0, total - bd)
     if spec.timing == "custom" and spec.at_sec is not None:
         start = max(0.0, float(spec.at_sec))
-        return min(start, total) if pause_mode else min(start, max(0.0, total - 0.05))
+        if pause_mode:
+            return min(start, total)
+        # Honour an explicit cue even if the banner has to end early.
+        return start if start < total - 1 / 30 else max(0.0, total - bd)
     if pause_mode:
         return max(0.0, min(total, total / 2.0))
     return max(0.0, total / 2.0 - bd / 2.0)
 
 
-def _banner_video_chain(spec: BannerSpec, *, fill: bool) -> str:
-    chain = "[1:v]format=rgba"
-    if spec.chromakey:
+def _banner_video_chain(spec: BannerSpec, exe: str, duration: float) -> str:
+    mode = spec.bg_mode or ("green" if spec.chromakey else "none")
+    chain = f"[1:v]setpts=PTS-STARTPTS,fps=30,trim=duration={duration:.6f},format=rgba"
+    if mode != "none":
+        color = banner_utils.detect_green_key_color(spec.path, exe) if mode == "green" else ""
         chain += "," + banner_utils.build_banner_key_filter(
-            "green", key_color=banner_utils.DEFAULT_GREEN_HEX, similarity=0.22, blend=0.08
-        ) + ",format=rgba"
-    if fill:
-        chain += (
-            ",scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,"
-            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+            mode, key_color=color, similarity=0.12 if mode == "black" else 0.20,
         )
-    else:
-        width = max(2, int(round(1920 * max(0.1, min(1.0, spec.scale)))) // 2 * 2)
-        chain += f",scale={width}:-2:flags=bicubic"
-    return chain
+    width = max(2, round(960 * spec.scale) * 2)
+    return chain + "," + banner_utils.scale_banner(
+        f"{width}:1080:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    ) + ",setsar=1"
 
 
 def _overlay_position(position: str) -> tuple[str, str]:
@@ -179,30 +184,28 @@ def banner_command(
     banner_has_audio: bool,
 ) -> list[str]:
     """Собирает FFmpeg-команду для баннера overlay или midroll_pause в 1920×1080."""
-    is_image = banner.path.suffix.lower() in BANNER_IMAGE_SUFFIXES
-    if is_image:
-        banner_input = ["-ignore_loop", "0", "-i", str(banner.path)] if banner.path.suffix.lower() == ".gif" else [
-            "-loop", "1", "-framerate", "30", "-i", str(banner.path)
-        ]
-    else:
-        banner_input = ["-stream_loop", "-1", "-i", str(banner.path)]
+    banner_input = processor._banner_input_args(str(banner.path), runtime.find_ffprobe(), loop=True)
     cmd = [*_base(exe), "-i", str(src), *banner_input]
     bd = max(0.2, float(banner_duration))
     base_dur = max(0.1, float(duration))
     video_parts: list[str] = []
     audio_parts: list[str] = []
     use_banner_audio = bool(banner.audio)
+    base = (
+        "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,setpts=PTS-STARTPTS,fps=30"
+    )
+    x_expr, y_expr = _overlay_position(banner.position)
+    overlay = f"overlay=x={x_expr}:y={y_expr}:format=rgb:alpha=straight"
+    badge = _banner_video_chain(banner, exe, bd)
     if banner.mode == "overlay":
         start = resolve_banner_start(banner, base_dur, bd, pause_mode=False)
-        x_expr, y_expr = _overlay_position(banner.position)
+        # Shift the first frame along with the audio. enable alone advances
+        # animations while invisible and can show a blank tail at the cue.
+        video_parts.append(base + "[base]")
+        video_parts.append(badge + f",setpts=PTS-STARTPTS+{start:.6f}/TB[banner]")
         video_parts.append(
-            "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
-            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30[base]"
-        )
-        video_parts.append(_banner_video_chain(banner, fill=False) + "[banner]")
-        video_parts.append(
-            f"[base][banner]overlay=x={x_expr}:y={y_expr}:format=auto:shortest=0:"
-            f"enable='between(t,{start:.6f},{start + bd:.6f})'[vout]"
+            f"[base][banner]{overlay}:enable='gte(t,{start:.6f})*lt(t,{start + bd:.6f})',format=yuv420p[vout]"
         )
         if use_banner_audio:
             if has_audio:
@@ -237,34 +240,26 @@ def banner_command(
         insert = max(0.0, min(base_dur, insert))
         has_pre = insert > 0.001
         has_post = insert < base_dur - 0.001
-        if has_pre and has_post:
-            video_parts.append(
-                "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
-                "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,"
-                "split=2[vpre_s][vpost_s]"
-            )
-            video_parts.append(f"[vpre_s]trim=0:{insert:.6f},setpts=PTS-STARTPTS[vpre]")
-            video_parts.append(f"[vpost_s]trim=start={insert:.6f},setpts=PTS-STARTPTS[vpost]")
-            video_labels = ["[vpre]", "[badge]", "[vpost]"]
-            audio_labels = ["[apre]", "[abadge]", "[apost]"]
-        elif has_pre:
-            video_parts.append(
-                "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
-                "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30[vpre]"
-            )
-            video_labels = ["[vpre]", "[badge]"]
-            audio_labels = ["[apre]", "[abadge]"]
-        else:
-            video_parts.append(
-                "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
-                "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30[vpost]"
-            )
-            video_labels = ["[badge]", "[vpost]"]
-            audio_labels = ["[abadge]", "[apost]"]
+        # Composite onto the paused source, including the first/last frame.
+        # concat alone has no background onto which it can resolve alpha.
+        branches = ["freeze"] + (["pre"] if has_pre else []) + (["post"] if has_post else [])
+        video_parts.append(base + f",split={len(branches)}" + "".join(f"[{b}_src]" for b in branches))
+        video_labels, audio_labels = ["[badge]"], ["[abadge]"]
+        if has_pre:
+            video_parts.append(f"[pre_src]trim=end={insert:.6f},setpts=PTS-STARTPTS[vpre]")
+            video_labels.insert(0, "[vpre]")
+            audio_labels.insert(0, "[apre]")
+        if has_post:
+            video_parts.append(f"[post_src]trim=start={insert:.6f},setpts=PTS-STARTPTS[vpost]")
+            video_labels.append("[vpost]")
+            audio_labels.append("[apost]")
+        frame = max(0, math.ceil(insert * 30) - 1)
         video_parts.append(
-            _banner_video_chain(banner, fill=True)
-            + f",fps=30,trim=duration={bd:.6f},setpts=PTS-STARTPTS[badge]"
+            f"[freeze_src]tpad=stop_mode=clone:stop=-1,trim=start_frame={frame}:end_frame={frame + 1},"
+            f"setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={bd:.6f},trim=duration={bd:.6f}[still]"
         )
+        video_parts.append(badge + "[banner]")
+        video_parts.append(f"[still][banner]{overlay},format=yuv420p[badge]")
         video_parts.append(
             f"{''.join(video_labels)}concat=n={len(video_labels)}:v=1:a=0[vout]"
         )
@@ -372,14 +367,15 @@ def normalize_source_url(value: str) -> str:
     if path != "/":
         path = path.rstrip("/")
     query = parts.query
-    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"}:
         video_id = parse_qs(query).get("v", [""])[0].strip()
+        if host in {"youtu.be", "www.youtu.be"} or path.startswith(("/live/", "/shorts/", "/embed/")):
+            video_id = path.rsplit("/", 1)[-1]
         if video_id:
-            path, query = "/watch", urlencode({"v": video_id})
-        else:
-            query = ""
-    elif host in {"youtu.be", "www.youtu.be"} or host in {"twitch.tv", "www.twitch.tv", "m.twitch.tv", "kick.com", "www.kick.com"} or host.endswith(".kick.com"):
+            return "https://www.youtube.com/watch?" + urlencode({"v": video_id})
         query = ""
+    elif host in {"twitch.tv", "www.twitch.tv", "m.twitch.tv"}:
+        return "https://www.twitch.tv" + path
     else:
         kept = [
             (key, val) for key, val in parse_qs(query, keep_blank_values=True).items()
@@ -596,7 +592,7 @@ class Operation:
     def encode(self, cmd: list[str], duration: float, progress: Callable[[float], None]) -> None:
         self.check()
         stall_timeout = max(1.0, float(ENCODE_STALL_TIMEOUT))
-        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        with tempfile.TemporaryFile(dir=Path(cmd[-1]).parent) as errors, subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=errors,
             env=runtime.clean_subprocess_env(),
             **runtime.subprocess_hidden_kwargs(below_normal=True)
@@ -796,7 +792,10 @@ class Operation:
         offset = 60 if censor else 0
         ranges = self._analyze(source, segments, work, lambda stage, p: emit(stage, offset * p)) if censor else None
         self.censored_count = sum(map(len, ranges)) if ranges else 0
-        weight = (94 if merge else 99) - offset
+        # A banner pass re-encodes the entire output. Reserve its share of
+        # progress instead of reporting 99% throughout all remaining clips.
+        cut_end = (offset + 94) / 2 if merge and banner else (94 if merge else 99)
+        weight = cut_end - offset
         intermediate = censor and merge
         suffix = ".mov" if intermediate else ".mp4"
         final_banner = banner if merge else None
@@ -805,7 +804,7 @@ class Operation:
         output = work / "output"
         output.mkdir(exist_ok=True)
 
-        def apply_banner(src: Path, dest: Path, base_duration: float) -> None:
+        def apply_banner(src: Path, dest: Path, base_duration: float, progress: Callable[[float], None]) -> None:
             assert banner is not None
             cmd = banner_command(
                 exe, src, dest, banner, base_duration,
@@ -813,7 +812,7 @@ class Operation:
                 banner_has_audio=banner_has_audio,
             )
             out_duration = base_duration + (banner_duration if banner.mode == "midroll_pause" else 0.0)
-            self.encode(cmd, out_duration, lambda p: emit("Наложение баннера", 94 + 5 * p))
+            self.encode(cmd, out_duration, progress)
 
         for index, segment in enumerate(segments, 1):
             self.check()
@@ -832,14 +831,17 @@ class Operation:
             def report(fraction, label=stage, start=done, length=segment.duration):
                 emit(label, offset + weight * (start + length * fraction) / total)
 
+            def cut_progress(fraction, two_passes=banner_part):
+                report(fraction / 2 if two_passes else fraction)
+
             try:
-                self.encode(cmd, segment.duration, report)
+                self.encode(cmd, segment.duration, cut_progress)
             except RuntimeError as exc:
                 # Older installed FFmpeg builds predate the -/option file syntax.
                 if "-/filter_complex" not in cmd or "Unrecognized option '/filter_complex'" not in str(exc):
                     raise
                 cmd[cmd.index("-/filter_complex")] = "-filter_complex_script"
-                self.encode(cmd, segment.duration, report)
+                self.encode(cmd, segment.duration, cut_progress)
             finally:
                 render_dest.with_suffix(".filter").unlink(missing_ok=True)
             # FFmpeg may return zero with an empty MP4 header or only audio for a tiny range.
@@ -849,7 +851,9 @@ class Operation:
             if "video" not in tracks:
                 raise ValueError(f"{stage}: нет видеокадров. Увеличьте длительность отрезка.")
             if banner_part:
-                apply_banner(render_dest, dest, segment.duration)
+                apply_banner(render_dest, dest, segment.duration, lambda p, i=index: report(
+                    (1 + p) / 2, label=f"Наложение баннера {i}/{len(segments)}"
+                ))
                 tracks = {s.get("codec_type") for s in self.probe(dest).get("streams", [])}
                 if "video" not in tracks:
                     raise ValueError(f"{stage}: баннер не создал видеодорожку.")
@@ -862,12 +866,14 @@ class Operation:
             final_name = "Монтаж 16-9.mp4"
             final_dest = output / final_name
             movies = work / "merged_base.mp4" if final_banner is not None else final_dest
-            emit("Склейка отрезков", 94)
+            emit("Склейка отрезков", cut_end)
             self.encode(concat_command(exe, manifest, movies, pcm=intermediate), total,
-                        lambda p: emit("Склейка отрезков", 94 + 5 * p))
+                        lambda p: emit("Склейка отрезков", cut_end + 5 * p))
             if final_banner is not None:
                 self.check()
-                apply_banner(movies, final_dest, total)
+                apply_banner(movies, final_dest, total, lambda p: emit(
+                    "Наложение баннера", cut_end + 5 + (94 - cut_end) * p
+                ))
             files = [final_name]
             tracks = {s.get("codec_type") for s in self.probe(final_dest).get("streams", [])}
             if "video" not in tracks or (source.has_audio and "audio" not in tracks):

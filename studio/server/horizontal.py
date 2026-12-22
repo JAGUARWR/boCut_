@@ -39,7 +39,12 @@ def _atomic_copy(src: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.{secrets.token_hex(4)}.tmp")
     try:
-        shutil.copy2(src, tmp)
+        # Downloads and converted previews are immutable, job-owned files.
+        # Publish on the same volume without duplicating a multi-hour VOD.
+        try:
+            os.link(src, tmp)
+        except OSError:
+            shutil.copy2(src, tmp)
         os.replace(tmp, dest)
     finally:
         tmp.unlink(missing_ok=True)
@@ -51,9 +56,10 @@ class HorizontalCache:
     INDEX_NAME = "cache_index.json"
 
     def __init__(self, directory: Path | None = None) -> None:
-        self._directory = Path(directory) if directory is not None else paths.horizontal_cache_dir()
+        self._directory = (Path(directory) if directory is not None else paths.horizontal_cache_dir()).resolve()
         self._index_path = self._directory / self.INDEX_NAME
         self._lock = threading.RLock()
+        self._cleaned = False
 
     @property
     def directory(self) -> Path:
@@ -86,7 +92,9 @@ class HorizontalCache:
 
     def _read_unlocked(self) -> list[dict]:
         self._directory.mkdir(parents=True, exist_ok=True)
-        self._cleanup_stale_unlocked()
+        if not self._cleaned:
+            self._cleanup_stale_unlocked()
+            self._cleaned = True
         if not self._index_path.is_file():
             return []
         try:
@@ -107,6 +115,18 @@ class HorizontalCache:
                 item.setdefault("id", item["cache_id"])
                 item.setdefault("segments", [])
                 item.setdefault("last_used_at", item.get("created_at", ""))
+                try:
+                    item["cache_key"] = cutter.normalize_source_url(item["cache_key"])
+                except ValueError:
+                    continue
+                # Paths in older indexes are absolute. Rebase when the whole
+                # cache has been moved, never serve a file from another root.
+                cid = str(item["cache_id"])
+                if cid != Path(cid).name or cid in ("", ".", ".."):
+                    continue
+                for field_name in ("video_path", "preview_path"):
+                    name = Path(str(item.get(field_name) or "")).name
+                    item[field_name] = str(self._directory / "entries" / cid / name)
                 items.append(item)
         return items
 
@@ -146,20 +166,29 @@ class HorizontalCache:
                     return item
         return None
 
-    def source_from_entry(self, entry: dict) -> cutter.Source | None:
+    def original_from_entry(self, entry: dict) -> Path | None:
         video = Path(str(entry.get("video_path") or ""))
-        preview = Path(str(entry.get("preview_path") or ""))
-        if not video.is_file() or video.stat().st_size <= 0:
-            return None
-        if not preview.is_file() or preview.stat().st_size <= 0:
-            preview = video
         try:
             stamp = cutter.fingerprint(video)
+            if not video.is_file() or stamp[2] <= 0 or stamp[2] != int(entry.get("size_bytes", stamp[2])):
+                return None
+            return video
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def source_from_entry(self, entry: dict) -> cutter.Source | None:
+        video = self.original_from_entry(entry)
+        if video is None:
+            return None
+        preview = Path(str(entry.get("preview_path") or ""))
+        try:
+            if not preview.is_file() or preview.stat().st_size <= 0 or preview.resolve() != preview:
+                return None
             return cutter.Source(
                 video, preview,
                 float(entry.get("duration") or 0.0),
                 int(entry.get("width") or 1920), int(entry.get("height") or 1080),
-                bool(entry.get("copy_ok")), stamp, bool(entry.get("has_audio", True)),
+                bool(entry.get("copy_ok")), cutter.fingerprint(video), bool(entry.get("has_audio", True)),
                 bool(entry.get("video_copy_ok", True)),
             )
         except (OSError, ValueError):
@@ -203,12 +232,15 @@ class HorizontalCache:
         cache_id = _cache_id_for(key)
         with self._lock:
             items = self._read_unlocked()
-            existing = next((item for item in items if str(item.get("cache_id")) == cache_id), None)
+            existing = next((item for item in items if item["cache_key"] == key), None)
+            if existing:
+                cache_id = str(existing["cache_id"])
             entry_dir = self._directory / "entries" / cache_id
             entry_dir.mkdir(parents=True, exist_ok=True)
             suffix = source.original.suffix.lower() or ".mp4"
             video_dest = entry_dir / f"video{suffix}"
-            _atomic_copy(source.original, video_dest)
+            if source.original != video_dest:
+                _atomic_copy(source.original, video_dest)
             if source.playback.resolve() != source.original.resolve():
                 preview_dest = entry_dir / "preview.mp4"
                 _atomic_copy(source.playback, preview_dest)
@@ -221,7 +253,9 @@ class HorizontalCache:
                 [dict(s) for s in segments] if segments is not None
                 else list((existing or {}).get("segments") or [])
             )
-            title = str((existing or {}).get("title") or "").strip() or video_dest.stem or "Видео"
+            title = str((existing or {}).get("title") or "").strip()
+            if not title or title == "video":
+                title = source.original.stem or "Видео"
             entry = {
                 "cache_id": cache_id,
                 "id": cache_id,
@@ -305,7 +339,7 @@ class HorizontalManager:
 
     def __init__(self, render_dir: Path | None = None, cache_dir: Path | None = None) -> None:
         self._render_dir = render_dir
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._jobs: dict[str, Job] = {}
         self._active: Job | None = None
         self._threads: set[threading.Thread] = set()
@@ -317,7 +351,22 @@ class HorizontalManager:
         self._segments: list[dict] = []
         self._workspace: Path | None = None
         self._retired: list[Path] = []
+        self._cache_dir = cache_dir
         self._cache = HorizontalCache(cache_dir)
+
+    def _current_cache(self) -> HorizontalCache:
+        # Settings may change while this manager (and an open video) survives.
+        # Each operation keeps a single cache instance for its entire lifetime.
+        with self._lock:
+            directory = (self._cache_dir or paths.horizontal_cache_dir()).resolve()
+            if directory != self._cache.directory:
+                self._cache = HorizontalCache(directory)
+            return self._cache
+
+    def _bound_id(self, cache: HorizontalCache) -> str:
+        if self._source and self._source.original.is_relative_to(cache.directory):
+            return self._source_cache_id
+        return ""
 
     def busy(self) -> bool:
         with self._lock:
@@ -325,6 +374,7 @@ class HorizontalManager:
 
     def _snapshot(self, job: Job | None) -> dict:
         source = self._source
+        cache_id = self._bound_id(self._current_cache()) if self._source_cache_id else ""
         return {
             "job": job.snapshot() if job else None,
             "source": {
@@ -332,10 +382,10 @@ class HorizontalManager:
                 "width": source.width, "height": source.height, "copy_ok": source.copy_ok,
                 "url": f"/api/media/horizontal/{self._source_id}",
                 "has_audio": source.has_audio, "video_copy_ok": source.video_copy_ok,
-                "cached": bool(self._source_from_cache), "cache_id": self._source_cache_id,
+                "cached": bool(cache_id and self._source_from_cache), "cache_id": cache_id,
             } if source else None,
             "segments": [dict(item) for item in self._segments],
-            "cached": bool(self._source_from_cache),
+            "cached": bool(cache_id and self._source_from_cache),
         }
 
     def status(self, job_id: str | None = None) -> dict:
@@ -360,10 +410,20 @@ class HorizontalManager:
             raise FileNotFoundError
         return path
 
-    def _activate_cached(self, entry: dict, *, touch: bool = True) -> dict:
-        source = self._cache.source_from_entry(entry)
+    def _activate_cached(self, cache: HorizontalCache, entry: dict) -> dict:
+        source = cache.source_from_entry(entry)
         if source is None:
-            raise FileNotFoundError("Файл кэша видео не найден или повреждён.")
+            original = cache.original_from_entry(entry)
+            if original is None:
+                raise FileNotFoundError("Файл кэша видео не найден или повреждён.")
+            # A missing playback proxy can be rebuilt entirely offline.
+            with self._lock:
+                return self._start(
+                    "source",
+                    lambda op, work, update: self._prepare_remote(
+                        op, entry["source_url"], work, update, cache, entry["cache_key"], original
+                    ),
+                )
         cache_id = str(entry.get("cache_id") or "")
         with self._lock:
             if self._closed or self._active:
@@ -381,38 +441,35 @@ class HorizontalManager:
                 self._jobs.pop(next(iter(self._jobs)))
         if old_workspace is not None:
             self._cleanup(old_workspace)
-        if touch:
-            self._cache.touch(cache_id)
+        cache.touch(cache_id)
         return self._snapshot(job)
 
     def _prepare_remote(
         self, op: cutter.Operation, url: str, work: Path, update: cutter.Progress,
-        cache_key: str, force_redownload: bool,
+        cache: HorizontalCache, cache_key: str, original: Path | None = None,
     ) -> tuple[cutter.Source, str, list[dict]]:
-        existing = self._cache.find(cache_key)
-        preserved = list((existing or {}).get("segments") or [])
-        source = op.prepare(url, work, update)
-        entry, cached_source = self._cache.store_source(
-            cache_key, url, source,
-            segments=preserved if force_redownload else None,
-        )
+        source = op.prepare(original or url, work, update)
+        op.check()
+        update("Сохранение видео в кэш", 99)
+        entry, cached_source = cache.store_source(cache_key, url, source)
         return cached_source, str(entry["cache_id"]), list(entry.get("segments") or [])
 
     def start_source(self, value: str, *, force_redownload: bool = False) -> dict:
         checked = cutter.validate_source(value)
         if isinstance(checked, str):
+            cache = self._current_cache()
             cache_key = cutter.normalize_source_url(checked)
             if not force_redownload:
-                entry = self._cache.find(cache_key)
-                if entry is not None and self._cache.source_from_entry(entry) is not None:
-                    return self._activate_cached(entry, touch=True)
+                entry = cache.find(cache_key)
+                if entry is not None and cache.original_from_entry(entry) is not None:
+                    return self._activate_cached(cache, entry)
             with self._lock:
                 if self._closed or self._active:
                     raise BusyError("Дождитесь завершения текущей операции или отмените её.")
                 return self._start(
                     "source",
                     lambda op, work, update: self._prepare_remote(
-                        op, checked, work, update, cache_key, force_redownload
+                        op, checked, work, update, cache, cache_key
                     ),
                 )
         with self._lock:
@@ -422,39 +479,41 @@ class HorizontalManager:
 
     def list_cache(self) -> list[dict]:
         out: list[dict] = []
-        for entry in self._cache.list_entries():
+        cache = self._current_cache()
+        for entry in cache.list_entries():
             item = dict(entry)
             segments = list(item.get("segments") or [])
             item["segments"] = segments
             item["segments_count"] = len(segments)
-            video = Path(str(item.get("video_path") or ""))
-            item["video_exists"] = video.is_file() and video.stat().st_size > 0
+            item["video_exists"] = cache.original_from_entry(entry) is not None
             out.append(item)
         return out
 
     def select_cache(self, cache_id: str) -> dict:
-        entry = self._cache.find(cache_id)
+        cache = self._current_cache()
+        entry = cache.find(cache_id)
         if entry is None:
             raise KeyError(cache_id)
-        return self._activate_cached(entry, touch=True)
+        return self._activate_cached(cache, entry)
 
     def delete_cache(self, cache_id: str) -> dict:
-        entry = self._cache.find(cache_id)
+        cache = self._current_cache()
+        entry = cache.find(cache_id)
         if entry is None:
             raise KeyError(cache_id)
         cid = str(entry["cache_id"])
         old_workspace = None
         with self._lock:
-            if self._active is not None and self._source_cache_id == cid:
+            if self._active is not None and self._bound_id(cache) == cid:
                 raise BusyError("Видео используется активным экспортом или операцией.")
-            if self._source_cache_id == cid:
+            if self._bound_id(cache) == cid:
                 self._source = None
                 self._source_id = ""
                 self._source_cache_id = ""
                 self._source_from_cache = False
                 self._segments = []
                 old_workspace, self._workspace = self._workspace, None
-        removed = self._cache.remove(cid)
+        removed = cache.remove(cid)
         if old_workspace is not None:
             self._cleanup(old_workspace)
         if removed is None:
@@ -462,7 +521,8 @@ class HorizontalManager:
         return {"ok": True, "deleted": True, "cache_id": cid, "cache": self.list_cache()}
 
     def save_cache_draft(self, cache_id: str, items: list[dict]) -> dict:
-        entry = self._cache.find(cache_id)
+        cache = self._current_cache()
+        entry = cache.find(cache_id)
         if entry is None:
             raise KeyError(cache_id)
         cid = str(entry["cache_id"])
@@ -472,9 +532,12 @@ class HorizontalManager:
             stored = [{"start": s.start, "end": s.end, "title": s.title} for s in validated]
         else:
             stored = []
-        self._cache.save_segments(cid, stored)
         with self._lock:
-            if self._source_cache_id == cid:
+            if self._source_cache_id == cid and not self._bound_id(cache):
+                raise ValueError("Хранилище изменилось. Откройте запись в выбранной папке.")
+        cache.save_segments(cid, stored)
+        with self._lock:
+            if self._bound_id(cache) == cid:
                 self._segments = [dict(item) for item in stored]
         return {"ok": True, "cache_id": cid, "segments": stored}
 
@@ -506,7 +569,8 @@ class HorizontalManager:
                         banner=banner_spec,
                     )
 
-            cache_id = self._source_cache_id
+            cache = self._current_cache()
+            cache_id = self._bound_id(cache)
             stored_segments = [
                 {"start": segment.start, "end": segment.end, "title": segment.title}
                 for segment in segments
@@ -515,7 +579,7 @@ class HorizontalManager:
             if cache_id:
                 self._segments = [dict(item) for item in stored_segments]
                 try:
-                    self._cache.save_segments(cache_id, stored_segments)
+                    cache.save_segments(cache_id, stored_segments)
                 except OSError:
                     log.warning("Не удалось сохранить черновик отрезков в кэш %s", cache_id)
             return result
@@ -525,8 +589,12 @@ class HorizontalManager:
         if self._closed or self._active:
             raise BusyError("Дождитесь завершения текущей операции или отмените её.")
         job = Job(kind, censor_profanity=censor_profanity, censor_mode=censor_mode)
+        # Keep export staging beside its destination for atomic publication.
+        root = paths.STORAGE_ROOT / "temp" / "horizontal" if kind == "source" else paths.projects_root_dir()
+        thread = threading.Thread(
+            target=self._run, args=(job, action, root.resolve()), daemon=True, name=f"horizontal-{kind}",
+        )
         self._jobs[job.id] = self._active = job
-        thread = threading.Thread(target=self._run, args=(job, action), daemon=True, name=f"horizontal-{kind}")
         try:
             thread.start()
         except RuntimeError:
@@ -555,7 +623,7 @@ class HorizontalManager:
             if self._closed:
                 log.warning("Не удалось удалить занятую временную папку %s", directory.name)
 
-    def _run(self, job: Job, action: Callable) -> None:
+    def _run(self, job: Job, action: Callable, root: Path) -> None:
         def update(stage: str, value: float) -> None:
             with self._lock:
                 if job.status == "running":
@@ -564,7 +632,6 @@ class HorizontalManager:
 
         work = None
         try:
-            root = paths.projects_root_dir().resolve()
             root.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix=".horizontal_", dir=root))
             job.operation.check()

@@ -627,9 +627,7 @@ def projects_root_dir() -> Path:
 
 def horizontal_cache_dir() -> Path:
     """Постоянный кэш скачанных видео и превью для горизонтальной нарезки 16:9."""
-    directory = runtime.user_data_dir() / "horizontal_cache"
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory
+    return STORAGE_ROOT / "horizontal_cache"
 
 
 def downloads_dir() -> Path:

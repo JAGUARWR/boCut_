@@ -52,6 +52,11 @@ def _median_rgb_from_corners_bgr(img_bgr) -> tuple[int, int, int] | None:
         img_bgr[h - ph : h, w - pw : w],
     ]
     samples = np.concatenate([p.reshape(-1, 3) for p in patches], axis=0)
+    # Игнорируем перекрытые логотипом или чёрными полосами углы.
+    b, g, r = samples.astype(np.int16).T
+    samples = samples[(g > r + 15) & (g > b + 15) & (g >= 40)]
+    if len(samples) < pw * ph // 2:
+        return None
     med_bgr = np.median(samples, axis=0).astype(np.uint8)
     hsv = cv2.cvtColor(med_bgr.reshape(1, 1, 3), cv2.COLOR_BGR2HSV)[0, 0]
     h_val, s_val, v_val = int(hsv[0]), int(hsv[1]), int(hsv[2])
@@ -130,24 +135,28 @@ def build_banner_key_filter(
     sim = max(0.01, min(0.80, float(similarity)))
     bld = max(0.0, min(0.50, float(blend)))
 
-    if mode == "green":
-        # colorkey работает в RGB и сохраняет альфу. Вызывающий код обязан
-        # поставить format=rgba до ключа и после него, чтобы scale/overlay не
-        # пересэмплировали картинку в YUV и не потеряли прозрачность.
-        color = normalize_key_color(key_color)
-        return f"colorkey={color}:{sim:.3f}:{bld:.3f}"
-
-    if mode == "black":
-        return f"format=yuva420p,lumakey=threshold={sim:.3f}:tolerance={bld:.3f}"
-
+    # RGB distance is measured from the key itself. lumakey used to remove
+    # a band around similarity, leaving pure black outside that band.
+    color = normalize_key_color(key_color) if mode == "green" else "0x000000"
     if mode == "black_screen":
-        # Мягкий fade чёрного фона с сохранением свечения (screen-эффект)
-        thr = max(0.01, min(0.30, round(sim * 0.14, 3)))
-        tol = max(0.02, min(0.45, round(sim * 0.45, 3)))
-        soft = max(0.10, min(0.65, round(bld + 0.27, 3)))
-        return f"format=yuva420p,lumakey=threshold={thr:.3f}:tolerance={tol:.3f}:softness={soft:.3f}"
+        sim = max(0.01, sim * 0.25)
+        bld = min(0.5, bld + 0.2)
+    # colorkey replaces alpha. Multiply its matte by the source alpha so
+    # transparent pixels in PNG/WebM stay transparent even with keying on.
+    return (
+        "split[key_original][key_rgb];"
+        f"[key_rgb]format=rgba,colorkey={color}:{sim:.3f}:{bld:.3f},format=gbrap[keyed];"
+        "[key_original]format=gbrap[native_alpha];"
+        "[keyed][native_alpha]blend=c3_mode=multiply,format=rgba"
+    )
 
-    return ""
+
+def scale_banner(size: str) -> str:
+    """Interpolate premultiplied colours so transparent RGB cannot bleed into edges."""
+    return (
+        f"format=gbrap,premultiply=inplace=1,scale={size}:flags=bilinear,"
+        "format=gbrap,unpremultiply=inplace=1,format=rgba"
+    )
 
 
 def probe_banner_dimensions(ffprobe: str, path: str | Path) -> tuple[int, int]:
@@ -194,6 +203,7 @@ def render_banner_preview_png(
     ffprobe: str,
     *,
     bg_mode: str = "green",
+    key_color: str | None = None,
     similarity: float = 0.22,
     blend: float = 0.08,
     duration: float | None = None,
@@ -220,10 +230,11 @@ def render_banner_preview_png(
             seek_ts = max(0.1, round(dur * 0.35, 3))
             seek_args = ["-ss", f"{seek_ts:.3f}"]
 
-    key_color = detect_green_key_color(p, ffmpeg=ffmpeg) if mode == "green" else DEFAULT_GREEN_HEX
+    if mode == "green" and not key_color:
+        key_color = detect_green_key_color(p, ffmpeg=ffmpeg)
     key_filter = build_banner_key_filter(
         mode,
-        key_color=key_color,
+        key_color=key_color or DEFAULT_GREEN_HEX,
         similarity=similarity,
         blend=blend,
     )
@@ -231,13 +242,15 @@ def render_banner_preview_png(
     if key_filter:
         vf = f"{vf},{key_filter},format=rgba"
 
+    from core import processor
+
     cmd = [
         ffmpeg,
         "-y",
         "-nostdin",
         "-v", "error",
         *seek_args,
-        "-i", str(p),
+        *processor._banner_input_args(str(p), ffprobe, loop=False),
         "-frames:v", "1",
         "-vf", vf,
         "-f", "image2pipe",

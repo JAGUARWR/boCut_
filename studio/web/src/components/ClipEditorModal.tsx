@@ -657,7 +657,7 @@ export const ClipEditorModal: React.FC<Props> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Редактор клипа"
-        className="w-full max-w-6xl max-h-[calc(var(--ui-vh)-32px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-6xl h-full max-h-[calc(var(--ui-vh)-32px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="modal-compact-head shrink-0 px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-3">
@@ -705,10 +705,11 @@ export const ClipEditorModal: React.FC<Props> = ({
             </button>
           </div>
         ) : (
-          <fieldset disabled={saving} className="flex-1 min-w-0 min-h-0 overflow-y-auto lg:overflow-hidden p-4">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-full min-h-0">
-              {/* Left: fixed 9:16 live preview */}
-              <div className="lg:col-span-5 flex flex-col items-center gap-2.5 bg-[#09090B] border border-white/[0.07] rounded-xl p-3 min-h-0 lg:overflow-y-auto">
+          <div data-dialog-scroll="" className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4">
+          <fieldset disabled={saving} className="min-w-0">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* Keep the preview next to long settings tabs. */}
+              <div className="lg:col-span-5 flex flex-col items-center gap-2.5 bg-[#09090B] border border-white/[0.07] rounded-xl p-3 lg:sticky lg:top-0 lg:self-start">
                 <div className="w-full flex items-center justify-between gap-2 text-[13px] text-[#9CA3AF]">
                   <span className="font-medium text-[#E4E4E7]">Предпросмотр 9:16</span>
                   <span className="text-[12.5px]">
@@ -797,7 +798,10 @@ export const ClipEditorModal: React.FC<Props> = ({
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => setActiveTab(tab.id)}
+                        onClick={() => {
+                          setActiveTab(tab.id);
+                          dialogRef.current?.querySelector("[data-dialog-scroll]")?.scrollTo(0, 0);
+                        }}
                         title={tab.hint}
                         className={`px-2.5 py-2 rounded-xl border text-left transition-colors ${
                           active
@@ -812,7 +816,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                   })}
                 </div>
 
-                <div className="flex-1 min-h-0 space-y-3 lg:overflow-y-auto lg:pr-1">
+                <div className="space-y-3">
                   {activeTab === "text" && (
                     <>
                       <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-3">
@@ -1820,6 +1824,7 @@ export const ClipEditorModal: React.FC<Props> = ({
               </div>
             </div>
           </fieldset>
+          </div>
         )}
 
         {/* Always-visible footer actions */}

@@ -4,7 +4,7 @@ import {
   FolderOpen, HardDrive, Link2, Loader2, Maximize, Pause, Play, Plus, RefreshCw, RotateCcw, RotateCw,
   Scissors, Trash2, Upload, Volume2, VolumeX, X,
 } from "lucide-react";
-import { api, nativePickVideo, type CensorMode, type HorizontalCacheEntry, type HorizontalJob, type HorizontalSource, type HorizontalState } from "../api";
+import { api, authHeaders, nativePickVideo, type CensorMode, type HorizontalCacheEntry, type HorizontalJob, type HorizontalSource, type HorizontalState } from "../api";
 import type { BannerAsset } from "../types";
 import { isEditableTarget } from "../utils/uiScale";
 import "./HorizontalCutterView.css";
@@ -48,7 +48,42 @@ function range(item: Pick<Cut, "start" | "end">, duration: number) {
   return { start, end: final, valid: start >= 0 && start < final && final <= duration };
 }
 
-function Player({ active, source, video, bounds, mark, onError }: {
+function BannerPreview({ file, mode, scale, position }: {
+  file: string; mode: string; scale: string; position: string;
+}) {
+  const [url, setUrl] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ bg_mode: mode, similarity: mode === "black" ? "0.12" : "0.2" });
+    let objectUrl = "";
+    setFailed(false);
+    setUrl("");
+    fetch(`/api/banners/${encodeURIComponent(file)}/preview?${params}`, {
+      headers: authHeaders(), signal: controller.signal,
+    }).then(response => {
+      if (!response.ok) throw Error();
+      return response.blob();
+    }).then(blob => {
+      if (controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [file, mode]);
+  const ratio = Number(scale.replace(",", "."));
+  return <div className="hc-preview" data-position={position}>
+    {url && <img alt="" src={url} style={{width: 100 * Math.min(1, Math.max(0.1, ratio || 0.35)) + "%"}}/>}
+    <span>{failed ? "Превью недоступно" : url ? "Положение баннера" : "Загрузка баннера…"}</span>
+  </div>;
+}
+
+function Player({ active, source, video, bounds, rows, mark, onError, children }: {
+  rows: ReturnType<typeof range>[];
+  children?: React.ReactNode;
   active: boolean;
   source: HorizontalSource | null;
   video: React.RefObject<HTMLVideoElement>;
@@ -57,9 +92,18 @@ function Player({ active, source, video, bounds, mark, onError }: {
   onError: (text: string) => void;
 }) {
   const [position, setPosition] = useState(0);
+  const [zoomStart, setZoomStart] = useState<number | null>(null);
+  const [speed, setSpeed] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const duration = source?.duration ?? 0;
+  const start = zoomStart ?? 0;
+  const end = zoomStart === null ? duration : Math.min(start + 60, duration);
+  const centerOn = (t: number) => Math.max(0, Math.min(t - 30, duration - 60));
+  useEffect(() => {
+    if (zoomStart !== null && (position < start || position > end)) setZoomStart(centerOn(position));
+  }, [position, start, end, zoomStart, duration]);
+
   const toggle = useCallback(() => {
     const v = video.current;
     if (!v) return;
@@ -87,7 +131,8 @@ function Player({ active, source, video, bounds, mark, onError }: {
       } else if (event.code === "KeyI") mark("start");
       else if (event.code === "KeyO") mark("end");
       else if (event.code === "ArrowLeft" || event.code === "ArrowRight") {
-        seek((video.current?.currentTime ?? 0) + (event.code === "ArrowLeft" ? -5 : 5));
+        const step = event.shiftKey ? 1 : 5;
+        seek((video.current?.currentTime ?? 0) + (event.code === "ArrowLeft" ? -step : step));
       } else return;
       event.preventDefault();
     };
@@ -95,7 +140,13 @@ function Player({ active, source, video, bounds, mark, onError }: {
     return () => window.removeEventListener("keydown", onKey);
   }, [active, source, mark, seek, toggle, video]);
 
-  const percent = (n: number) => (duration ? Math.min(100, n * 100 / duration) : 0) + "%";
+  const percent = (seconds: number) => (end > start ? seconds * 100 / (end - start) : 0) + "%";
+  const region = (r: ReturnType<typeof range>, key: number) =>
+    r.valid && r.end > start && r.start < end && <div key={key}
+      className={key < 0 ? "hc-region" : "hc-mark"} style={{
+        left: percent(Math.max(0, r.start - start)),
+        width: percent(Math.min(end, r.end) - Math.max(start, r.start)),
+      }} />;
   return (
     <>
       <div className="hc-stage">
@@ -116,6 +167,7 @@ function Player({ active, source, video, bounds, mark, onError }: {
               <span>Откройте файл или загрузите запись по ссылке</span>
             </div>
           )}
+          {source && children}
         </div>
       </div>
       <div className="hc-toolbar">
@@ -130,6 +182,14 @@ function Player({ active, source, video, bounds, mark, onError }: {
           5 <RotateCw size={16} />
         </button>
         <div className="hc-clock"><b>{time(position)}</b> / {time(duration, false)}</div>
+        <select className="hc-speed" disabled={!source} aria-label="Скорость просмотра" value={speed}
+          onChange={e => {
+            const next = Number(e.target.value);
+            if (video.current) video.current.playbackRate = next;
+            setSpeed(next);
+          }}>
+          {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(n => <option value={n} key={n}>{n}×</option>)}
+        </select>
         <button disabled={!source} onClick={() => setMuted(!muted)} aria-label={muted ? "Включить звук" : "Выключить звук"}>
           {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
         </button>
@@ -140,15 +200,22 @@ function Player({ active, source, video, bounds, mark, onError }: {
       </div>
       <div className="hc-track">
         <div className="hc-rail">
-          {bounds.valid && <div className="hc-region" style={{
-            left: percent(bounds.start), width: percent(bounds.end - bounds.start),
-          }} />}
-          <div className="hc-cursor" style={{ left: percent(position) }} />
+          {rows.map(region)}
+          {region(bounds, -1)}
+          <div className="hc-cursor" style={{ left: percent(Math.min(end, Math.max(start, position)) - start) }} />
         </div>
         <input aria-label="Время воспроизведения" aria-valuetext={time(position)} type="range"
-          min={0} max={duration || 1} step={0.001} value={position} disabled={!source}
+          min={start} max={end || 1} step={0.001} value={position} disabled={!source}
           onChange={e => seek(Number(e.target.value))} onPointerUp={e => e.currentTarget.blur()} />
       </div>
+      {duration > 60 && <div className="hc-scale">
+        <button aria-pressed={zoomStart !== null} title="Увеличить минуту вокруг курсора"
+          onClick={() => setZoomStart(zoomStart === null ? centerOn(position) : null)}>
+          {zoomStart === null ? "Приблизить · 60 с" : "Вся запись"}
+        </button>
+        <span>{time(start, false)} – {time(end, false)}</span>
+        <span>Shift + ← / → · 1 с</span>
+      </div>}
     </>
   );
 }
@@ -212,6 +279,10 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   const [copy, setCopy] = useState(false);
   const [censor, setCensor] = useState(false);
   const [censorMode, setCensorMode] = useState<CensorMode>("beep");
+  const restoredCuts = useRef<Cut[]>([]);
+  const pendingDraft = useRef<(() => Promise<void>) | null>(null);
+  const saves = useRef(Promise.resolve());
+  const [draftStatus, setDraftStatus] = useState("");
   const [cacheItems, setCacheItems] = useState<HorizontalCacheEntry[]>([]);
   const [cacheOpen, setCacheOpen] = useState(false);
   const [cacheBusy, setCacheBusy] = useState("");
@@ -225,7 +296,8 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   const [bannerDur, setBannerDur] = useState("5");
   const [bannerScale, setBannerScale] = useState("0.35");
   const [bannerPos, setBannerPos] = useState<"bottom" | "top" | "center" | "bottom_right" | "bottom_left">("bottom");
-  const [bannerChroma, setBannerChroma] = useState(false);
+  const [bannerBg, setBannerBg] = useState<"none" | "green" | "black" | "black_screen">("none");
+  const [previewBanner, setPreviewBanner] = useState(true);
   const [bannerAudio, setBannerAudio] = useState(false);
   const [bannerBusy, setBannerBusy] = useState(false);
   const [bannerMsg, setBannerMsg] = useState("");
@@ -245,8 +317,9 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     try {
       const res = await api.horizontalCache();
       setCacheItems(res.cache || res.items || []);
-    } catch {
-      /* cache list is optional while offline */
+      setCacheMsg("");
+    } catch (e) {
+      setCacheMsg("Кэш недоступен. " + message(e));
     }
   }, []);
 
@@ -289,22 +362,33 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
   }, []);
 
   useEffect(() => {
+    if (!active) return;
     let stale = false;
     api.horizontalState().then(s => { if (!stale) accept(s); })
       .catch(e => { if (!stale) setError(message(e)); })
       .finally(() => { if (!stale) setLoading(false); });
-    void refreshCache();
     return () => { stale = true; };
-  }, [accept, refreshCache]);
+  }, [active, accept]);
 
   useEffect(() => {
-    if (!source) return;
+    if (active) void refreshCache();
+  }, [active, source?.id, refreshCache]);
+
+  useEffect(() => {
+    setDraftStatus("");
+    if (!source) {
+      setCuts([]);
+      setSelected(null);
+      setShowFiles(false);
+      return;
+    }
     const restored = (state.segments || []).map((segment, index) => ({
       id: index + 1,
       title: segment.title || `Отрезок ${index + 1}`,
       start: time(segment.start),
       end: time(segment.end),
     }));
+    restoredCuts.current = restored;
     setCuts(restored);
     setSelected(null);
     setDraft({start: time(0), end: time(source.duration)});
@@ -320,16 +404,41 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
 
   useEffect(() => {
     const cacheId = source?.cache_id;
-    if (!cacheId || duration <= 0) return;
-    const timer = window.setTimeout(() => {
-      const segments = cuts.map(c => {
-        const bounds = range(c, duration);
-        return { start: bounds.start, end: bounds.end, title: c.title };
-      }).filter(segment => Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.end > segment.start);
-      void api.horizontalSaveDraft(cacheId, segments).catch(() => {});
-    }, 450);
-    return () => window.clearTimeout(timer);
+    if (!cacheId || duration <= 0 || cuts === restoredCuts.current) {
+      setDraftStatus("");
+      return;
+    }
+    const segments = cuts.map(c => ({ ...range(c, duration), title: c.title }));
+    if (segments.some(s => !s.valid)) {
+      setDraftStatus("Исправьте границы для сохранения");
+      return;
+    }
+    let timer: number;
+    const save = () => {
+      window.clearTimeout(timer);
+      pendingDraft.current = null;
+      saves.current = saves.current.then(async () => {
+        await api.horizontalSaveDraft(cacheId, segments.map(({start, end, title}) => ({start, end, title})));
+        setCacheItems(items => items.map(item => item.cache_id === cacheId
+          ? {...item, segments_count: segments.length} : item));
+        setDraftStatus("Отрезки сохранены");
+      }).catch(() => setDraftStatus("Не удалось сохранить отрезки"));
+      return saves.current;
+    };
+    setDraftStatus("Сохранение…");
+    pendingDraft.current = save;
+    timer = window.setTimeout(save, 450);
+    return () => {
+      window.clearTimeout(timer);
+      pendingDraft.current = null;
+    };
   }, [cuts, duration, source?.cache_id]);
+
+  const flushDraft = () => pendingDraft.current?.() ?? saves.current;
+
+  useEffect(() => {
+    if (!active) void flushDraft();
+  }, [active]);
 
   useEffect(() => {
     if (added.current && list.current) list.current.scrollTop = list.current.scrollHeight;
@@ -369,9 +478,8 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     if (cuts.length && !window.confirm("Открыть другое видео? Текущий список отрезков будет очищен. Готовые файлы сохранятся.")) return;
     video.current?.pause();
     void run(async () => {
-      const next = await api.horizontalSource(value.trim());
-      void refreshCache();
-      return next;
+      await flushDraft();
+      return api.horizontalSource(value.trim());
     });
   };
 
@@ -383,10 +491,11 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     setError("");
     setCacheBusy(entry.cache_id);
     try {
+      await flushDraft();
       const next = await api.horizontalSelectCache(entry.cache_id);
       accept(next);
-      setCacheMsg("Видео открыто из кэша мгновенно.");
-      void refreshCache();
+      setCacheOpen(false);
+      setCacheMsg("");
     } catch (e) {
       setError(message(e));
     } finally {
@@ -400,7 +509,6 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
     setCacheBusy(entry.cache_id);
     try {
       await api.horizontalDeleteCache(entry.cache_id);
-      setCacheMsg("Видео удалено из кэша.");
       if (source?.cache_id === entry.cache_id) accept(await api.horizontalState());
       void refreshCache();
     } catch (e) {
@@ -466,23 +574,26 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
       }
     }
     setShowFiles(false);
-    void run(() => api.horizontalExport({
-      source_id: source.id,
-      segments: rows.map(({ start, end, title }) => ({ start, end, title })),
-      merge, stream_copy: bannerFile ? false : copy,
-      censor_profanity: censor, censor_mode: censorMode,
-      ...(bannerFile ? {
-        banner_file: bannerFile,
-        banner_mode: bannerMode,
-        banner_timing: bannerTiming,
-        banner_at_sec: bannerAtSec,
-        banner_duration_sec: bannerDurationSec,
-        banner_scale: bannerScaleValue,
-        banner_position: bannerPos,
-        banner_chromakey: bannerChroma,
-        banner_audio: bannerAudio,
-      } : {}),
-    }));
+    void run(async () => {
+      await flushDraft();
+      return api.horizontalExport({
+        source_id: source.id,
+        segments: rows.map(({ start, end, title }) => ({ start, end, title })),
+        merge, stream_copy: bannerFile ? false : copy,
+        censor_profanity: censor, censor_mode: censorMode,
+        ...(bannerFile ? {
+          banner_file: bannerFile,
+          banner_mode: bannerMode,
+          banner_timing: bannerTiming,
+          banner_at_sec: bannerAtSec,
+          banner_duration_sec: bannerDurationSec,
+          banner_scale: bannerScaleValue,
+          banner_position: bannerPos,
+          banner_bg_mode: bannerBg,
+          banner_audio: bannerAudio,
+        } : {}),
+      });
+    });
   };
 
   const draftRange = range(draft, duration);
@@ -493,7 +604,9 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
         <h1>Горизонтальная нарезка <span>16:9</span></h1>
         {source && <div className="hc-source" title={source.name}>
           <FileVideo size={15}/><span>{source.name}</span>{source.width}×{source.height}
-          {source.cached && <span className="hc-cache-badge">Загружено из кэша</span>}
+          {source.cache_id && <span className="hc-cache-badge" role="status">
+            {draftStatus || (source.cached ? "Загружено из кэша" : "Сохранено в кэше")}
+          </span>}
         </div>}
       </header>
 
@@ -517,25 +630,30 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
       </div>}
 
       <div className="hc-cache">
-        <button type="button" className="hc-cache-toggle" onClick={() => setCacheOpen(v => !v)} aria-expanded={cacheOpen}>
-          <HardDrive size={15}/> Сохранённые видео (кэш) <span>{cacheItems.length}</span>
-          <RefreshCw size={13} className={cacheBusy ? "animate-spin" : ""} onClick={e => { e.stopPropagation(); void refreshCache(); }}/>
-        </button>
+        <div className="hc-cache-head">
+          <button type="button" className="hc-cache-toggle" onClick={() => setCacheOpen(v => !v)} aria-expanded={cacheOpen}>
+            <HardDrive size={15}/> Сохранённые видео (кэш) <span>{cacheItems.length}</span>
+          </button>
+          <button type="button" aria-label="Обновить кэш" disabled={Boolean(cacheBusy)} onClick={() => void refreshCache()}>
+            <RefreshCw size={13} className={cacheBusy ? "animate-spin" : ""}/>
+          </button>
+        </div>
         {cacheOpen && (
           <div className="hc-cache-list">
             {!cacheItems.length ? (
               <span className="hc-cache-empty">Скачанные по ссылке видео сохранятся здесь для мгновенного открытия.</span>
             ) : cacheItems.map(entry => (
               <div key={entry.cache_id} className="hc-cache-item">
-                <button type="button" className="hc-cache-pick" disabled={locked || Boolean(cacheBusy)}
-                  onClick={() => void selectCached(entry)} title="Открыть из кэша с сохранёнными отрезками">
-                  <strong>{entry.title || "Видео"}</strong>
+                <button type="button" className="hc-cache-pick" disabled={locked || Boolean(cacheBusy) || entry.video_exists === false}
+                  onClick={() => void selectCached(entry)} title={entry.cache_key}>
+                  <strong>{entry.video_exists === false ? "Файл недоступен" :
+                    entry.title && entry.title !== "video" ? entry.title : entry.cache_key}</strong>
                   <small>
                     {lengthText(entry.duration)} · {(Math.max(0, entry.size_bytes) / 1048576).toFixed(1)} МБ
                     {entry.segments_count ? ` · отрезков: ${entry.segments_count}` : ""}
                   </small>
                 </button>
-                <button type="button" className="hc-cache-delete" disabled={Boolean(cacheBusy)}
+                <button type="button" className="hc-cache-delete" disabled={locked || Boolean(cacheBusy)}
                   onClick={() => void deleteCached(entry)} aria-label={`Удалить ${entry.title} из кэша`} title="Удалить из кэша">
                   {cacheBusy === entry.cache_id ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>}
                 </button>
@@ -548,7 +666,10 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
 
       <div className="hc-workspace">
         <section className="hc-left" aria-label="Плеер и разметка">
-          <Player key={source?.id || "empty"} {...{active, source, video, bounds, mark}} onError={setError}/>
+          <Player key={source?.id || "empty"} {...{active, source, video, bounds, rows, mark}} onError={setError}>
+            {active && bannerOpen && bannerFile && previewBanner &&
+              <BannerPreview file={bannerFile} mode={bannerBg} scale={bannerScale} position={bannerPos}/>}
+          </Player>
           <div className="hc-draft">
             {(["start", "end"] as const).map(side => (
               <div key={side} className="hc-field">
@@ -676,7 +797,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
               <summary>Баннер / реклама {bannerFile && <span>выбран</span>}</summary>
               <div className="hc-banner-body">
                 <label>Файл
-                  <select value={bannerFile} disabled={locked || bannerBusy}
+                  <select aria-label="Файл баннера" value={bannerFile} disabled={locked || bannerBusy}
                     onChange={e => { setBannerFile(e.target.value); setBannerMsg(""); }}>
                     <option value="">Без баннера</option>
                     {banners.map(b => (
@@ -697,7 +818,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
                     }} />
                 </label>
                 <label>Режим
-                  <select value={bannerMode} disabled={locked || !bannerFile}
+                  <select aria-label="Режим баннера" value={bannerMode} disabled={locked || !bannerFile}
                     onChange={e => setBannerMode(e.target.value as "overlay" | "midroll_pause")}>
                     <option value="overlay">Поверх видео</option>
                     <option value="midroll_pause">Пауза и вставка</option>
@@ -728,7 +849,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
                     onChange={e => setBannerScale(e.target.value)} />
                 </label>
                 <label>Место
-                  <select value={bannerPos} disabled={locked || !bannerFile || bannerMode === "midroll_pause"}
+                  <select value={bannerPos} disabled={locked || !bannerFile}
                     onChange={e => setBannerPos(e.target.value as "bottom" | "top" | "center" | "bottom_right" | "bottom_left")}>
                     <option value="bottom">Снизу</option>
                     <option value="top">Сверху</option>
@@ -740,9 +861,18 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
               </div>
               <div className="hc-banner-checks">
                 <label>
-                  <input type="checkbox" checked={bannerChroma} disabled={locked || !bannerFile || bannerMode === "midroll_pause"}
-                    onChange={e => setBannerChroma(e.target.checked)} />
-                  Убрать зелёный фон
+                  <input type="checkbox" checked={previewBanner} disabled={!bannerFile}
+                    onChange={e => setPreviewBanner(e.target.checked)} />
+                  Показать на кадре
+                </label>
+                <label>Фон
+                  <select aria-label="Фон баннера" value={bannerBg} disabled={locked || !bannerFile}
+                    onChange={e => setBannerBg(e.target.value as typeof bannerBg)}>
+                    <option value="none">Сохранить</option>
+                    <option value="green">Зелёный / салатовый</option>
+                    <option value="black">Чёрный</option>
+                    <option value="black_screen">Чёрный (свечение)</option>
+                  </select>
                 </label>
                 <label>
                   <input type="checkbox" checked={bannerAudio} disabled={locked || !bannerFile}
@@ -752,7 +882,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
               </div>
               <small>
                 {bannerFile
-                  ? "С баннером потоковое копирование отключается: экспорт идёт точным рендером 1920×1080. Для склейки баннер вставляется один раз в готовое видео."
+                  ? "При склейке баннер появится один раз, при нарезке — в каждом клипе. На паузе под баннером останется стоп-кадр."
                   : "Баннер можно наложить поверх видео или вставить паузой в середине, начале, конце или на заданной секунде."}
               </small>
               {bannerMsg && <span className="hc-banner-msg">{bannerMsg}</span>}
@@ -776,7 +906,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
                   onClick={() => void run(() => api.horizontalCancel(job.job_id))}>Отменить</button>
               </div>
             ) : (
-              <button className="hc-primary" disabled={locked || !source || invalid !== -1 || cuts.length === 0}
+              <button className="hc-primary" disabled={locked || bannerBusy || !source || invalid !== -1 || cuts.length === 0}
                 onClick={exportCuts}>
                 {loading ? <Loader2 className="animate-spin" size={16}/> : <Scissors size={16}/>}
                 Нарезать 16:9
