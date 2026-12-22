@@ -28,7 +28,6 @@ import type {
   QueuedJobSummary,
   RepairResult,
   RepairStatus,
-  RetentionPreset,
   SchedulePreviewItem,
   StorageDriveInfo,
   Streamer,
@@ -97,10 +96,6 @@ function bootstrapApiToken(): string {
 let _apiToken: string = bootstrapApiToken();
 let _sessionPromise: Promise<void> | null = null;
 
-export function getApiToken(): string {
-  return _apiToken;
-}
-
 export function authHeaders(extra?: HeadersInit): Record<string, string> {
   const out: Record<string, string> = {};
   if (extra instanceof Headers) {
@@ -120,40 +115,70 @@ export function authHeaders(extra?: HeadersInit): Record<string, string> {
   return out;
 }
 
+const REQUEST_TIMEOUT_MS = 45_000;
+
 export async function initSession(): Promise<void> {
   if (_sessionPromise) return _sessionPromise;
-  _sessionPromise = (async () => {
+  const pending = (async () => {
     if (!_apiToken) {
       _apiToken = bootstrapApiToken();
     }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 10_000);
     try {
-      await fetch("/api/auth/session", {
+      const resp = await fetch("/api/auth/session", {
         method: "POST",
         credentials: "same-origin",
         headers: authHeaders(),
+        signal: controller.signal,
       });
-    } catch {
-      /* retry on next demand if needed */
+      if (!resp.ok) throw new Error(`session ${resp.status}`);
+    } finally {
+      window.clearTimeout(timer);
     }
-  })();
-  return _sessionPromise;
+  })().catch(() => {
+    // Не кэшируем упавшую инициализацию: следующий запрос повторит /auth/session.
+    if (_sessionPromise === pending) _sessionPromise = null;
+  });
+  _sessionPromise = pending;
+  return pending;
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   await initSession();
-  const resp = await fetch(url, {
-    credentials: "same-origin",
-    ...init,
-    headers: authHeaders({
-      "Content-Type": "application/json",
-      ...(init?.headers as Record<string, string> | undefined),
-    }),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new ApiError(data.detail || `Ошибка ${resp.status}`, data.code);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const outerSignal = init?.signal;
+  if (outerSignal) {
+    if (outerSignal.aborted) controller.abort();
+    else outerSignal.addEventListener("abort", () => controller.abort(), { once: true });
   }
-  return data as T;
+  try {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      ...init,
+      signal: controller.signal,
+      headers: authHeaders({
+        "Content-Type": "application/json",
+        ...(init?.headers as Record<string, string> | undefined),
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new ApiError(data.detail || `Ошибка ${resp.status}`, data.code);
+    }
+    return data as T;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("Сервер не ответил вовремя. Повторите попытку.");
+    }
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new ApiError("Сервер не ответил вовремя. Повторите попытку.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export interface HorizontalSource {
@@ -260,7 +285,6 @@ export const api = {
   health: (refreshHw = false) =>
     req<HealthInfo>(`/api/health${refreshHw ? "?refresh_hw=true" : ""}`),
   assets: () => req<AssetsInfo>("/api/assets"),
-  listRetentionPresets: () => req<{ presets: RetentionPreset[] }>("/api/retention/presets"),
   probeAudioTracks: (source: string) =>
     req<{ tracks: AudioTrackInfo[]; default_track: number | null }>("/api/media/audio-tracks", {
       method: "POST",
@@ -323,29 +347,11 @@ export const api = {
     }
     return data as { path: string; url: string };
   },
-  openBannersFolder: () => req<{ ok: boolean; folder: string }>("/api/banners/open-folder", { method: "POST" }),
   openUrl: (url: string) =>
     req<{ ok: boolean }>("/api/open-url", {
       method: "POST",
       body: JSON.stringify({ url }),
     }),
-  listRetentions: () => req<{ retentions: RetentionVideoItem[]; folder: string }>("/api/retentions"),
-  uploadRetention: async (file: File) => {
-    await initSession();
-    const fd = new FormData();
-    fd.append("file", file);
-    const resp = await fetch("/api/retentions", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: authHeaders(),
-      body: fd,
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new ApiError(data.detail || `Ошибка загрузки (${resp.status})`, data.code);
-    }
-    return data as { ok: boolean; uploaded: RetentionVideoItem; retentions: RetentionVideoItem[] };
-  },
   uploadRetentions: async (files: File[]) => {
     await initSession();
     const fd = new FormData();
@@ -394,15 +400,6 @@ export const api = {
       method: "DELETE",
     }),
   getRetentionGeneratorMeta: () => req<RetentionGeneratorMeta>("/api/retentions/generator/meta"),
-  retentionGeneratorPreviewUrl: (params: { scene: string; palette: string; seed: number; aspect: string }) => {
-    const qs = new URLSearchParams({
-      scene: params.scene,
-      palette: params.palette,
-      seed: String(params.seed),
-      aspect: params.aspect,
-    });
-    return `/api/retentions/generator/preview?${qs.toString()}`;
-  },
   startRetentionGenerator: (payload: RetentionGeneratorStartPayload) =>
     req<{ ok: boolean; job_id: string; status: string; seed: number; name: string }>(
       "/api/retentions/generator/start",
@@ -483,10 +480,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ rerender }),
     }),
-  getRerenderAllStatus: (projectId: string) =>
-    req<{ batch: BatchRerenderStatus | null }>(
-      `/api/projects/${encodeURIComponent(projectId)}/rerender-all/status`
-    ),
   cancelRerenderAll: (projectId: string) =>
     req<{ ok: boolean; cancelled: boolean; batch: BatchRerenderStatus | null }>(
       `/api/projects/${encodeURIComponent(projectId)}/rerender-all/cancel`,
@@ -675,13 +668,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, config }),
     }),
-  updatePreset: (id: string, payload: { name?: string; config?: StudioConfig }) =>
-    req<{ preset: Preset; presets: Preset[] }>(`/api/presets/${id}`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    }),
-  deletePreset: (id: string) =>
-    req<{ deleted: boolean; presets?: Preset[] }>(`/api/presets/${id}`, { method: "DELETE" }),
   checkSourceCache: (url: string, maxQuality = "1080p") =>
     req<{ cached: boolean; height: number; title: string; key?: string }>(
       `/api/source-cache/check?url=${encodeURIComponent(url)}&max_quality=${encodeURIComponent(maxQuality)}`
@@ -749,14 +735,6 @@ export const api = {
     }),
   deleteModel: (key: string) =>
     req<{ ok: boolean }>(`/api/models/${encodeURIComponent(key)}`, { method: "DELETE" }),
-  youtubeLogin: () =>
-    req<{ ok: boolean; logged_in: boolean; cookies_count: number; error?: string }>("/api/youtube/login", {
-      method: "POST",
-    }),
-  youtubeLogout: () =>
-    req<{ ok: boolean; youtube_auth_ok: boolean }>("/api/youtube/logout", {
-      method: "POST",
-    }),
   startBot: () => req<{ running: boolean; pid: number }>("/api/bot/start", { method: "POST" }),
   stopBot: () => req<{ running: boolean }>("/api/bot/stop", { method: "POST" }),
 
@@ -854,17 +832,6 @@ export const api = {
         ),
       }
     ),
-  startLiveCaptureUrl: (payload: {
-    url: string;
-    duration_minutes?: number;
-    config?: Partial<StudioConfig>;
-    live_title?: string;
-    streamer_name?: string;
-  }) =>
-    req<{ ok: boolean; capture: LiveCapture; capture_id: string }>(
-      "/api/live-capture/start",
-      { method: "POST", body: JSON.stringify(payload) }
-    ),
   stopLiveCapture: (captureId: string) =>
     req<{ ok: boolean; capture: LiveCapture; capture_id: string }>(
       `/api/live-capture/${encodeURIComponent(captureId)}/stop`,
@@ -908,15 +875,4 @@ export async function nativePickFolder(): Promise<string | null> {
   return null;
 }
 
-export async function nativePickFile(title?: string): Promise<string | null> {
-  if (window.pywebview?.api?.pick_file) {
-    return await window.pywebview.api.pick_file(title);
-  }
-  return null;
-}
 
-export async function nativeRevealFile(path: string): Promise<void> {
-  if (window.pywebview?.api?.reveal_file) {
-    await window.pywebview.api.reveal_file(path);
-  }
-}

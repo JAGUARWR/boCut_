@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, nativePickVideo } from "./api";
 import { normalizeStudioConfig, retentionPatchFromPreset } from "./utils/configNorm";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -119,8 +119,6 @@ export default function App() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const [errorMsg, setErrorMsg] = useState("");
-  const [webcamLoading, setWebcamLoading] = useState(false);
-  const [webcamStatus, setWebcamStatus] = useState("");
   const [webcamFrameUrl, setWebcamFrameUrl] = useState<string | null>(null);
   const [webcamPickerOpen, setWebcamPickerOpen] = useState(false);
   const [publishTarget, setPublishTarget] = useState<Clip | null>(null);
@@ -142,6 +140,8 @@ export default function App() {
   const [sessionReady, setSessionReady] = useState(false);
   const updater = useUpdateStatus();
   const initialBootPickedRef = useRef(false);
+  const projectRequestRef = useRef(0);
+  const configDirtyRef = useRef(false);
 
   // Тихая фоновая проверка обновлений после запуска: ошибки сети не мешают UI.
   useEffect(() => {
@@ -171,7 +171,7 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const refreshHealth = async (refreshHw = false): Promise<HealthInfo | null> => {
+  const refreshHealth = useCallback(async (refreshHw = false): Promise<HealthInfo | null> => {
     try {
       const data = await api.health(refreshHw);
       setHealth(data);
@@ -180,7 +180,7 @@ export default function App() {
       /* ignore transient boot polling */
       return null;
     }
-  };
+  }, []);
 
   const refreshProjects = async (): Promise<Project[]> => {
     try {
@@ -192,6 +192,31 @@ export default function App() {
       /* ignore */
       return [];
     }
+  };
+
+  const applyProjectDetail = (
+    detail: {
+      project: Project;
+      clips: Clip[];
+      logs?: string[];
+      batch_rerender?: BatchRerenderStatus | null;
+      queued_jobs?: QueuedJobSummary[];
+    },
+    opts: { selectFirstReady?: boolean; preserveLists?: boolean } = {}
+  ) => {
+    setActiveProject(detail.project);
+    setClips(detail.clips);
+    if (!opts.preserveLists) setProjectLogs(detail.logs || []);
+    setBatchRerender(detail.batch_rerender || null);
+    if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
+    configDirtyRef.current = true;
+    setConfig(normalizeStudioConfig({ ...FALLBACK_CONFIG, ...detail.project.config }));
+    setSource(detail.project.source_url_or_path);
+    setSelectedBatchIds([]);
+    setPreviewUrl(null);
+    setSelectedClipId(
+      opts.selectFirstReady ? detail.clips.find((c) => c.status === "ready")?.id || null : null
+    );
   };
 
   useEffect(() => {
@@ -228,20 +253,20 @@ export default function App() {
         if (target) {
           try {
             const detail = await api.getProject(target.id);
-            setActiveProject(detail.project);
-            setClips(detail.clips);
-            setProjectLogs(detail.logs || []);
-            setBatchRerender(detail.batch_rerender || null);
-            if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
-            setSource(detail.project.source_url_or_path);
+            if (!alive) return;
+            applyProjectDetail(detail);
           } catch {
             /* ignore */
           }
         }
       });
       api.assets().then((a) => {
+        if (!alive) return;
         setAssets(a);
-        setConfig((prev) => ({ ...a.default_config, ...prev }));
+        setConfig((prev) => {
+          if (configDirtyRef.current) return prev;
+          return normalizeStudioConfig({ ...a.default_config });
+        });
       }).catch(() => {});
       api.listPresets().then((r) => setPresets(r.presets)).catch(() => {});
     });
@@ -306,8 +331,10 @@ export default function App() {
   }, [shouldPoll, activeProject?.id]);
 
   const patchConfig = (patch: Partial<StudioConfig>) => {
+    configDirtyRef.current = true;
+    setPreviewUrl(null);
     setConfig((prev) => {
-      const next = { ...prev, ...patch };
+      const next = normalizeStudioConfig({ ...prev, ...patch });
       if (patch.source_mode === "movies") {
         if (next.crop_mode === "split") next.crop_mode = "blur";
         if (next.movie_autocrop === undefined) next.movie_autocrop = true;
@@ -317,6 +344,7 @@ export default function App() {
     if (patch.source_mode === "movies" && /^https?:\/\//i.test(source.trim())) {
       setSource("");
       setAudioTracks([]);
+      setAudioTracksLoading(false);
     }
   };
 
@@ -325,6 +353,7 @@ export default function App() {
     const isLocalFile = Boolean(trimmed) && !/^https?:\/\//i.test(trimmed);
     if (!isLocalFile || config.source_mode !== "movies") {
       if (!isLocalFile) setAudioTracks([]);
+      setAudioTracksLoading(false);
       return;
     }
     let cancelled = false;
@@ -347,26 +376,15 @@ export default function App() {
       });
     return () => {
       cancelled = true;
+      setAudioTracksLoading(false);
     };
   }, [source, config.source_mode]);
-
-  const refreshBanners = async () => {
-    const res = await api.listBanners();
-    setAssets((prev) => (prev ? { ...prev, banners: res.banners } : prev));
-  };
 
   const handleUploadBanner = async (file: File): Promise<string | void> => {
     const res = await api.uploadBanner(file);
     setAssets((prev) => (prev ? { ...prev, banners: res.banners } : prev));
-    if (res.uploaded?.name) {
-      patchConfig({ banner_file: res.uploaded.name });
-      return res.uploaded.name;
-    }
+    if (res.uploaded?.name) return res.uploaded.name;
     return file.name;
-  };
-
-  const handleOpenBannersFolder = async () => {
-    await api.openBannersFolder();
   };
 
   const handleMusicUpdated = (items: MusicTrack[]) => {
@@ -376,7 +394,6 @@ export default function App() {
   const updateSource = (nextSource: string) => {
     setSource(nextSource);
     setWebcamFrameUrl(null);
-    setWebcamStatus("");
     if (config.webcam_locked || config.audio_stream_index != null) {
       patchConfig({ webcam_locked: false, audio_stream_index: null });
     }
@@ -471,22 +488,25 @@ export default function App() {
 
   const handlePrioritizeProject = async (projectId: string, forceNow: boolean) => {
     setErrorMsg("");
+    const requestId = ++projectRequestRef.current;
     try {
       const res = await api.prioritizeJob(projectId, forceNow);
+      if (requestId !== projectRequestRef.current) return;
       if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
       if (forceNow || activeProject?.id === projectId) {
         try {
           const detail = await api.getProject(projectId);
-          setActiveProject(detail.project);
-          setClips(detail.clips);
-          setProjectLogs(detail.logs || []);
-          if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
-          setSource(detail.project.source_url_or_path);
+          if (requestId !== projectRequestRef.current) return;
+          applyProjectDetail(detail);
         } catch {
+          if (requestId !== projectRequestRef.current) return;
           setActiveProject(res.project);
+          setSource(res.project.source_url_or_path);
+          setConfig(normalizeStudioConfig({ ...FALLBACK_CONFIG, ...res.project.config }));
+          setSelectedClipId(null);
+          setSelectedBatchIds([]);
+          setPreviewUrl(null);
         }
-        setSelectedClipId(null);
-        setPreviewUrl(null);
         setTab("studio");
       }
       await refreshProjects();
@@ -526,24 +546,26 @@ export default function App() {
 
   const handleResumeProject = async (projectId: string, restart = false) => {
     setErrorMsg("");
+    const requestId = ++projectRequestRef.current;
+    setSelectedClipId(null);
+    setSelectedBatchIds([]);
+    setPreviewUrl(null);
     try {
       const res = await api.resumeJob(projectId, restart);
+      if (requestId !== projectRequestRef.current) return;
       setActiveProject(res.project);
       setSource(res.project.source_url_or_path);
+      configDirtyRef.current = true;
+      setConfig(normalizeStudioConfig({ ...FALLBACK_CONFIG, ...(res.project.config || {}) }));
       if (restart) {
         setClips([]);
         setProjectLogs([]);
-        setSelectedClipId(null);
-        setSelectedBatchIds([]);
-        setPreviewUrl(null);
+        setBatchRerender(null);
       } else {
         try {
           const detail = await api.getProject(projectId);
-          setActiveProject(detail.project);
-          setClips(detail.clips);
-          setProjectLogs(detail.logs || []);
-          setBatchRerender(detail.batch_rerender || null);
-          if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
+          if (requestId !== projectRequestRef.current) return;
+          applyProjectDetail(detail);
         } catch (e) {
           setErrorMsg(e instanceof Error ? e.message : String(e));
         }
@@ -556,11 +578,15 @@ export default function App() {
   };
 
   const handleRenameProject = async (projectId: string, title: string) => {
-    const res = await api.renameProject(projectId, title);
-    if (activeProject?.id === projectId) {
-      setActiveProject(res.project);
+    try {
+      const res = await api.renameProject(projectId, title);
+      if (activeProject?.id === projectId) {
+        setActiveProject(res.project);
+      }
+      setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, ...res.project } : p)));
+    } catch (e) {
+      setErrorMsg((e as Error).message);
     }
-    setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, ...res.project } : p)));
   };
 
   const handleRerenderClip = async (clipId: string) => {
@@ -586,40 +612,8 @@ export default function App() {
       ? activeProject.id
       : undefined;
 
-  const handleAutoWebcam = async () => {
-    if (!effectiveWebcamSource) {
-      setWebcamStatus("Сначала укажите видеофайл или ссылку.");
-      return;
-    }
-    setWebcamLoading(true);
-    setWebcamStatus("Ищу вебку (OpenCV)…");
-    try {
-      const res = await api.autoDetectWebcam(effectiveWebcamSource, undefined, effectiveProjectId);
-      if (res.frame_url) {
-        setWebcamFrameUrl(`${res.frame_url}?t=${Date.now()}`);
-      }
-      if (res.found && res.bbox) {
-        patchConfig({ webcam_region: res.bbox, webcam_locked: true });
-        const srcTxt = res.source === "local" ? "локально (OpenCV)" : "Qwen-VL";
-        setWebcamStatus(`Найдено (${srcTxt}): ${res.bbox.map((v) => v.toFixed(2)).join(", ")}`);
-      } else {
-        setWebcamStatus("Вебка не найдена автоматически — укажите её мышью на кадре.");
-        if (res.frame_url) {
-          setWebcamPickerOpen(true);
-        }
-      }
-    } catch (e) {
-      setWebcamStatus((e as Error).message);
-    } finally {
-      setWebcamLoading(false);
-    }
-  };
-
   const handleOpenWebcamPicker = () => {
-    if (!effectiveWebcamSource) {
-      setWebcamStatus("Сначала укажите видеофайл или ссылку.");
-      return;
-    }
+    if (!effectiveWebcamSource) return;
     setWebcamPickerOpen(true);
   };
 
@@ -689,20 +683,19 @@ export default function App() {
   const handleOpenProject = async (projectId: string) => {
     setErrorMsg("");
     setBatchRerender(null);
+    setSelectedClipId(null);
+    setSelectedBatchIds([]);
+    setPreviewUrl(null);
+    const requestId = ++projectRequestRef.current;
     try {
       const res = await api.getProject(projectId);
-      setActiveProject(res.project);
-      setClips(res.clips);
-      setProjectLogs(res.logs || []);
-      setBatchRerender(res.batch_rerender || null);
-      setConfig(normalizeStudioConfig({ ...FALLBACK_CONFIG, ...res.project.config }));
-      setSource(res.project.source_url_or_path);
-      setSelectedClipId(res.clips.find((c) => c.status === "ready")?.id || null);
-      setSelectedBatchIds([]);
-      setPreviewUrl(null);
+      if (requestId !== projectRequestRef.current) return;
+      applyProjectDetail(res, { selectFirstReady: true });
       setTab("studio");
     } catch (e) {
-      setErrorMsg((e as Error).message);
+      if (requestId === projectRequestRef.current) {
+        setErrorMsg((e as Error).message);
+      }
     }
   };
 
@@ -815,7 +808,6 @@ export default function App() {
               }
             }}
             batchRerender={batchRerender}
-            assets={assets}
             presets={presets}
             onApplyPreset={(p) =>
               setConfig(
@@ -928,11 +920,18 @@ export default function App() {
             assets={assets}
             currentConfig={config}
             onProjectQueued={(proj) => {
+              projectRequestRef.current += 1;
               void refreshProjects();
               setActiveProject(proj);
               setClips([]);
               setProjectLogs([]);
+              setBatchRerender(null);
               setSelectedClipId(null);
+              setSelectedBatchIds([]);
+              setPreviewUrl(null);
+              setSource(proj.source_url_or_path);
+              configDirtyRef.current = true;
+              setConfig(normalizeStudioConfig({ ...FALLBACK_CONFIG, ...(proj.config || {}) }));
               setTab("studio");
             }}
           />
@@ -1055,7 +1054,6 @@ export default function App() {
           }
           patchConfig({ webcam_region: region, webcam_locked: true });
           if (frameUrl) setWebcamFrameUrl(frameUrl);
-          setWebcamStatus(`Вебка выбрана вручную: ${region.map((v) => v.toFixed(2)).join(", ")}`);
           setWebcamPickerOpen(false);
         }}
       />

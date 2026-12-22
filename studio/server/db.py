@@ -156,6 +156,17 @@ class StudioDB:
         """Совместимое имя для shutdown: чекпоинт WAL перед завершением процесса."""
         self.checkpoint("TRUNCATE")
 
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column in cols:
+            return
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+
     def _init_schema(self) -> None:
         with self._tx() as conn:
             conn.executescript(
@@ -215,24 +226,20 @@ class StudioDB:
                 );
                 """
             )
-            p_cols = {r["name"] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
-            if "transcript_json" not in p_cols:
-                conn.execute("ALTER TABLE projects ADD COLUMN transcript_json TEXT NOT NULL DEFAULT '[]'")
-            if "output_dir" not in p_cols:
-                conn.execute("ALTER TABLE projects ADD COLUMN output_dir TEXT NOT NULL DEFAULT ''")
-            if "checkpoint_json" not in p_cols:
-                conn.execute("ALTER TABLE projects ADD COLUMN checkpoint_json TEXT NOT NULL DEFAULT '{}'")
-            if "queue_order" not in p_cols:
-                conn.execute("ALTER TABLE projects ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0")
-            if "source_cache_key" not in p_cols:
-                conn.execute("ALTER TABLE projects ADD COLUMN source_cache_key TEXT NOT NULL DEFAULT ''")
-            cols = {r["name"] for r in conn.execute("PRAGMA table_info(clips)").fetchall()}
-            if "published_json" not in cols:
-                conn.execute("ALTER TABLE clips ADD COLUMN published_json TEXT NOT NULL DEFAULT '[]'")
-            if "hook_text" not in cols:
-                conn.execute("ALTER TABLE clips ADD COLUMN hook_text TEXT NOT NULL DEFAULT ''")
-            if "updated_at" not in cols:
-                conn.execute("ALTER TABLE clips ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+            for col_name, ddl in (
+                ("transcript_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("output_dir", "TEXT NOT NULL DEFAULT ''"),
+                ("checkpoint_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("queue_order", "INTEGER NOT NULL DEFAULT 0"),
+                ("source_cache_key", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                self._ensure_column(conn, "projects", col_name, ddl)
+            for col_name, ddl in (
+                ("published_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("hook_text", "TEXT NOT NULL DEFAULT ''"),
+                ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                self._ensure_column(conn, "clips", col_name, ddl)
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS tg_projects (
@@ -288,7 +295,6 @@ class StudioDB:
                 );
                 """
             )
-            s_cols = {r["name"] for r in conn.execute("PRAGMA table_info(streamers)").fetchall()}
             _streamer_migrations = (
                 ("new_vod_found", "INTEGER NOT NULL DEFAULT 0"),
                 ("last_error", "TEXT NOT NULL DEFAULT ''"),
@@ -304,8 +310,7 @@ class StudioDB:
                 ("live_started_at", "TEXT NOT NULL DEFAULT ''"),
             )
             for col_name, col_ddl in _streamer_migrations:
-                if col_name not in s_cols:
-                    conn.execute(f"ALTER TABLE streamers ADD COLUMN {col_name} {col_ddl}")
+                self._ensure_column(conn, "streamers", col_name, col_ddl)
 
     @staticmethod
     def _row_to_project(row: sqlite3.Row) -> dict:
@@ -444,17 +449,6 @@ class StudioDB:
             conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id = ?", vals)
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         return self._row_to_project(row) if row else None
-
-    def update_project_checkpoint(self, project_id: str, patch: dict) -> dict | None:
-        with self._tx() as conn:
-            row = conn.execute("SELECT checkpoint_json FROM projects WHERE id = ?", (project_id,)).fetchone()
-            if not row:
-                return None
-            cur = _loads(row["checkpoint_json"], {})
-            cur.update(patch)
-            conn.execute("UPDATE projects SET checkpoint_json = ? WHERE id = ?", (_dumps(cur), project_id))
-            updated = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-        return self._row_to_project(updated) if updated else None
 
     def delete_project(self, project_id: str) -> bool:
         with self._tx() as conn:
@@ -736,13 +730,26 @@ class StudioDB:
                 )
             else:
                 pid = preset_id or secrets.token_hex(5)
-                conn.execute(
-                    """
-                    INSERT INTO presets (id, name, config_json, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (pid, clean_name, _dumps(config), now, now),
-                )
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO presets (id, name, config_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (pid, clean_name, _dumps(config), now, now),
+                    )
+                except sqlite3.IntegrityError:
+                    # Параллельный запрос успел вставить пресет с тем же именем.
+                    winner = conn.execute(
+                        "SELECT * FROM presets WHERE name = ?", (clean_name,)
+                    ).fetchone()
+                    if winner is None:
+                        raise
+                    pid = winner["id"]
+                    conn.execute(
+                        "UPDATE presets SET config_json = ?, updated_at = ? WHERE id = ?",
+                        (_dumps(config), now, pid),
+                    )
             row = conn.execute("SELECT * FROM presets WHERE id = ?", (pid,)).fetchone()
         return self._row_to_preset(row)
 

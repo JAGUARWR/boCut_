@@ -278,8 +278,11 @@ def list_models_status() -> list[dict[str, Any]]:
     return [get_model_status(k) for k in MODEL_REGISTRY]
 
 
-def _make_file_tqdm_class(progress_bytes: Callable[[float, float, str], None] | None):
-    if progress_bytes is None:
+def _make_file_tqdm_class(
+    progress_bytes: Callable[[float, float, str], None] | None,
+    cancel_event=None,
+):
+    if progress_bytes is None and cancel_event is None:
         return None
     try:
         from tqdm.auto import tqdm as _BaseTqdm
@@ -295,12 +298,16 @@ def _make_file_tqdm_class(progress_bytes: Callable[[float, float, str], None] | 
             self._cur = float(getattr(self, "n", 0) or 0)
 
         def update(self, n=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Скачивание модели отменено")
             res = super().update(n)
             self._cur += float(n or 0)
             total = float(self.total or 0)
             cur = max(float(self.n or 0), self._cur)
             now = time.monotonic()
-            if total > 10240 and (now - state["last_emit"] >= 0.25 or cur >= total):
+            if progress_bytes is not None and total > 10240 and (
+                now - state["last_emit"] >= 0.25 or cur >= total
+            ):
                 state["last_emit"] = now
                 progress_bytes(cur, total, str(getattr(self, "desc", "") or ""))
             return res
@@ -315,13 +322,14 @@ def _hf_download_file(
     *,
     proxy: str | None = None,
     progress_bytes: Callable[[float, float, str], None] | None = None,
+    cancel_event=None,
 ) -> None:
     from huggingface_hub import hf_hub_download
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = Path(tempfile.mkdtemp(prefix=".hf_tmp_", dir=str(dst_path.parent)))
     part_path = dst_path.with_name(f"{dst_path.name}.{threading.get_ident()}.part")
-    tqdm_cls = _make_file_tqdm_class(progress_bytes)
+    tqdm_cls = _make_file_tqdm_class(progress_bytes, cancel_event=cancel_event)
 
     endpoints: list[str | None] = [None, "https://hf-mirror.com"]
     last_exc: Exception | None = None
@@ -335,6 +343,8 @@ def _hf_download_file(
                     os.environ["HTTP_PROXY"] = proxy
                     os.environ["HTTPS_PROXY"] = proxy
                 for ep in endpoints:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("Скачивание модели E5 отменено")
                     if ep:
                         os.environ["HF_ENDPOINT"] = ep
                     elif "HF_ENDPOINT" in os.environ:
@@ -349,11 +359,15 @@ def _hf_download_file(
                         if tqdm_cls is not None:
                             dl_kwargs["tqdm_class"] = tqdm_cls
                         cached = hf_hub_download(**dl_kwargs)
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise RuntimeError("Скачивание модели E5 отменено")
                         shutil.copy2(cached, part_path)
                         part_path.replace(dst_path)
                         return
                     except Exception as exc:
                         last_exc = exc
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise RuntimeError("Скачивание модели E5 отменено") from exc
                         continue
             finally:
                 if prev_http is None:
@@ -422,6 +436,7 @@ def ensure_e5_model(
                     progress_bytes=lambda c, t, d, _ln=local_name: _record_model_byte_progress(
                         "e5_small_onnx", c, t, d or f"Скачивание {_ln}…"
                     ),
+                    cancel_event=cancel_event,
                 )
             if not is_e5_installed():
                 raise RuntimeError("Файлы модели E5 повреждены после загрузки")
@@ -600,7 +615,11 @@ GGML_WHISPER_FILES: dict[str, tuple[str, int]] = {
 
 
 def ggml_models_dir() -> Path:
-    """Каталог GGML-весов whisper.cpp внутри пользовательского кэша моделей."""
+    """Writable ASCII-каталог GGML-весов whisper.cpp (в пользовательском кэше моделей)."""
+    return models_base_dir() / "whisper-ggml"
+
+
+def _legacy_ggml_models_dir() -> Path:
     base = paths.models_dir() if callable(getattr(paths, "models_dir", None)) else Path(paths.MODELS_CACHE_DIR)
     return Path(base) / "whisper-ggml"
 
@@ -620,7 +639,7 @@ def resolve_ggml_model_path(model_name: str) -> Path | None:
     """Ищет скачанную GGML-модель на диске (основной каталог и ASCII-кэш)."""
     key = _normalize_ggml_name(model_name)
     filename, _approx = GGML_WHISPER_FILES[key]
-    for d in (ggml_models_dir(), models_base_dir() / "whisper-ggml"):
+    for d in (ggml_models_dir(), _legacy_ggml_models_dir()):
         cand = d / filename
         try:
             if cand.is_file() and cand.stat().st_size > 10_000_000:
@@ -673,6 +692,10 @@ def _stream_download_ggml(
                     received += len(chunk)
                     if on_chunk is not None:
                         on_chunk(received, total)
+            if total is not None and received != total:
+                raise RuntimeError(
+                    f"GGML-модель скачана не полностью: {received} из {total} байт"
+                )
 
 
 def ensure_ggml_model(
@@ -698,8 +721,6 @@ def ensure_ggml_model(
             raise RuntimeError("Скачивание GGML-модели отменено")
 
         target_dir = ggml_models_dir()
-        if not runtime.is_ascii_path(target_dir):
-            target_dir = models_base_dir() / "whisper-ggml"
         target_dir.mkdir(parents=True, exist_ok=True)
         dst_path = target_dir / filename
         tmp_path = dst_path.with_name(f"{filename}.{threading.get_ident()}.tmp")

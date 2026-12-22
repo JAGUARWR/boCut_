@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 from pathlib import Path
 
 from utils.system_check import run_hidden
@@ -149,29 +148,6 @@ def build_banner_key_filter(
         return f"format=yuva420p,lumakey=threshold={thr:.3f}:tolerance={tol:.3f}:softness={soft:.3f}"
 
     return ""
-
-
-def shift_word_timestamps_for_pause(
-    words: Iterable[dict],
-    insert_at: float,
-    pause_dur: float,
-) -> list[dict]:
-    """Сдвигает слова субтитров, идущие после точки вставки баннера t_insert, на +pause_dur."""
-    if pause_dur <= 0:
-        return [dict(w) for w in words]
-    shifted: list[dict] = []
-    for w in words:
-        item = dict(w)
-        s = float(item.get("start", 0.0))
-        e = float(item.get("end", s))
-        if s >= insert_at:
-            item["start"] = round(s + pause_dur, 3)
-            item["end"] = round(e + pause_dur, 3)
-        elif e > insert_at:
-            # Слово пересекает границу вставки: обрезаем до insert_at
-            item["end"] = round(max(s + 0.05, insert_at), 3)
-        shifted.append(item)
-    return shifted
 
 
 def probe_banner_dimensions(ffprobe: str, path: str | Path) -> tuple[int, int]:

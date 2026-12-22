@@ -279,7 +279,7 @@ def _prefix() -> list[str]:
 
 
 def _run(args: list[str], timeout: float = 300.0) -> dict:
-    env = os.environ.copy()
+    env = runtime.clean_subprocess_env()
     key = _env_api_key()
     if key:
         env["ZERNIO_API_KEY"] = key

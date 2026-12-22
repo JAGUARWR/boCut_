@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-import shutil
 import threading
 import time
 from concurrent.futures import Future
@@ -62,6 +61,7 @@ class Worker:
         self.loop: asyncio.AbstractEventLoop | None = None
         self._last_edit = 0.0
         self._pending: list[Future] = []
+        self._render_thread: threading.Thread | None = None
 
     # ------------------------------------------------------------- очередь
     def enqueue(self, job: Job) -> int:
@@ -74,6 +74,63 @@ class Worker:
         self.current.cancel_event.set()
         self.renderer.cancel()
         return True
+
+    def stop(self, timeout: float = 5.0) -> bool:
+        """Отменяет активный рендер и ждёт его daemon-поток не дольше timeout."""
+        self.cancel_current()
+        thread = self._render_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=max(0.0, float(timeout)))
+        return not (thread is not None and thread.is_alive())
+
+    async def drain_pending(self, timeout: float = 5.0) -> None:
+        futures = list(self._pending)
+        self._pending = []
+        if not futures:
+            return
+        tasks = [asyncio.wrap_future(fut) for fut in futures]
+        try:
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout)
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+
+    async def _run_render_daemon(self, fn):
+        """Выполняет блокирующий render в daemon-потоке (не блокирует shutdown asyncio).
+
+        Обычный asyncio.to_thread использует default executor с non-daemon потоками:
+        если FFmpeg/yt-dlp завис, asyncio.run не мог завершиться даже после отмены задачи.
+        """
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+
+        def _finish(value=None, exc: BaseException | None = None) -> None:
+            if future.done():
+                return
+            if exc is not None:
+                future.set_exception(exc)
+            else:
+                future.set_result(value)
+
+        def _runner() -> None:
+            try:
+                value = fn()
+            except BaseException as exc:  # noqa: BLE001 - пробрасываем в event loop
+                if not loop.is_closed():
+                    try:
+                        loop.call_soon_threadsafe(_finish, None, exc)
+                    except RuntimeError:
+                        pass
+            else:
+                if not loop.is_closed():
+                    try:
+                        loop.call_soon_threadsafe(_finish, value, None)
+                    except RuntimeError:
+                        pass
+
+        thread = threading.Thread(target=_runner, daemon=True, name="bot-render")
+        self._render_thread = thread
+        thread.start()
+        return await future
 
     def clear_queue(self) -> int:
         removed = 0
@@ -125,16 +182,24 @@ class Worker:
                 return
             self._last_edit = now
             text = stage if fraction is None else f"{stage} ({fraction:.0%})"
-            if self.loop is not None:
-                asyncio.run_coroutine_threadsafe(self._safe_edit(job, text), self.loop)
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                try:
+                    asyncio.run_coroutine_threadsafe(self._safe_edit(job, text), loop)
+                except RuntimeError:
+                    pass
         return cb
 
     def _clip_cb(self, job: Job):
         def cb(meta: dict, path: Path) -> None:
-            if self.loop is not None:
-                self._pending.append(
-                    asyncio.run_coroutine_threadsafe(
-                        self._send_clip(job, meta, Path(path)), self.loop))
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                try:
+                    self._pending.append(
+                        asyncio.run_coroutine_threadsafe(
+                            self._send_clip(job, meta, Path(path)), loop))
+                except RuntimeError:
+                    log.warning("Event loop закрыт — клип не поставлен в отправку")
         return cb
 
     # ------------------------------------------------------------- отправка
@@ -255,10 +320,12 @@ class Worker:
                 )
 
         try:
-            result = await asyncio.to_thread(_run_locked)
+            result = await self._run_render_daemon(_run_locked)
         finally:
             # Drain this job's uploads before the next job reuses the pending list.
-            for future in self._pending:
+            pending = list(self._pending)
+            self._pending = []
+            for future in pending:
                 try:
                     await asyncio.wrap_future(future)
                 except Exception as exc:
@@ -291,9 +358,17 @@ class Worker:
         """Принудительная очистка temp/ вне активной задачи; возвращает МБ.
 
         Клипы, на которые ссылается clips_registry.json, не удаляются.
+        Активные live-captures и загрузки/uploads сохраняются.
         """
         if self.current is not None:
             raise RuntimeError("Сейчас идёт задача - очистка temp запрещена.")
+        try:
+            if runtime.is_render_locked(paths.STORAGE_ROOT):
+                raise RuntimeError("Сейчас идёт рендер Studio/бота — очистка temp запрещена.")
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
         protected = clips_store.referenced_paths()
         freed = 0
         roots = [paths.TEMP_DIR]
@@ -301,14 +376,31 @@ class Worker:
         if legacy != paths.TEMP_DIR and legacy.is_dir():
             roots.append(legacy)
         for temp in roots:
+            if not temp.is_dir():
+                continue
             for path in sorted(temp.rglob("*"), reverse=True):
-                if path.is_file() and str(path) not in protected:
-                    try:
-                        freed += path.stat().st_size
-                        path.unlink()
-                    except OSError:
-                        continue
+                if not path.is_file():
+                    continue
+                try:
+                    rel_parts = path.relative_to(temp).parts
+                except ValueError:
+                    continue
+                if rel_parts and rel_parts[0].lower() == "uploads":
+                    continue
+                if path.parent == temp / "live_captures" and path.suffix.lower() == ".mp4":
+                    continue
+                if str(path) in protected:
+                    continue
+                try:
+                    size = path.stat().st_size
+                    path.unlink()
+                    freed += size
+                except OSError:
+                    continue
             for path in sorted(temp.rglob("*"), reverse=True):
                 if path.is_dir():
-                    shutil.rmtree(path, ignore_errors=True)
+                    try:
+                        path.rmdir()
+                    except OSError:
+                        pass
         return freed / (1024 * 1024)

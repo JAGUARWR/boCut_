@@ -205,11 +205,11 @@ class E5WorkerClient:
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
-        env = os.environ.copy()
-        env.update(_WORKER_ENV)
+        from core import runtime
+
+        env = runtime.clean_subprocess_env(extra=_WORKER_ENV)
         cmd = _worker_cmd()
         cwd = None if is_frozen() else str(Path(__file__).resolve().parent.parent)
-        from core import runtime
 
         self._proc = subprocess.Popen(
             cmd,

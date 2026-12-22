@@ -309,7 +309,7 @@ def download_update(
     target = dest_dir / safe_name
     tmp = target.with_suffix(target.suffix + ".part")
     tmp.unlink(missing_ok=True)
-    target.unlink(missing_ok=True)
+    # Старый проверенный установщик не удаляем до успешной загрузки и проверки нового.
 
     own_client = client is None
     http = client or _client(DOWNLOAD_TIMEOUT)
@@ -461,6 +461,13 @@ class UpdateManager:
 
         with self._lock:
             keep = ("asset_name", "asset_url", "asset_size", "is_patch", "checksums_url")
+            previous_ready = (
+                self._state.status == "ready"
+                and bool(self._state.installer_path)
+                and self._state.asset_url
+                and result.get("asset_url") == self._state.asset_url
+                and Path(self._state.installer_path).is_file()
+            )
             for key, value in result.items():
                 if key in ("current_version", "can_install", "busy"):
                     continue
@@ -468,7 +475,13 @@ class UpdateManager:
                     continue
                 setattr(self._state, key, value)
             self._state.current_version = self.current_version
-            if self._state.status == "available":
+            if previous_ready:
+                self._state.status = "ready"
+                self._state.asset_url = str(result.get("asset_url") or self._state.asset_url)
+                self._state.asset_name = str(result.get("asset_name") or self._state.asset_name)
+                self._state.percent = 100
+                self._state.error = ""
+            elif self._state.status == "available":
                 self._state.percent = 0
                 self._state.downloaded_bytes = 0
                 self._state.total_bytes = 0

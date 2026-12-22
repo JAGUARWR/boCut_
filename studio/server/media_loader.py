@@ -650,7 +650,10 @@ def _stream_download_process(
 
 
 def _run_download_worker(task_id: str, payload: dict[str, Any], stage_dir: Path, dest_dir: Path) -> None:
-    cancel_ev = _CANCEL_EVENTS[task_id]
+    with _TASKS_LOCK:
+        cancel_ev = _CANCEL_EVENTS.get(task_id)
+    if cancel_ev is None:
+        cancel_ev = threading.Event()
     try:
         _update_task(task_id, status="running", stage="Подключение к источнику…", progress_pct=1.0)
         proxy = network.resolve_active_proxy(probe_local=True)
@@ -818,16 +821,37 @@ def start_download(
     with _TASKS_LOCK:
         _TASKS[task_id] = task
         _TASK_ORDER.append(task_id)
-        if len(_TASK_ORDER) > 50:
-            old_id = _TASK_ORDER.pop(0)
-            if old_id not in _ACTIVE_PROCS:
-                _TASKS.pop(old_id, None)
-                _CANCEL_EVENTS.pop(old_id, None)
-                _TASK_THREADS.pop(old_id, None)
         _CANCEL_EVENTS[task_id] = ev
         _TEMP_ROOTS[task_id] = stage_dir
         _TASK_THREADS[task_id] = worker_thread
-    worker_thread.start()
+        overflow = len(_TASK_ORDER) - 50
+        if overflow > 0:
+            for old_id in list(_TASK_ORDER):
+                if overflow <= 0:
+                    break
+                if old_id == task_id or old_id in _ACTIVE_PROCS:
+                    continue
+                old_task = _TASKS.get(old_id)
+                if old_task is not None and str(old_task.get("status") or "queued") in ("queued", "running"):
+                    continue
+                _TASK_ORDER.remove(old_id)
+                _TASKS.pop(old_id, None)
+                _CANCEL_EVENTS.pop(old_id, None)
+                _TASK_THREADS.pop(old_id, None)
+                _TEMP_ROOTS.pop(old_id, None)
+                overflow -= 1
+    try:
+        worker_thread.start()
+    except Exception as exc:
+        with _TASKS_LOCK:
+            _TASKS.pop(task_id, None)
+            _CANCEL_EVENTS.pop(task_id, None)
+            _TASK_THREADS.pop(task_id, None)
+            _TEMP_ROOTS.pop(task_id, None)
+            if task_id in _TASK_ORDER:
+                _TASK_ORDER.remove(task_id)
+        _cleanup_stage_dir(stage_dir)
+        raise RuntimeError(f"Не удалось запустить фоновую загрузку: {exc}") from exc
     return dict(task)
 
 

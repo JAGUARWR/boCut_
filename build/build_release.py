@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import secrets
 import shutil
 import struct
@@ -233,9 +234,18 @@ def find_iscc() -> Path:
     raise FileNotFoundError("Не найден ISCC.exe (Inno Setup 6)")
 
 
+def _numeric_version(version: str) -> str:
+    """Версия для VersionInfoVersion (Windows требует 4 числовых компонента)."""
+    base = str(version or "").split("-", 1)[0]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", base):
+        raise RuntimeError(f"Версия приложения должна начинаться с x.y.z: {version}")
+    return f"{base}.0"
+
+
 def build_installer(build_root: Path) -> Path:
     from core.runtime import APP_VERSION
 
+    version_numeric = _numeric_version(APP_VERSION)
     iscc = find_iscc()
     # Единый сценарий установщика (аудит M-4): легаси build/boCut.iss удалён.
     # Nuitka-вывод передаём через define'ы, поведение CI (PyInstaller) не меняется.
@@ -246,6 +256,7 @@ def build_installer(build_root: Path) -> Path:
     cmd = [
         str(iscc),
         f"/DAppVersion={APP_VERSION}",
+        f"/DAppVersionNumeric={version_numeric}",
         f"/DAppSourceDir={nuitka_dist}",
         f"/DAppOutputDir={build_root / 'installer'}",
         f"/DAppOutputName=boCut_Setup_v{APP_VERSION}",

@@ -51,6 +51,15 @@ def get_key_lock(key: str) -> threading.RLock:
 def canonical_source_key(url: str) -> str:
     """Строит канонический ключ кэша для YouTube, Twitch VOD и прочих URL."""
     raw = (url or "").strip()
+    try:
+        _p0 = urlparse(raw)
+        _host0 = (_p0.netloc or "").lower()
+        if any(tok in _host0 for tok in ("vk.com", "vk.ru", "vkvideo.", "kick.com")):
+            from core import downloader as _downloader
+
+            raw = _downloader.normalize_platform_url(raw)
+    except Exception:
+        raw = (url or "").strip()
     parsed = urlparse(raw)
     host = (parsed.netloc or "").lower().removeprefix("www.").removeprefix("m.").removeprefix("music.")
     path = parsed.path or ""
@@ -136,8 +145,15 @@ def _cache_quality_ok(probed_h: int) -> bool:
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    _replace_with_retry(tmp, path, attempts=6, delay=0.2)
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        _replace_with_retry(tmp, path, attempts=6, delay=0.2)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _read_meta(entry_dir: Path) -> dict[str, Any] | None:
@@ -212,7 +228,7 @@ def lookup_cached_video(
         if not meta or not meta.get("is_full"):
             return None
         video_file = _find_video_file(entry_dir)
-        if video_file is None or video_file.name.endswith((".part", ".ytdl")):
+        if video_file is None:
             return None
 
         req_h = parse_quality_height(max_quality)
@@ -272,39 +288,41 @@ def store_cached_video(
             if existing_vid is not None:
                 return existing_vid
 
-        # Удаляем старые video.* другого расширения
-        for old_ext in _VIDEO_EXTS:
-            old_f = entry_dir / f"video{old_ext}"
-            if old_f.is_file() and old_ext != ext:
-                old_f.unlink(missing_ok=True)
-
         target = entry_dir / f"video{ext}"
         # Уникальное имя на каждую загрузку: параллельные проекты не должны
         # писать в один .downloading-файл (WinError 32).
         staging = entry_dir / f"video.{os.getpid()}.{uuid.uuid4().hex[:8]}.downloading{ext}"
-        if downloaded_file.resolve() != target.resolve():
-            if move:
-                shutil.move(str(downloaded_file), str(staging))
-            else:
-                shutil.copy2(str(downloaded_file), str(staging))
+        try:
+            if downloaded_file.resolve() != target.resolve():
+                if move:
+                    shutil.move(str(downloaded_file), str(staging))
+                else:
+                    shutil.copy2(str(downloaded_file), str(staging))
+                try:
+                    _replace_with_retry(staging, target)
+                except OSError as exc:
+                    if not _is_file_busy_error(exc):
+                        raise
+                    # Файл уже занят читающим процессом, но валидный video.mp4 есть —
+                    # не роняем проект, используем существующий.
+                    if not (target.is_file() and target.stat().st_size > 0):
+                        raise
+                    _dur0, probed0 = _probe_video_info(ffprobe, target)
+                    meta0 = _read_meta(entry_dir) or {}
+                    known_h = int(probed0 or meta0.get("height") or 0)
+                    if not _cache_quality_ok(known_h):
+                        raise
+            # Удаляем старые video.* другого расширения только после успешной
+            # замены: при сбое существующее полное видео должно остаться на диске.
+            for old_ext in _VIDEO_EXTS:
+                old_f = entry_dir / f"video{old_ext}"
+                if old_ext != ext and old_f.is_file():
+                    old_f.unlink(missing_ok=True)
+        finally:
             try:
-                _replace_with_retry(staging, target)
-            except OSError as exc:
-                if not _is_file_busy_error(exc):
-                    staging.unlink(missing_ok=True)
-                    raise
-                # Файл уже занят читающим процессом, но валидный video.mp4 есть —
-                # не роняем проект, используем существующий.
-                if not (target.is_file() and target.stat().st_size > 0):
-                    staging.unlink(missing_ok=True)
-                    raise
-                _dur0, probed0 = _probe_video_info(ffprobe, target)
-                meta0 = _read_meta(entry_dir) or {}
-                known_h = int(probed0 or meta0.get("height") or 0)
-                if not _cache_quality_ok(known_h):
-                    staging.unlink(missing_ok=True)
-                    raise
                 staging.unlink(missing_ok=True)
+            except OSError:
+                pass
 
         dur, probed_h = _probe_video_info(ffprobe, target)
         req_h = parse_quality_height(max_quality)
@@ -446,7 +464,14 @@ def cleanup_source_cache(
         meta = _read_meta(sub) or {}
         last_used = float(meta.get("last_used_at") or meta.get("created_at") or sub.stat().st_mtime)
         if key not in protected and lim_days > 0 and (now - last_used) > lim_days * 86400.0:
-            shutil.rmtree(sub, ignore_errors=True)
+            lock = get_key_lock(key)
+            if not lock.acquire(blocking=False):
+                entries.append((last_used, size_b, sub))
+                continue
+            try:
+                shutil.rmtree(sub, ignore_errors=True)
+            finally:
+                lock.release()
             removed += 1
             freed += size_b
             continue
@@ -462,7 +487,13 @@ def cleanup_source_cache(
                     break
                 if sub.name in protected:
                     continue
-                shutil.rmtree(sub, ignore_errors=True)
+                lock = get_key_lock(sub.name)
+                if not lock.acquire(blocking=False):
+                    continue
+                try:
+                    shutil.rmtree(sub, ignore_errors=True)
+                finally:
+                    lock.release()
                 total_bytes -= size_b
                 removed += 1
                 freed += size_b
@@ -501,8 +532,14 @@ def clear_source_cache(active_keys: set[str] | None = None) -> dict[str, int]:
     for sub in root.iterdir():
         if not sub.is_dir() or sub.name in protected:
             continue
-        size_b = _dir_size_bytes(sub)
-        shutil.rmtree(sub, ignore_errors=True)
+        lock = get_key_lock(sub.name)
+        if not lock.acquire(blocking=False):
+            continue
+        try:
+            size_b = _dir_size_bytes(sub)
+            shutil.rmtree(sub, ignore_errors=True)
+        finally:
+            lock.release()
         cleared += 1
         freed += size_b
     return {"cleared_count": cleared, "freed_bytes": freed}

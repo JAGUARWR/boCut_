@@ -1,12 +1,14 @@
 """FastAPI-сервер boCut Studio: REST API, медиа-стриминг и статика фронтенда."""
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import logging
 import math
 import os
 import platform
+import re
 import secrets
 import shutil
 import subprocess
@@ -75,8 +77,16 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 MAX_OVERLAY_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_BANNER_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_RETENTION_UPLOAD_BYTES = 500 * 1024 * 1024
+MAX_RETENTION_UPLOAD_FILES = 8
+MAX_RETENTION_UPLOAD_TOTAL_BYTES = 1024 * 1024 * 1024
 MAX_COOKIES_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_MUSIC_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_AI_ERROR_CHARS = 8000
+MAX_AI_LOG_LINES = 100
+MAX_AI_LOG_CHARS = 120000
+RETENTION_PREVIEW_CACHE_MAX = 64
+MAX_RETENTION_GENERATOR_JOBS = 2
+_UPLOAD_SUFFIX_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
 OVERLAY_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 IMAGE_UPLOAD_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 VIDEO_UPLOAD_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
@@ -127,6 +137,12 @@ def _clean_temp_dir(root: Path) -> dict[str, Any]:
             # MP4 захвата — единственный исходник проекта, в т.ч. после сбоя очереди.
             if path.parent == root / "live_captures" and path.suffix.lower() == ".mp4":
                 continue
+            # uploads/ принадлежат активным HTTP-загрузкам (могут идти параллельно).
+            try:
+                if path.is_relative_to(root / "uploads"):
+                    continue
+            except (OSError, ValueError):
+                continue
             try:
                 if path.is_file() or path.is_symlink():
                     size = path.stat().st_size
@@ -157,7 +173,14 @@ async def _stream_upload_to_temp(
     prefix: str = "upload_",
 ) -> tuple[Path, int]:
     """Читает UploadFile чанками в временный файл, жёстко проверяя лимит по ходу чтения."""
-    suffix = Path((file.filename or "").replace("\\", "/")).suffix.lower() or ".bin"
+    raw_suffix = Path((file.filename or "").replace("\\", "/")).suffix.lower()
+    suffix = raw_suffix if _UPLOAD_SUFFIX_RE.match(raw_suffix) else ".bin"
+    try:
+        problems = list(paths.check_free_space() or [])
+    except Exception:
+        problems = []
+    if problems:
+        raise HTTPException(status_code=507, detail="; ".join(problems))
     upload_dir = paths.TEMP_DIR / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     fd, raw_path = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=str(upload_dir))
@@ -506,8 +529,11 @@ def _tail_text_file(path: Path, max_lines: int = 120) -> str:
     if not path.is_file():
         return ""
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        return "\n".join(lines[-max_lines:])
+        tail = collections.deque(maxlen=max(1, int(max_lines)))
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                tail.append(line.rstrip("\r\n"))
+        return "\n".join(tail)
     except Exception as exc:
         return f"<не удалось прочитать {path.name}: {exc}>"
 
@@ -535,10 +561,9 @@ def _build_diagnostics_report() -> str:
         f"Local VPN port: {local_proxy or 'none'}"
     )
 
-    data_dir = runtime.user_data_dir()
     for log_name, log_path in (
         ("studio.log", runtime.logs_dir() / "studio.log"),
-        ("last_error.log", data_dir / "last_error.log"),
+        ("last_error.log", runtime.logs_dir() / "last_error.log"),
     ):
         tail = _tail_text_file(log_path, max_lines=100)
         if tail:
@@ -680,7 +705,8 @@ def create_app(
     # Фоновые генераторы залипалок (Retention Generator 2.0)
     ret_gen_lock = threading.Lock()
     ret_gen_jobs: dict[str, dict[str, Any]] = {}
-    ret_gen_preview_cache: dict[str, bytes] = {}
+    ret_gen_preview_cache: collections.OrderedDict[str, bytes] = collections.OrderedDict()
+    ret_gen_preview_sem = threading.BoundedSemaphore(2)
 
     # Фоновые задачи «Починки с ИИ» (удалённая диагностика из Telegram-бота)
     ai_repair_lock = threading.Lock()
@@ -848,10 +874,18 @@ def create_app(
                 cancel_event=job_copy.get("cancel_event"),
                 progress_cb=_on_progress,
             )
+            cancel_ev = job_copy.get("cancel_event")
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise retention_generator.RetentionGenerationCancelled("Генерация отменена")
             items = paths.scan_retentions()
             with ret_gen_lock:
                 cur = ret_gen_jobs.get(job_id)
                 if cur is not None:
+                    if cancel_ev is not None and cancel_ev.is_set():
+                        cur["status"] = "cancelled"
+                        cur["error"] = "Генерация отменена"
+                        cur["finished_at"] = time.time()
+                        return
                     cur["status"] = "done"
                     cur["progress"] = 100.0
                     cur["name"] = target.name
@@ -1123,7 +1157,9 @@ def create_app(
             "free_storage_gb": free_storage_gb,
             "free_system_gb": free_system_gb,
             "ai_enabled": ai_assistant.is_enabled(),
-            "ai_proxy_url": ai_assistant.resolve_proxy_url(os.environ.get("AI_PROXY_URL")),
+            "ai_proxy_url": network.mask_proxy_url(
+                ai_assistant.resolve_proxy_url(os.environ.get("AI_PROXY_URL"))
+            ),
         }
 
     # ------------------------------------------------------------- projects
@@ -1216,6 +1252,66 @@ def create_app(
         cfg = merge_studio_config({}, req.config or {})
         _validate_retention_or_400(cfg)
         _validate_overlay_or_400(cfg)
+        banner_raw = str(cfg.get("banner_file") or "").strip()
+        if banner_raw:
+            banner_resolved = paths.resolve_banner_file(banner_raw)
+            suspicious = (
+                Path(banner_raw).is_absolute()
+                or "/" in banner_raw
+                or "\\" in banner_raw
+                or ".." in Path(banner_raw).parts
+                or ":" in banner_raw
+            )
+            if suspicious:
+                allowed_roots: list[Path] = []
+                for d in paths.banner_search_dirs():
+                    try:
+                        allowed_roots.append(d.resolve())
+                    except OSError:
+                        continue
+                try:
+                    resolved_b = banner_resolved.resolve() if banner_resolved else None
+                except OSError:
+                    resolved_b = None
+                if resolved_b is None or not any(resolved_b.is_relative_to(root) for root in allowed_roots):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Баннер должен находиться в папке баннеров Studio.",
+                    )
+        music_raw = str(cfg.get("music_file") or "").strip()
+        if music_raw:
+            try:
+                mp = Path(music_raw)
+                if mp.is_absolute():
+                    if paths.resolve_music_path(music_raw, must_exist=True) is None:
+                        raise ValueError("Музыкальный файл должен находиться в папке музыки Studio.")
+                else:
+                    paths.validate_music_filename(music_raw)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        overlay_raw = str(cfg.get("overlay_image_path") or "").strip()
+        if overlay_raw:
+            try:
+                op = Path(overlay_raw).resolve()
+                roots = [
+                    runtime.user_data_dir(),
+                    runtime.app_dir(),
+                    paths.STORAGE_ROOT,
+                    paths.OUTPUT_DIR,
+                    paths.projects_root_dir(),
+                ]
+                allowed_overlay = False
+                for root in roots:
+                    try:
+                        if op.is_relative_to(Path(root).resolve()):
+                            allowed_overlay = True
+                            break
+                    except OSError:
+                        continue
+                if not allowed_overlay:
+                    raise ValueError("Картинка оверлея должна находиться в папке проекта или данных Studio.")
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
             time_range.normalize_time_range(cfg.get("range_start"), cfg.get("range_end"))
         except ValueError as exc:
@@ -2578,15 +2674,21 @@ def create_app(
         )
         with ret_gen_lock:
             cached = ret_gen_preview_cache.get(cache_key)
+            if cached is not None:
+                ret_gen_preview_cache.move_to_end(cache_key)
         if cached is None:
             try:
-                cached = retention_generator.render_preview_png_bytes(
-                    params["scene"], params["palette"], seed=seed_value, aspect=params["aspect"],
-                )
+                with ret_gen_preview_sem:
+                    cached = retention_generator.render_preview_png_bytes(
+                        params["scene"], params["palette"], seed=seed_value, aspect=params["aspect"],
+                    )
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=f"Ошибка генерации превью: {exc}") from exc
             with ret_gen_lock:
                 ret_gen_preview_cache[cache_key] = cached
+                ret_gen_preview_cache.move_to_end(cache_key)
+                while len(ret_gen_preview_cache) > RETENTION_PREVIEW_CACHE_MAX:
+                    ret_gen_preview_cache.popitem(last=False)
         return Response(
             content=cached,
             media_type="image/png",
@@ -2595,6 +2697,13 @@ def create_app(
 
     @app.post("/api/retentions/generator/start")
     def retention_generator_start(req: RetentionGeneratorReq) -> dict:
+        with ret_gen_lock:
+            active_jobs = sum(1 for j in ret_gen_jobs.values() if j.get("status") == "running")
+        if active_jobs >= MAX_RETENTION_GENERATOR_JOBS:
+            raise HTTPException(
+                status_code=409,
+                detail="Уже идёт генерация залипалок — дождитесь завершения текущей",
+            )
         try:
             params = retention_generator.validate_generation_params(**req.model_dump())
         except ValueError as exc:
@@ -2675,17 +2784,26 @@ def create_app(
             job = ret_gen_jobs.get(job_id)
             if job is None:
                 raise HTTPException(status_code=404, detail="Задача генерации не найдена")
+            status_now = str(job.get("status") or "running")
+            if status_now != "running":
+                return {"ok": True, **_retgen_public_job(job)}
             cancel_event = job.get("cancel_event")
             thread = job.get("thread")
             target = Path(str(job.get("target_path") or ""))
-            status_now = str(job.get("status") or "running")
         if cancel_event is not None:
             try:
                 cancel_event.set()
             except Exception:
                 pass
-        if status_now == "running" and thread is not None and thread.is_alive():
+        if thread is not None and thread.is_alive():
             thread.join(timeout=15.0)
+        if thread is not None and thread.is_alive():
+            # Воркер ещё пишет файл — не удаляем частичные данные под ним; статус обновит сам воркер.
+            with ret_gen_lock:
+                cur = ret_gen_jobs.get(job_id)
+                if cur is None:
+                    raise HTTPException(status_code=404, detail="Задача генерации не найдена")
+                return {"ok": True, **_retgen_public_job(cur)}
         if target != Path("."):
             retention_generator.cleanup_partial_outputs(target)
             paths.cleanup_retention_parts(target)
@@ -2720,9 +2838,16 @@ def create_app(
             incoming.insert(0, file)
         if not incoming:
             raise HTTPException(status_code=400, detail="Файлы не переданы")
+        if len(incoming) > MAX_RETENTION_UPLOAD_FILES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"За один раз можно загрузить не более {MAX_RETENTION_UPLOAD_FILES} файлов",
+            )
 
         saved_names: list[str] = []
+        saved_paths: list[Path] = []
         errors: list[str] = []
+        total_bytes = 0
         for up in incoming:
             original_name = up.filename or "retention.mp4"
             suffix = Path(original_name.replace("\\", "/")).suffix.lower()
@@ -2734,14 +2859,26 @@ def create_app(
                 continue
             tmp_path: Path | None = None
             try:
-                tmp_path, _total = await _stream_upload_to_temp(
+                tmp_path, file_total = await _stream_upload_to_temp(
                     up, MAX_RETENTION_UPLOAD_BYTES, prefix="retention_"
                 )
+                total_bytes += int(file_total)
+                if total_bytes > MAX_RETENTION_UPLOAD_TOTAL_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Суммарный размер загружаемых залипалок превышает лимит.",
+                    )
                 _validate_uploaded_content(tmp_path, suffix)
                 saved = paths.save_uploaded_retention_file(tmp_path, original_name)
                 saved_names.append(saved.name)
+                saved_paths.append(saved)
             except HTTPException as exc:
                 if exc.status_code == 413:
+                    for p in saved_paths:
+                        try:
+                            p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                     raise
                 errors.append(f"{up.filename or '?'}: {exc.detail}")
             except ValueError as exc:
@@ -3102,7 +3239,7 @@ def create_app(
     def ai_status() -> dict:
         return {
             "enabled": ai_assistant.is_enabled(),
-            "proxy_url": _ai_proxy_url(),
+            "proxy_url": network.mask_proxy_url(_ai_proxy_url()),
         }
 
     @app.post("/api/ai/repair/start")
@@ -3110,8 +3247,8 @@ def create_app(
         _require_ai()
         payload = req or AiRepairStartReq()
         project_id = str(payload.project_id or payload.job_id or "").strip()
-        error_text = str(payload.error or "").strip()
-        logs: list[str] = [str(x) for x in (payload.logs or [])]
+        error_text = str(payload.error or "").strip()[:MAX_AI_ERROR_CHARS]
+        logs: list[str] = [str(x)[:2000] for x in (payload.logs or [])[-MAX_AI_LOG_LINES:]]
         proj: dict[str, Any] | None = None
         if project_id:
             proj = studio_db.get_project(project_id)
@@ -3227,8 +3364,11 @@ def create_app(
     @app.post("/api/ai/diagnose")
     def ai_diagnose(req: AiDiagnoseReq) -> dict:
         _require_ai()
-        error_text = (req.error or "").strip()
-        logs: list[str] = list(req.logs or [])
+        error_text = (req.error or "").strip()[:MAX_AI_ERROR_CHARS]
+        raw_logs = list(req.logs or [])[-MAX_AI_LOG_LINES:]
+        logs = [str(x)[:2000] for x in raw_logs]
+        if sum(len(x) for x in logs) > MAX_AI_LOG_CHARS:
+            logs = logs[-max(1, MAX_AI_LOG_LINES // 2):]
         if req.job_id:
             proj = studio_db.get_project(req.job_id)
             if not proj:
@@ -3236,9 +3376,9 @@ def create_app(
             if hasattr(manager, "get_logs"):
                 job_logs = manager.get_logs(req.job_id)
                 if isinstance(job_logs, list) and job_logs:
-                    logs = job_logs
+                    logs = [str(x)[:2000] for x in job_logs[-MAX_AI_LOG_LINES:]]
             if not error_text:
-                error_text = str(proj.get("error_text") or proj.get("stage") or "").strip()
+                error_text = str(proj.get("error_text") or proj.get("stage") or "").strip()[:MAX_AI_ERROR_CHARS]
         if not error_text and not logs:
             raise HTTPException(status_code=400, detail="Нет текста ошибки для разбора")
         try:
@@ -3399,7 +3539,7 @@ def create_app(
         return {
             "ok": ok,
             "proxy": network.mask_proxy_url(effective),
-            "detail": detail,
+            "detail": sanitize_diagnostic_text(network.mask_proxy_url(detail)),
         }
 
     @app.get("/api/diagnostics/report")
@@ -3408,10 +3548,25 @@ def create_app(
 
     @app.post("/api/system/repair")
     def repair_system() -> dict:
-        return server_repair.run_system_repair(manager)
+        if _jobs_busy() or server_repair.get_repair_status().get("running"):
+            raise HTTPException(
+                status_code=409,
+                detail="Дождитесь завершения активной задачи или ремонта перед запуском самовосстановления",
+            )
+        if not server_repair._REPAIR_LOCK.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Самовосстановление уже выполняется")
+        try:
+            return server_repair.run_system_repair(manager)
+        finally:
+            server_repair._REPAIR_LOCK.release()
 
     @app.post("/api/system/repair/start")
     def start_repair_system() -> dict:
+        if _jobs_busy():
+            raise HTTPException(
+                status_code=409,
+                detail="Дождитесь завершения активной задачи перед запуском самовосстановления",
+            )
         return server_repair.start_system_repair(manager)
 
     @app.get("/api/system/repair/status")
@@ -3430,6 +3585,16 @@ def create_app(
                     "недоступна. Дождитесь завершения и повторите."
                 ),
             )
+        try:
+            if runtime.is_render_locked(paths.STORAGE_ROOT):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Сейчас выполняется активная задача или рендер — очистка временных файлов недоступна.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
         return _clean_temp_dir(paths.TEMP_DIR)
 
     @app.get("/api/runtime-rules")
@@ -3907,9 +4072,17 @@ def create_app(
         # Пробрасываем боту адрес и токен именно этого запущенного Studio API:
         # так Telegram-бот работает с той же БД/очередью/пресетами, без дублей.
         bot_port = _resolve_studio_self_port(request)
-        bot_env = os.environ.copy()
-        bot_env["BOCUT_STUDIO_URL"] = f"http://127.0.0.1:{int(bot_port)}"
-        bot_env["BOCUT_STUDIO_TOKEN"] = str(resolved_token)
+        bot_extra = {
+            "BOCUT_STUDIO_URL": f"http://127.0.0.1:{int(bot_port)}",
+            "BOCUT_STUDIO_TOKEN": str(resolved_token),
+        }
+        # Дочерний процесс бота — доверенный потребитель своего токена Telegram
+        # (нужен для запуска без .env в тестах/портативном режиме).
+        for env_key in ("TG_BOT_TOKEN", "TG_ALLOWED_USER_IDS"):
+            env_val = (os.environ.get(env_key) or "").strip()
+            if env_val:
+                bot_extra[env_key] = env_val
+        bot_env = runtime.clean_subprocess_env(bot_extra)
         try:
             proc = subprocess.Popen(
                 cmd,

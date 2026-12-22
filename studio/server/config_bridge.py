@@ -972,7 +972,8 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
     if not out.get("WHISPER_BACKEND"):
         out["WHISPER_BACKEND"] = "auto"
     out["UNIQUIFY_MODE_DEFAULT"] = normalize_uniquify_mode(out.get("UNIQUIFY_MODE_DEFAULT"))
-    from core import youtube_auth
+    from core import network, youtube_auth
+    out["CUSTOM_PROXY"] = network.mask_proxy_url(str(out.get("CUSTOM_PROXY") or ""))
     out["cookies_file_exists"] = bool(youtube_auth.cookies_file_exists())
     raw_ui_scale = str(out.get("UI_SCALE") or "").strip()
     out["UI_SCALE"] = normalize_ui_scale(raw_ui_scale) if raw_ui_scale else ""
@@ -989,6 +990,7 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
             env_file.update_env_file({"AI_PROXY_URL": out["AI_PROXY_URL"]}, env_path=env_path)
         except OSError:
             os.environ["AI_PROXY_URL"] = out["AI_PROXY_URL"]
+    out["AI_PROXY_URL"] = network.mask_proxy_url(str(out.get("AI_PROXY_URL") or ""))
 
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):
@@ -1026,6 +1028,9 @@ def save_settings_payload(payload: dict[str, Any], env_path: Path | None = None)
     for key in _PLAIN_KEYS:
         if key in payload and payload[key] is not None:
             val = str(payload[key]).strip()
+            if key in ("CUSTOM_PROXY", "AI_PROXY_URL") and "***:***@" in val:
+                # UI вернул замаскированный прокси — не затираем реальный пароль.
+                continue
             if key == "PERFORMANCE_MODE":
                 val = hardware.normalize_performance_mode(val)
             elif key == "UNIQUIFY_MODE_DEFAULT":

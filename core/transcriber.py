@@ -96,17 +96,6 @@ def is_profane_ru(text: str) -> bool:
     return False
 
 
-def auto_censor_words(words: list[dict]) -> list[dict]:
-    """Помечает слова с матерными корнями флагом censored=True."""
-    out: list[dict] = []
-    for w in words:
-        item = dict(w)
-        if is_profane_ru(str(item.get("word") or "")):
-            item["censored"] = True
-        out.append(item)
-    return out
-
-
 _MODELS: dict = {}
 
 # Чанкованная транскрибация длинных VOD (фикс OOM на 4-часовых стримах).
@@ -997,6 +986,7 @@ def _run_pipe_cmd(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=runtime.clean_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
     out_buf: list[bytes] = []
@@ -1041,6 +1031,16 @@ def _run_pipe_cmd(
     finally:
         if proc.poll() is None:
             runtime.kill_process_tree(proc)
+        try:
+            proc.wait(timeout=2.0)
+        except Exception:
+            pass
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
 
 def _read_chunk_audio(ffmpeg_bin: str, src: Path, start: float, dur: float, cancel_event=None):
@@ -1083,6 +1083,7 @@ def _extract_whisper_wav(src: Path, progress=None) -> Path | None:
     """Готовит 16 кГц mono WAV для коротких файлов (длинные идут чанками)."""
     if src.suffix.lower() == ".wav" or not src.is_file():
         return None
+    wav_path: Path | None = None
     try:
         from utils.system_check import check_system, run_hidden
         ffmpeg_bin = check_system().ffmpeg
@@ -1106,9 +1107,13 @@ def _extract_whisper_wav(src: Path, progress=None) -> Path | None:
         )
         if proc.returncode == 0 and wav_path.is_file() and wav_path.stat().st_size > 1024:
             return wav_path
-        wav_path.unlink(missing_ok=True)
     except Exception:
         pass
+    if wav_path is not None:
+        try:
+            wav_path.unlink(missing_ok=True)
+        except OSError:
+            pass
     return None
 
 
@@ -1291,6 +1296,7 @@ def _run_ffmpeg_to_file(
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        env=runtime.clean_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
     if register_process is not None:
@@ -1423,6 +1429,7 @@ def _run_whisper_cli_chunk(
         encoding="utf-8",
         errors="replace",
         cwd=str(exe.parent),
+        env=runtime.clean_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
     if register_process is not None:

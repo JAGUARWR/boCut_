@@ -221,13 +221,21 @@ def scan_retentions() -> list[dict]:
     items: list[dict] = []
     if not folder.is_dir():
         return items
-    for p in sorted(folder.iterdir(), key=lambda x: x.name.lower()):
-        if not p.is_file() or p.suffix.lower() not in RETENTION_EXTENSIONS:
+    try:
+        entries = sorted(folder.iterdir(), key=lambda x: x.name.lower())
+    except OSError:
+        return items
+    for p in entries:
+        try:
+            if not p.is_file() or p.suffix.lower() not in RETENTION_EXTENSIONS:
+                continue
+            size = p.stat().st_size
+        except OSError:
             continue
         items.append({
             "name": p.name,
             "ext": p.suffix.lower().lstrip("."),
-            "size": p.stat().st_size,
+            "size": size,
             "path": str(p),
             "url": f"/api/retentions/{p.name}",
         })
@@ -390,7 +398,7 @@ def validate_music_filename(filename: str) -> str:
 
 
 def resolve_music_path(name_or_path: str, *, must_exist: bool = True) -> Path | None:
-    """Безопасно находит трек в music_dir по имени (или существующий абсолютный путь)."""
+    """Безопасно находит трек в music_dir по имени (абсолютный путь — только внутри music_dir)."""
     raw = str(name_or_path or "").strip()
     if not raw:
         return None
@@ -402,11 +410,13 @@ def resolve_music_path(name_or_path: str, *, must_exist: bool = True) -> Path | 
     try:
         if p.is_absolute():
             cand = p.resolve()
+            if not cand.is_relative_to(base):
+                return None
             if cand.suffix.lower() not in MUSIC_EXTENSIONS:
                 return None
-            if must_exist and not cand.is_file():
+            if not cand.is_file():
                 return None
-            return cand if (not must_exist or cand.is_file()) else None
+            return cand
         safe = validate_music_filename(raw)
         cand = (base / safe).resolve()
         if not cand.is_relative_to(base):
@@ -634,12 +644,21 @@ def allocate_project_dir(desired_name: str, base_root: Path | None = None) -> Pa
     """Создаёт и возвращает уникальную папку проекта на диске (внутри data/projects/<имя>/)."""
     root = base_root if base_root is not None else projects_root_dir()
     root.mkdir(parents=True, exist_ok=True)
-    existing = [p.name for p in root.iterdir()]
-    name = unique_project_name(desired_name, existing, max_len=65)
-    folder = root / name
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "clips").mkdir(parents=True, exist_ok=True)
-    return folder
+    try:
+        existing = [p.name for p in root.iterdir()]
+    except OSError:
+        existing = []
+    for _ in range(1000):
+        name = unique_project_name(desired_name, existing, max_len=65)
+        folder = root / name
+        try:
+            folder.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            existing.append(name)
+            continue
+        (folder / "clips").mkdir(parents=True, exist_ok=True)
+        return folder
+    raise OSError(f"Не удалось выделить уникальную папку проекта в {root}")
 
 
 def resolve_project_dir(raw_output_dir: str | None, project_id: str = "") -> Path:

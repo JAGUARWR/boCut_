@@ -11,22 +11,22 @@ echo.
 set "PY_CMD="
 where py >nul 2>&1
 if %errorlevel%==0 (
-    py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+    py -3 -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)" >nul 2>&1
     if !errorlevel!==0 set "PY_CMD=py -3"
 )
 
 if not defined PY_CMD (
     where python >nul 2>&1
     if !errorlevel!==0 (
-        python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+        python -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)" >nul 2>&1
         if !errorlevel!==0 set "PY_CMD=python"
     )
 )
 
 if not defined PY_CMD (
-    echo [!] Python 3.10+ не найден.
+    echo [!] Python 3.12 не найден.
     echo.
-    echo Установите Python 3.10 - 3.12 с официального сайта:
+    echo Установите Python 3.12 с официального сайта:
     echo   https://www.python.org/downloads/
     echo.
     echo Важно: при установке отметьте галочку "Add python.exe to PATH".

@@ -27,7 +27,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, isYoutubeAuthError } from "../api";
-import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
+import type { AudioTrackInfo, BatchRerenderStatus, Clip, Preset, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { cropModeLabel, retentionSummary } from "../utils/configNorm";
 import { rangeSummary } from "../utils/timeRange";
 import { HelpTip } from "./HelpTip";
@@ -85,7 +85,6 @@ interface Props {
   onOpenSettings?: () => void;
   aiEnabled?: boolean;
   batchRerender?: BatchRerenderStatus | null;
-  assets?: AssetsInfo | null;
   presets?: Preset[];
   onApplyPreset?: (preset: Preset) => void;
   onQuickStartPreset?: (preset: Preset) => void;
@@ -184,7 +183,6 @@ export const ClipsGrid: React.FC<Props> = ({
   onOpenSettings,
   aiEnabled = false,
   batchRerender,
-  assets,
   presets = [],
   onApplyPreset,
   onQuickStartPreset,
@@ -206,7 +204,6 @@ export const ClipsGrid: React.FC<Props> = ({
     project?.status === "transcribing" ||
     project?.status === "rendering";
   const isMovies = config.source_mode === "movies";
-  const isMovieParts = isMovies && (config.movie_split_mode || "parts") === "parts";
   const canResume =
     project?.status === "error" ||
     project?.status === "failed" ||
@@ -254,6 +251,7 @@ export const ClipsGrid: React.FC<Props> = ({
   const [lowSpeedWarning, setLowSpeedWarning] = useState(false);
   const lowSpeedSinceRef = useRef<number | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const reportCopiedTimerRef = useRef<number | null>(null);
   const dlMetrics = parseDownloadMetrics(project?.stage || "");
 
   useEffect(() => {
@@ -286,6 +284,17 @@ export const ClipsGrid: React.FC<Props> = ({
     setRenameVal(project?.title || "");
   }, [project?.id, project?.title]);
 
+  useEffect(() => {
+    setSelectedPresetId(null);
+  }, [project?.id]);
+
+  useEffect(() => () => {
+    if (reportCopiedTimerRef.current !== null) {
+      window.clearTimeout(reportCopiedTimerRef.current);
+      reportCopiedTimerRef.current = null;
+    }
+  }, []);
+
   const handleCopyErrorReport = async () => {
     let text = "";
     try {
@@ -317,7 +326,11 @@ export const ClipsGrid: React.FC<Props> = ({
       }
     }
     setReportCopied(true);
-    window.setTimeout(() => setReportCopied(false), 2500);
+    if (reportCopiedTimerRef.current !== null) window.clearTimeout(reportCopiedTimerRef.current);
+    reportCopiedTimerRef.current = window.setTimeout(() => {
+      setReportCopied(false);
+      reportCopiedTimerRef.current = null;
+    }, 2500);
   };
 
   const handleRandomizeAllStyles = async () => {
@@ -1291,7 +1304,7 @@ export const ClipsGrid: React.FC<Props> = ({
                     )}
 
                     <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[13px] text-slate-200">
-                      {clip.duration_sec.toFixed(1)} с
+                      {Number.isFinite(Number(clip.duration_sec)) ? Number(clip.duration_sec).toFixed(1) : "0.0"} с
                     </span>
                   </div>
 

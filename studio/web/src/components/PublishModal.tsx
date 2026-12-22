@@ -319,11 +319,13 @@ export const PublishModal: React.FC<Props> = ({ clip, onClose, onPublished, onOp
               <div className="text-[13px] font-medium text-slate-400">История публикаций клипа:</div>
               {clip.published.map((rec, idx) => (
                 <div key={idx} className="text-[13px] text-slate-300 flex items-center justify-between">
-                  <span>{rec.platforms.join(" + ")}</span>
+                  <span>{(Array.isArray(rec.platforms) ? rec.platforms : ["instagram"]).join(" + ")}</span>
                   <span className="text-slate-400">
                     {rec.scheduled_at
                       ? `🗓 ${new Date(rec.scheduled_at).toLocaleString()}`
-                      : `✅ ${new Date(rec.created_at).toLocaleString()}`}
+                      : rec.created_at
+                        ? `✅ ${new Date(rec.created_at).toLocaleString()}`
+                        : "✅ Опубликовано"}
                   </span>
                 </div>
               ))}
