@@ -70,6 +70,10 @@ class HorizontalStorage(unittest.TestCase):
         self.assertTrue(reopened["source"]["cached"])
         self.assertEqual(reopened["segments"], draft)
         self.assertEqual(manager.media(reopened["source"]["id"]).read_bytes(), b"proxy")
+        manager.media(reopened["source"]["id"]).unlink()
+        repaired = load(manager)
+        self.assertEqual(manager.media(repaired["id"]).read_bytes(), b"proxy")
+        self.assertEqual(manager.status()["segments"], draft)
         fetch.assert_called_once()
         paths.STORAGE_ROOT = second
         self.assertFalse(manager.status()["source"]["cache_id"])

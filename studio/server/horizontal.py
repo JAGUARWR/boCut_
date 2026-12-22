@@ -166,20 +166,29 @@ class HorizontalCache:
                     return item
         return None
 
-    def source_from_entry(self, entry: dict) -> cutter.Source | None:
+    def original_from_entry(self, entry: dict) -> Path | None:
         video = Path(str(entry.get("video_path") or ""))
-        preview = Path(str(entry.get("preview_path") or ""))
         try:
             stamp = cutter.fingerprint(video)
             if not video.is_file() or stamp[2] <= 0 or stamp[2] != int(entry.get("size_bytes", stamp[2])):
                 return None
+            return video
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def source_from_entry(self, entry: dict) -> cutter.Source | None:
+        video = self.original_from_entry(entry)
+        if video is None:
+            return None
+        preview = Path(str(entry.get("preview_path") or ""))
+        try:
             if not preview.is_file() or preview.stat().st_size <= 0 or preview.resolve() != preview:
                 return None
             return cutter.Source(
                 video, preview,
                 float(entry.get("duration") or 0.0),
                 int(entry.get("width") or 1920), int(entry.get("height") or 1080),
-                bool(entry.get("copy_ok")), stamp, bool(entry.get("has_audio", True)),
+                bool(entry.get("copy_ok")), cutter.fingerprint(video), bool(entry.get("has_audio", True)),
                 bool(entry.get("video_copy_ok", True)),
             )
         except (OSError, ValueError):
@@ -230,7 +239,8 @@ class HorizontalCache:
             entry_dir.mkdir(parents=True, exist_ok=True)
             suffix = source.original.suffix.lower() or ".mp4"
             video_dest = entry_dir / f"video{suffix}"
-            _atomic_copy(source.original, video_dest)
+            if source.original != video_dest:
+                _atomic_copy(source.original, video_dest)
             if source.playback.resolve() != source.original.resolve():
                 preview_dest = entry_dir / "preview.mp4"
                 _atomic_copy(source.playback, preview_dest)
@@ -403,7 +413,17 @@ class HorizontalManager:
     def _activate_cached(self, cache: HorizontalCache, entry: dict) -> dict:
         source = cache.source_from_entry(entry)
         if source is None:
-            raise FileNotFoundError("Файл кэша видео не найден или повреждён.")
+            original = cache.original_from_entry(entry)
+            if original is None:
+                raise FileNotFoundError("Файл кэша видео не найден или повреждён.")
+            # A missing playback proxy can be rebuilt entirely offline.
+            with self._lock:
+                return self._start(
+                    "source",
+                    lambda op, work, update: self._prepare_remote(
+                        op, entry["source_url"], work, update, cache, entry["cache_key"], original
+                    ),
+                )
         cache_id = str(entry.get("cache_id") or "")
         with self._lock:
             if self._closed or self._active:
@@ -426,9 +446,9 @@ class HorizontalManager:
 
     def _prepare_remote(
         self, op: cutter.Operation, url: str, work: Path, update: cutter.Progress,
-        cache: HorizontalCache, cache_key: str,
+        cache: HorizontalCache, cache_key: str, original: Path | None = None,
     ) -> tuple[cutter.Source, str, list[dict]]:
-        source = op.prepare(url, work, update)
+        source = op.prepare(original or url, work, update)
         op.check()
         update("Сохранение видео в кэш", 99)
         entry, cached_source = cache.store_source(cache_key, url, source)
@@ -441,7 +461,7 @@ class HorizontalManager:
             cache_key = cutter.normalize_source_url(checked)
             if not force_redownload:
                 entry = cache.find(cache_key)
-                if entry is not None and cache.source_from_entry(entry) is not None:
+                if entry is not None and cache.original_from_entry(entry) is not None:
                     return self._activate_cached(cache, entry)
             with self._lock:
                 if self._closed or self._active:
@@ -465,7 +485,7 @@ class HorizontalManager:
             segments = list(item.get("segments") or [])
             item["segments"] = segments
             item["segments_count"] = len(segments)
-            item["video_exists"] = cache.source_from_entry(entry) is not None
+            item["video_exists"] = cache.original_from_entry(entry) is not None
             out.append(item)
         return out
 
