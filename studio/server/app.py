@@ -484,6 +484,7 @@ class HorizontalExportReq(BaseModel):
     banner_scale: float | None = Field(default=None, ge=0.1, le=1.0)
     banner_position: Literal["bottom", "top", "center", "bottom_right", "bottom_left"] | None = None
     banner_chromakey: bool = False
+    banner_bg_mode: Literal["none", "green", "black", "black_screen"] | None = None
     banner_audio: bool = False
 
 
@@ -2442,12 +2443,13 @@ def create_app(
         media_type, _ = mimetypes.guess_type(str(p))
         return FileResponse(p, media_type=media_type or "application/octet-stream")
 
-    _banner_preview_cache: dict[tuple[str, int, str, float, float], bytes] = {}
+    _banner_preview_cache: dict[tuple[str, int, str, str, float, float], bytes] = {}
 
     @app.get("/api/banners/{filename}/preview")
     def banner_preview_png(
         filename: str,
         bg_mode: str = "green",
+        key_color: str = "",
         similarity: float = 0.22,
         blend: float = 0.08,
     ):
@@ -2463,7 +2465,8 @@ def create_app(
             mtime_ns = int(p.stat().st_mtime_ns)
         except OSError:
             mtime_ns = 0
-        ckey = (p.name, mtime_ns, mode, sim, bld)
+        color = banner_utils.normalize_key_color(key_color) if mode == "green" and key_color else ""
+        ckey = (str(p), mtime_ns, mode, color, sim, bld)
         cached_png = _banner_preview_cache.get(ckey)
         if cached_png is None:
             sysinfo = check_system()
@@ -2473,6 +2476,7 @@ def create_app(
                     sysinfo.ffmpeg,
                     sysinfo.ffprobe,
                     bg_mode=mode,
+                    key_color=color,
                     similarity=sim,
                     blend=bld,
                 )
@@ -3757,6 +3761,7 @@ def create_app(
                 "banner_scale": req.banner_scale if req.banner_scale is not None else 0.35,
                 "banner_position": req.banner_position or "bottom",
                 "banner_chromakey": req.banner_chromakey,
+                "banner_bg_mode": req.banner_bg_mode,
                 "banner_audio": req.banner_audio,
             }
         try:

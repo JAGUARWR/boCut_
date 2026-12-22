@@ -166,9 +166,10 @@ export const ClipLivePreview: React.FC<Props> = ({
   const bannerIsVideo = bannerAsset?.is_video ?? ["mp4", "webm", "mov", "mkv", "avi"].includes(bannerExt);
   const rawBgMode = config.banner_bg_mode || (config.banner_key_mode === "off" ? "none" : config.banner_key_mode) || "none";
   const bannerBgMode = (rawBgMode as string) === "off" ? "none" : rawBgMode;
+  const keyColor = bannerBgMode === "green" ? config.banner_key_color?.trim() || "" : "";
   const bannerSim = Number(config.banner_key_similarity ?? (bannerBgMode === "black" ? 0.12 : 0.20));
   const bannerBlend = Number(config.banner_key_blend ?? 0.08);
-  const needsKeyPreview = bannerBgMode === "green" || bannerBgMode === "black";
+  const needsKeyPreview = bannerBgMode !== "none";
   const keyParamsRef = useRef({ sim: bannerSim, blend: bannerBlend, bgMode: bannerBgMode });
   keyParamsRef.current = { sim: bannerSim, blend: bannerBlend, bgMode: bannerBgMode };
   const redrawPausedRef = useRef<(() => void) | null>(null);
@@ -245,6 +246,7 @@ export const ClipLivePreview: React.FC<Props> = ({
     const timer = window.setTimeout(() => {
       const qs = new URLSearchParams({
         bg_mode: bannerBgMode,
+        key_color: keyColor,
         similarity: bannerSim.toFixed(3),
         blend: bannerBlend.toFixed(3),
       });
@@ -278,7 +280,7 @@ export const ClipLivePreview: React.FC<Props> = ({
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [bannerFileKey, needsKeyPreview, bannerIsVideo, keyCanvasFallback, bannerBgMode, bannerSim, bannerBlend]);
+  }, [bannerFileKey, needsKeyPreview, bannerIsVideo, keyCanvasFallback, bannerBgMode, keyColor, bannerSim, bannerBlend]);
 
   // Живая вырезка фона (зелёного/чёрного) для видео-баннеров на <canvas> без перезапуска видео
   useEffect(() => {
@@ -289,18 +291,16 @@ export const ClipLivePreview: React.FC<Props> = ({
     let rafId = 0;
     let stopped = false;
     let hasDrawnFrame = false;
-    let detectedKeyUv: [number, number] | null = null;
+    const rgb = /^(?:#|0x)?([a-f0-9]{6})(?:[a-f0-9]{2})?$/i.exec(keyColor)?.[1];
+    const packed = parseInt(rgb || "00B140", 16);
+    let detectedKey: [number, number, number] | null = keyColor
+      ? [packed >> 16, (packed >> 8) & 255, packed & 255] : null;
 
     const fallbackTimer = window.setTimeout(() => {
       if (!stopped && !hasDrawnFrame) {
         setKeyCanvasFallback(true);
       }
     }, 1500);
-
-    const rgbToUv = (r: number, g: number, b: number): [number, number] => [
-      (-0.168736 * r - 0.331264 * g + 0.5 * b) / 255,
-      (0.5 * r - 0.418688 * g - 0.081312 * b) / 255,
-    ];
 
     const drawKeyedFrame = () => {
       const video = keyVideoRef.current;
@@ -317,6 +317,7 @@ export const ClipLivePreview: React.FC<Props> = ({
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       if (!ctx) return;
       try {
+        ctx.clearRect(0, 0, targetW, targetH);
         ctx.drawImage(video, 0, 0, targetW, targetH);
         const frame = ctx.getImageData(0, 0, targetW, targetH);
         const d = frame.data;
@@ -325,7 +326,7 @@ export const ClipLivePreview: React.FC<Props> = ({
         const blend = Math.max(0.0, Math.min(0.5, rawBlend));
 
         if (curMode === "green") {
-          if (!detectedKeyUv) {
+          if (!detectedKey) {
             const corners = [
               2 * targetW + 2,
               2 * targetW + Math.max(0, targetW - 3),
@@ -345,34 +346,17 @@ export const ClipLivePreview: React.FC<Props> = ({
                 cnt += 1;
               }
             }
-            const [kr, kg, kb] = cnt > 0 ? [sr / cnt, sg / cnt, sb / cnt] : [0, 177, 64];
-            detectedKeyUv = rgbToUv(kr, kg, kb);
+            detectedKey = cnt > 0 ? [sr / cnt, sg / cnt, sb / cnt] : [0, 177, 64];
           }
-          const [ku, kv] = detectedKeyUv;
-          for (let i = 0; i < d.length; i += 4) {
-            const r = d[i];
-            const g = d[i + 1];
-            const b = d[i + 2];
-            const [u, v] = rgbToUv(r, g, b);
-            const dist = Math.hypot(u - ku, v - kv);
-            if (dist < sim) {
-              d[i + 3] = 0;
-            } else if (blend > 0 && dist < sim + blend) {
-              d[i + 3] = Math.round(((dist - sim) / blend) * 255);
-              if (g > Math.max(r, b)) {
-                d[i + 1] = Math.min(g, Math.round((r + b) * 0.5 + 10));
-              }
-            }
-          }
-        } else {
-          for (let i = 0; i < d.length; i += 4) {
-            const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
-            if (lum < sim) {
-              d[i + 3] = 0;
-            } else if (blend > 0 && lum < sim + blend) {
-              d[i + 3] = Math.round(((lum - sim) / blend) * 255);
-            }
-          }
+        }
+        // Match FFmpeg colorkey (normalised Euclidean RGB distance).
+        const [kr, kg, kb] = curMode === "green" && detectedKey ? detectedKey : [0, 0, 0];
+        const threshold = curMode === "black_screen" ? Math.max(0.01, sim * 0.25) : sim;
+        const fade = curMode === "black_screen" ? Math.min(0.5, blend + 0.2) : blend;
+        for (let i = 0; i < d.length; i += 4) {
+          const dist = Math.hypot(d[i] - kr, d[i + 1] - kg, d[i + 2] - kb) / (255 * Math.sqrt(3));
+          if (dist <= threshold) d[i + 3] = 0;
+          else if (dist < threshold + fade) d[i + 3] *= (dist - threshold) / fade;
         }
         ctx.putImageData(frame, 0, 0);
         hasDrawnFrame = true;
@@ -397,7 +381,7 @@ export const ClipLivePreview: React.FC<Props> = ({
       window.clearTimeout(fallbackTimer);
       window.cancelAnimationFrame(rafId);
     };
-  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, keyCanvasFallback]);
+  }, [bannerIsVideo, needsKeyPreview, bannerMediaUrl, keyCanvasFallback, keyColor]);
 
   useEffect(() => {
     const video = keyVideoRef.current;
@@ -1074,7 +1058,6 @@ export const ClipLivePreview: React.FC<Props> = ({
                   loop
                   muted
                   playsInline
-                  style={{ mixBlendMode: bannerBgMode === "black_screen" ? "screen" : "normal" }}
                   className="w-full h-auto block pointer-events-none"
                 />
               ) : (
@@ -1082,7 +1065,6 @@ export const ClipLivePreview: React.FC<Props> = ({
                   src={bannerMediaUrl}
                   alt={bannerFileKey}
                   draggable={false}
-                  style={{ mixBlendMode: bannerBgMode === "black_screen" ? "screen" : "normal" }}
                   className="w-full h-auto block pointer-events-none"
                 />
               )

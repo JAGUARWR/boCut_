@@ -87,9 +87,18 @@ class TestBannerPreviewEndpoints(unittest.TestCase):
         self.assertEqual(r_prev.headers.get("content-type"), "image/png")
         out_img = Image.open(io.BytesIO(r_prev.content))
         self.assertEqual(out_img.mode, "RGBA")
-        # Углы (зелёный фон) должны стать прозрачными, а белый центр остаться непрозрачным
+        # Углы (зелёный фон) должны стать прозрачными, а красный центр остаться непрозрачным
         self.assertEqual(out_img.getpixel((2, 2))[3], 0)
         self.assertEqual(out_img.getpixel((32, 32))[3], 255)
+
+        manual = self.client.get(
+            "/api/banners/green_test.png/preview?bg_mode=green&key_color=DC2828",
+            headers=headers,
+        )
+        self.assertEqual(manual.status_code, 200)
+        png = Image.open(io.BytesIO(manual.content))
+        self.assertEqual(png.getpixel((2, 2))[3], 255)
+        self.assertEqual(png.getpixel((32, 32))[3], 0)
 
 
 if __name__ == "__main__":
