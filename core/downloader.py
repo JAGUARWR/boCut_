@@ -307,6 +307,7 @@ def _maybe_retry_recoverable(
     *,
     clients: dict | None = None,
     preserve_vcodec: bool = False,
+    url: str = "",
 ) -> dict | None:
     """Возвращает обновлённые opts для немедленного повтора при HLS-разрыве, DNS-сбое или недоступном формате."""
     if _is_hls_init_fragment_error(exc) and not cur_opts.get("_hls_ffmpeg_retried"):
@@ -325,18 +326,15 @@ def _maybe_retry_recoverable(
             "bestvideo[vcodec!=none]+bestaudio/best[vcodec!=none]" if preserve_vcodec
             else "bestvideo+bestaudio/best[vcodec!=none]"
         )
-        cur_yt = (nxt.get("extractor_args") or {}).get("youtube") or clients or {}
-        cur_pc = [str(x).lower() for x in (cur_yt.get("player_client") or [])]
-        if any(c in ("android", "ios") for c in cur_pc) or cur_pc:
-            fallback_pc = ["tv_embedded", "android_vr"]
-        else:
-            fallback_pc = ["tv_embedded", "android_vr"]
-        ex_args = dict(nxt.get("extractor_args") or {})
-        ex_args["youtube"] = {"player_client": fallback_pc}
-        nxt["extractor_args"] = ex_args
+        is_yt = bool(url and _is_youtube_url(url))
+        fallback_pc = ["tv_embedded", "android_vr"] if is_yt else []
+        if is_yt:
+            ex_args = dict(nxt.get("extractor_args") or {})
+            ex_args["youtube"] = {"player_client": fallback_pc}
+            nxt["extractor_args"] = ex_args
         log(
-            f"Формат недоступен — повторяю с универсальным '{nxt['format']}' "
-            f"и клиентом {','.join(fallback_pc)}…"
+            f"Формат недоступен — повторяю с универсальным '{nxt['format']}'"
+            + (f" и клиентом {','.join(fallback_pc)}…" if fallback_pc else "…")
         )
         return nxt
     try:
@@ -1037,7 +1035,7 @@ def _apply_hls_ffmpeg_downloader(opts: dict, ffmpeg_location: Path | str | None 
 
 def _cli_subprocess_env(extra_dir: Path | None = None) -> dict[str, str]:
     """Гарантирует наличие USER_DATA_DIR/bin, bundle_dir/bin и APP_DIR/bin (deno, ffmpeg) в начале PATH."""
-    env = os.environ.copy()
+    env = runtime.clean_subprocess_env(keep_proxy_env=True)
     if getattr(_direct_env_state, "strip_proxy_depth", 0) > 0:
         _strip_proxy_env_vars(env)
     env["PYTHONUTF8"] = "1"
@@ -1828,7 +1826,7 @@ def download_video(
             def _frozen_attempt(opts_run: dict) -> Path:
                 last_error: Exception | None = None
                 had_other_error = False
-                attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _youtube_video_attempts(str(opts_run.get("format") or ""))
+                attempts = (None,) if (not _is_youtube_url(url) or (opts_run.get("extractor_args") or {}).get("youtube")) else _youtube_video_attempts(str(opts_run.get("format") or ""))
                 try:
                     for round_no in range(2):
                         for attempt in attempts:
@@ -1884,7 +1882,8 @@ def download_video(
                                     break
                                 except Exception as exc:
                                     retry_opts = _maybe_retry_recoverable(
-                                        exc, cur_opts, log, clients=clients, preserve_vcodec=is_vk_url(url)
+                                        exc, cur_opts, log, clients=clients,
+                                        preserve_vcodec=is_vk_url(url), url=url
                                     )
                                     if retry_opts is not None:
                                         cur_opts = retry_opts
@@ -1972,7 +1971,7 @@ def download_video(
         def _py_attempt(opts_run: dict) -> Path:
             last_error: Exception | None = None
             had_other_error = False
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _youtube_video_attempts(str(opts_run.get("format") or ""))
+            attempts = (None,) if (not _is_youtube_url(url) or (opts_run.get("extractor_args") or {}).get("youtube")) else _youtube_video_attempts(str(opts_run.get("format") or ""))
             try:
                 for round_no in range(2):
                     for attempt in attempts:
@@ -2014,7 +2013,8 @@ def download_video(
                                 break
                             except Exception as exc:
                                 retry_opts = _maybe_retry_recoverable(
-                                    exc, cur_opts, log, clients=clients, preserve_vcodec=is_vk_url(url)
+                                    exc, cur_opts, log, clients=clients,
+                                    preserve_vcodec=is_vk_url(url), url=url
                                 )
                                 if retry_opts is not None:
                                     cur_opts = retry_opts
@@ -2155,7 +2155,7 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
 
         def _frozen_extract(opts_run: dict):
             last_error: Exception | None = None
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
+            attempts = (None,) if (not _is_youtube_url(url) or (opts_run.get("extractor_args") or {}).get("youtube")) else _effective_client_attempts()
             for _round in range(2):
                 for clients in attempts:
                     if cancel_event is not None and cancel_event.is_set():
@@ -2178,7 +2178,7 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
                             raise
                         except Exception as exc:
                             retry_opts = _maybe_retry_recoverable(
-                                exc, cur_opts, log, preserve_vcodec=is_vk_url(url)
+                                exc, cur_opts, log, preserve_vcodec=is_vk_url(url), url=url
                             )
                             if retry_opts is not None:
                                 cur_opts = retry_opts
@@ -2201,7 +2201,7 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
 
     def _py_extract(opts_run: dict):
         last_error: Exception | None = None
-        attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
+        attempts = (None,) if (not _is_youtube_url(url) or (opts_run.get("extractor_args") or {}).get("youtube")) else _effective_client_attempts()
         for _round in range(2):
             for clients in attempts:
                 if cancel_event is not None and cancel_event.is_set():
@@ -2233,7 +2233,7 @@ def _extract_with_retries_impl(url: str, options: dict, log, cancel_event, progr
                         break
                     except Exception as exc:
                         retry_opts = _maybe_retry_recoverable(
-                            exc, cur_opts, log, preserve_vcodec=is_vk_url(url)
+                            exc, cur_opts, log, preserve_vcodec=is_vk_url(url), url=url
                         )
                         if retry_opts is not None:
                             cur_opts = retry_opts
@@ -2337,7 +2337,7 @@ def download_audio(
                 )
             proc = subprocess.run(
                 cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=300, **runtime.subprocess_hidden_kwargs(),
+                timeout=300, env=_cli_subprocess_env(), **runtime.subprocess_hidden_kwargs(),
             )
             return proc.returncode, proc.stderr
 
@@ -2380,6 +2380,7 @@ def _run_ffmpeg_cancellable(
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        env=_cli_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
     if register_process is not None:
@@ -2922,7 +2923,7 @@ def _probe_video_source(url: str, log) -> dict:
 
         def _frozen_probe(opts_run: dict):
             nonlocal last_err
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
+            attempts = (None,) if (not _is_youtube_url(url) or (opts_run.get("extractor_args") or {}).get("youtube")) else _effective_client_attempts()
             for clients in attempts:
                 cli_args = _build_cli_args(opts_run, clients=clients, is_probe=True) + [
                     "--dump-single-json", "--skip-download", "--ignore-no-formats-error", url,
@@ -2955,7 +2956,7 @@ def _probe_video_source(url: str, log) -> dict:
 
         def _py_probe(opts_run: dict):
             nonlocal last_err
-            attempts = (None,) if (opts_run.get("extractor_args") or {}).get("youtube") else _effective_client_attempts()
+            attempts = (None,) if (not _is_youtube_url(url) or (opts_run.get("extractor_args") or {}).get("youtube")) else _effective_client_attempts()
             for clients in attempts:
                 opts = dict(opts_run)
                 if clients:
@@ -2995,18 +2996,6 @@ def _probe_video_source(url: str, log) -> dict:
     headers = "".join(f"{k}: {v}\r\n" for k, v in (pick.get("http_headers") or {}).items())
     return {"url": pick["url"], "headers": headers, "duration": duration,
             "fallback_image": fallback_image, "error": last_err}
-
-
-def _direct_video_info(url: str, log) -> tuple[str | None, str, float]:
-    """Прямой URL видеоформата, заголовки и длительность (сек) без загрузки."""
-    res = _probe_video_source(url, log)
-    return res["url"], res["headers"], res["duration"]
-
-
-def _direct_video_url(url: str, log) -> tuple[str | None, str]:
-    """Прямой URL видеоформата для покадрового чтения ffmpeg без загрузки."""
-    direct_url, headers, _ = _direct_video_info(url, log)
-    return direct_url, headers
 
 
 def grab_frame(

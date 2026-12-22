@@ -21,6 +21,37 @@ def verify_dist(root: Path) -> None:
                 raise ValueError(f"Invalid or missing web asset {name}")
 
 
+    referenced = {
+        item["file"]
+        for item in manifest.values()
+        if isinstance(item, dict) and item.get("file")
+    }
+    for item in manifest.values():
+        if not isinstance(item, dict):
+            continue
+        referenced.update(item.get("css", []))
+        referenced.update(item.get("assets", []))
+    # Ленивые чанки и ассеты должны присутствовать и не быть осиротевшими
+    # после пересборки (иначе старые хеши остаются в dist и раздувают установщик).
+    text_sources = []
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix.lower() in {".js", ".css", ".html"}:
+            try:
+                text_sources.append(path.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                continue
+    combined = "\n".join(text_sources)
+    assets_dir = root / "assets"
+    if assets_dir.is_dir():
+        for path in assets_dir.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel in referenced or path.name in combined:
+                continue
+            raise ValueError(f"Orphan web asset not referenced by build: {rel}")
+
+
 if __name__ == "__main__":
     verify_dist(Path(sys.argv[1]))
     print("Vite bundle OK")

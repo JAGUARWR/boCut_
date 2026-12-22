@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 from collections.abc import Callable
 
 from core import network, runtime
@@ -72,8 +73,9 @@ def load_config() -> dict:
     cfg: dict = {}
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+            raw_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            cfg = raw_cfg if isinstance(raw_cfg, dict) else {}
+        except (json.JSONDecodeError, OSError, ValueError):
             cfg = {}
     provider = _normalize_provider(os.environ.get("LLM_PROVIDER") or cfg.get("provider"))
     cfg["provider"] = provider
@@ -127,7 +129,17 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(CONFIG_PATH)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def has_key(cfg: dict) -> bool:
@@ -152,6 +164,15 @@ def _make_openai_client(cfg: dict):
     return OpenAI(**kwargs)
 
 
+def _close_client(client) -> None:
+    close = getattr(client, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
 def test_connection(cfg: dict | None = None) -> dict:
     """Минимальный тестовый запрос (max_tokens=5) к выбранному провайдеру/модели.
 
@@ -165,6 +186,7 @@ def test_connection(cfg: dict | None = None) -> dict:
         return {"ok": False, "error": "Не указан URL шлюза", "provider": provider}
     if not cfg.get("model"):
         return {"ok": False, "error": "Не указана модель", "provider": provider}
+    client = None
     try:
         client = _make_openai_client(cfg)
         resp = client.chat.completions.create(
@@ -178,6 +200,9 @@ def test_connection(cfg: dict | None = None) -> dict:
         return {"ok": True, "provider": provider, "model": cfg["model"], "reply": reply}
     except Exception as exc:
         return {"ok": False, "provider": provider, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+    finally:
+        if client is not None:
+            _close_client(client)
 
 
 def apply_test_overrides(cfg: dict, req: dict | None) -> dict:
@@ -267,32 +292,35 @@ def _parse_json(raw: str) -> dict:
 
 def _chat(cfg: dict, system: str, user: str) -> str:
     client = _make_openai_client(cfg)
-    omni = "omni" in cfg["model"]
-    kwargs: dict = {
-        "model": cfg["model"],
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-    }
-    # Omni-модели DashScope отдают только streaming и не принимают
-    # response_format: JSON просим промптом и разбираем терпимо к ограждениям.
-    if not omni:
-        kwargs["response_format"] = {"type": "json_object"}
-    # Эндпоинты Token Plan/DashScope принимают enable_thinking; прочие
-    # OpenAI-совместимые провайдеры отклоняют это поле - гейтим по хостам.
-    if not omni and any(h in cfg["base_url"] for h in
-                        ("qwencloudapi", "maas.aliyuncs", "dashscope.aliyuncs")):
-        kwargs["extra_body"] = {"enable_thinking": False}
-    if omni:
-        kwargs["stream"] = True
-        chunks: list[str] = []
-        for chunk in client.chat.completions.create(**kwargs):
-            if chunk.choices and chunk.choices[0].delta.content:
-                chunks.append(chunk.choices[0].delta.content)
-        return "".join(chunks)
-    response = client.chat.completions.create(**kwargs)
-    return response.choices[0].message.content
+    try:
+        omni = "omni" in cfg["model"]
+        kwargs: dict = {
+            "model": cfg["model"],
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+        # Omni-модели DashScope отдают только streaming и не принимают
+        # response_format: JSON просим промптом и разбираем терпимо к ограждениям.
+        if not omni:
+            kwargs["response_format"] = {"type": "json_object"}
+        # Эндпоинты Token Plan/DashScope принимают enable_thinking; прочие
+        # OpenAI-совместимые провайдеры отклоняют это поле - гейтим по хостам.
+        if not omni and any(h in cfg["base_url"] for h in
+                            ("qwencloudapi", "maas.aliyuncs", "dashscope.aliyuncs")):
+            kwargs["extra_body"] = {"enable_thinking": False}
+        if omni:
+            kwargs["stream"] = True
+            chunks: list[str] = []
+            for chunk in client.chat.completions.create(**kwargs):
+                if chunk.choices and chunk.choices[0].delta.content:
+                    chunks.append(chunk.choices[0].delta.content)
+            return "".join(chunks)
+        response = client.chat.completions.create(**kwargs)
+        return response.choices[0].message.content
+    finally:
+        _close_client(client)
 
 
 def parse_highlights(data: dict, duration: float, count: int) -> list[Segment]:
@@ -645,23 +673,26 @@ def _image_data_uri(image_path) -> str:
 
 def _vl_chat(cfg: dict, system: str, user: str, image_uri: str) -> str:
     client = _make_openai_client(cfg)
-    kwargs: dict = {
-        "model": cfg.get("vl_model") or DEFAULT_VL_MODEL,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": [
-                {"type": "text", "text": user},
-                {"type": "image_url", "image_url": {"url": image_uri}},
-            ]},
-        ],
-    }
-    # Vision-модели могут не принимать response_format: JSON просим промптом
-    # и разбираем терпимо к ограждениям (_parse_json).
-    if any(h in cfg["base_url"] for h in
-           ("qwencloudapi", "maas.aliyuncs", "dashscope.aliyuncs")):
-        kwargs["extra_body"] = {"enable_thinking": False}
-    response = client.chat.completions.create(**kwargs)
-    return response.choices[0].message.content
+    try:
+        kwargs: dict = {
+            "model": cfg.get("vl_model") or DEFAULT_VL_MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": [
+                    {"type": "text", "text": user},
+                    {"type": "image_url", "image_url": {"url": image_uri}},
+                ]},
+            ],
+        }
+        # Vision-модели могут не принимать response_format: JSON просим промптом
+        # и разбираем терпимо к ограждениям (_parse_json).
+        if any(h in cfg["base_url"] for h in
+               ("qwencloudapi", "maas.aliyuncs", "dashscope.aliyuncs")):
+            kwargs["extra_body"] = {"enable_thinking": False}
+        response = client.chat.completions.create(**kwargs)
+        return response.choices[0].message.content
+    finally:
+        _close_client(client)
 
 
 def _webcam_region_from_bbox(data: dict) -> tuple[float, float, float, float] | None:

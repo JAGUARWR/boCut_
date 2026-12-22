@@ -149,6 +149,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
   const [glowIntensity, setGlowIntensity] = useState(FINE_DEFAULTS.glow_intensity);
 
   const [jobId, setJobId] = useState<string | null>(null);
+  const startClosedRef = useRef(false);
   const [jobState, setJobState] = useState<"idle" | "running" | "done" | "error" | "cancelled">("idle");
   const [progress, setProgress] = useState(0);
   const [cancelling, setCancelling] = useState(false);
@@ -220,10 +221,13 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
     setViewMode("live");
     setName("");
     setTab("scene");
+    startClosedRef.current = false;
   }, [open]);
 
   const handleClose = useCallback(() => {
-    if (jobId && jobState === "running") {
+    if (jobState === "running" && !jobId) {
+      startClosedRef.current = true;
+    } else if (jobId && jobState === "running") {
       void api.cancelRetentionGenerator(jobId).catch(() => undefined);
     }
     onClose();
@@ -293,6 +297,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
 
   const handleStart = async () => {
     if (jobState === "running" || metaLoading) return;
+    startClosedRef.current = false;
     setJobError("");
     setResult(null);
     setResultAll([]);
@@ -320,11 +325,17 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
         seed: previewSeed,
         name: name.trim() || null,
       });
+      if (startClosedRef.current) {
+        void api.cancelRetentionGenerator(res.job_id).catch(() => undefined);
+        startClosedRef.current = false;
+        return;
+      }
       if (typeof res.seed === "number" && Number.isFinite(res.seed)) {
         setSeedText(String(res.seed));
       }
       setJobId(res.job_id);
     } catch (e) {
+      if (startClosedRef.current) return;
       setJobState("error");
       setJobError(e instanceof Error ? e.message : String(e));
     }

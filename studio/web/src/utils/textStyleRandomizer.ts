@@ -21,7 +21,7 @@ interface TextStyleTheme {
   outline: string;
 }
 
-export const TEXT_STYLE_THEMES: readonly TextStyleTheme[] = [
+const TEXT_STYLE_THEMES: readonly TextStyleTheme[] = [
   { name: "Классика", text: "#FFFFFF", accentName: "Жёлтый", accent: "#FFE24A", outline: "#101014" },
   { name: "Небо", text: "#F8FAFC", accentName: "Голубой", accent: "#3DC8FF", outline: "#08111F" },
   { name: "Мята", text: "#FFFFFF", accentName: "Зелёный", accent: "#6BFF8C", outline: "#071A10" },
@@ -113,18 +113,6 @@ export function randomTextStyle(
     subtitle_y_pct: out?.subtitle_y_pct ?? 74,
     sub_size: out?.sub_size === 116 ? 114 : 116,
   };
-}
-
-export function randomTextStyleSequence(
-  count: number,
-  fonts?: readonly string[] | null
-): TextStylePatch[] {
-  const n = Math.max(0, Math.floor(Number(count) || 0));
-  const out: TextStylePatch[] = [];
-  for (let i = 0; i < n; i += 1) {
-    out.push(randomTextStyle(out[out.length - 1] || null, fonts));
-  }
-  return out;
 }
 
 export interface RandomPresetOptions {

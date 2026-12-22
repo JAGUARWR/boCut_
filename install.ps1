@@ -250,6 +250,11 @@ function Invoke-DownloadRetry($Url, $OutFile, $Attempts = 5) {
 $RepoUrl = "https://github.com/JAGUARWR/boCut_"
 
 # Автоподхват системного прокси Windows для uv/загрузок (uv не читает системный прокси сам).
+function Protect-UrlCredentials([string]$Url) {
+    if (-not $Url) { return $Url }
+    return ($Url -replace '(://)([^:/@\s]+):([^/@\s]+)@', '$1***:***@')
+}
+
 function Resolve-SystemProxyUrl([string]$RawServer) {
     $ps = ($RawServer | Out-String).Trim()
     if (-not $ps) { return $null }
@@ -303,9 +308,9 @@ if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY) {
             $proxyUrl = Resolve-SystemProxyUrl ([string]$reg.ProxyServer)
             if ($proxyUrl -and (Test-ProxyReachable $proxyUrl)) {
                 $env:HTTP_PROXY = $proxyUrl; $env:HTTPS_PROXY = $proxyUrl
-                Write-Ok "Системный прокси подхвачен: $proxyUrl"
+                Write-Ok "Системный прокси подхвачен: $(Protect-UrlCredentials $proxyUrl)"
             } elseif ($proxyUrl) {
-                Write-Warn2 "Системный прокси $proxyUrl недоступен — работаю напрямую"
+                Write-Warn2 "Системный прокси $(Protect-UrlCredentials $proxyUrl) недоступен — работаю напрямую"
             }
         }
     } catch { }
@@ -394,9 +399,11 @@ if (-not $Update -and $localSource -and ((Resolve-Path $localSource).Path -eq (R
         "`"$localSource`"", "`"$InstallDir`"", "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP",
         "/XD", ".git", ".venv", "node_modules", "__pycache__", "data", "logs", "temp", "output",
         "projects", "models_cache", "tools", "bin", ".qwen", "desktop.build", "desktop.dist", "staged_app",
+        "build_deps", "build_models", "dist", "horizontal_cache", "music",
         "/XF", "*.mp4", "*.mkv", "*.wav", "*.db", "*.db-wal", "*.db-shm", "*.log", "*.map",
-        ".env", "config.local.json", "bot_last_settings.json", "presets_webcams.json",
-        "youtube_cookies.txt", "hardware_probe.json", "nuitka-crash-report.xml", ".bocut_install.json"
+        ".env", ".env.local", "config.local.json", "bot_last_settings.json", "presets_webcams.json",
+        "youtube_cookies.txt", "cookies.txt", "ai_client_id.txt", "runtime_rules.cache.json",
+        "hardware_probe.json", "nuitka-crash-report.xml", ".bocut_install.json"
     ) -Wait -NoNewWindow -PassThru).ExitCode
     if ($rc -ge 8) { Fail "robocopy завершился с ошибкой (код $rc)" }
     Write-Ok "Исходники скопированы в $InstallDir"
@@ -629,7 +636,7 @@ $marker = @{
     install_dir = $InstallDir
     data_dir    = $DataDir
     branch      = $Branch
-    version     = "1.7.9"
+    version     = "1.8.0"
 } | ConvertTo-Json
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_install.json"), $marker, $utf8NoBom)
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_data_dir"), $DataDir, $utf8NoBom)

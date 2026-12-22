@@ -7,7 +7,7 @@ import {
   type LiveAspect,
 } from "../utils/retentionLiveCanvas";
 
-export interface RetentionLiveCanvasProps {
+interface RetentionLiveCanvasProps {
   /** id сцены (ring_escape, growing_bounce, ...) или legacy-пресета */
   scene?: string;
   /** legacy id встроенного пресета из retention_presets (8 старых id) */
@@ -248,5 +248,3 @@ export const RetentionLiveCanvas: React.FC<RetentionLiveCanvasProps> = ({
     </div>
   );
 };
-
-export default RetentionLiveCanvas;

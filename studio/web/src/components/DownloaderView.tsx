@@ -93,6 +93,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
   const [tasks, setTasks] = useState<DownloaderTask[]>([]);
   const [downloadsDir, setDownloadsDir] = useState("");
   const timerRef = useRef<number | null>(null);
+  const probeRequestRef = useRef(0);
 
   const loadTasks = useCallback(async () => {
     try {
@@ -149,22 +150,28 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
       setProbeError(linkError);
       return;
     }
+    const requestId = ++probeRequestRef.current;
     setProbing(true);
     setProbeError("");
     setActionError("");
     try {
       const res = await api.downloaderProbe(clean);
+      if (requestId !== probeRequestRef.current) return;
       setProbeData(res);
       setQuality("max");
     } catch (e) {
+      if (requestId !== probeRequestRef.current) return;
       setProbeError(e instanceof Error ? e.message : "Не удалось проверить ссылку");
     } finally {
-      setProbing(false);
+      if (requestId === probeRequestRef.current) setProbing(false);
     }
   };
 
   const handleStart = async (mode: "video" | "audio" | "thumbnail") => {
-    const targetUrl = (probeData?.url || url).trim();
+    const cleanUrl = url.trim();
+    const probeMatches =
+      Boolean(probeData?.url) && (probeData?.url || "").trim() === cleanUrl;
+    const targetUrl = (probeMatches ? probeData?.url : cleanUrl) || "";
     if (!targetUrl) {
       setActionError("Сначала вставьте ссылку");
       return;
@@ -180,12 +187,12 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
       const res = await api.downloaderStart({
         url: targetUrl,
         mode,
-        quality: mode === "video" ? quality : "max",
+        quality: mode === "video" ? (probeMatches ? quality : "max") : "max",
         start_time: trimOpen && startTime.trim() ? startTime.trim() : undefined,
         end_time: trimOpen && endTime.trim() ? endTime.trim() : undefined,
         filename: filename.trim() || undefined,
-        title: probeData?.title || undefined,
-        thumbnail: probeData?.thumbnail || undefined,
+        title: probeMatches ? probeData?.title || undefined : undefined,
+        thumbnail: probeMatches ? probeData?.thumbnail || undefined : undefined,
       });
       if (res.downloads_dir) setDownloadsDir(res.downloads_dir);
       await loadTasks();
@@ -211,7 +218,11 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
           </div>
           <button
             type="button"
-            onClick={() => void api.downloaderOpenFolder()}
+            onClick={() => {
+              void api.downloaderOpenFolder().catch((e) => {
+                setActionError(e instanceof Error ? e.message : "Не удалось открыть папку загрузок");
+              });
+            }}
             className="px-3 py-2 rounded-xl bg-[#18181B] hover:bg-[#222228] border border-white/[0.1] text-[13px] font-medium text-[#E4E4E7] inline-flex items-center gap-1.5 transition"
             title={downloadsDir || "Открыть папку загрузок"}
           >
@@ -228,7 +239,13 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
               <input
                 type="url"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  probeRequestRef.current += 1;
+                  setProbing(false);
+                  setProbeData(null);
+                  setProbeError("");
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
@@ -469,7 +486,14 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                         {active && (
                           <button
                             type="button"
-                            onClick={() => void api.downloaderCancel(t.id).then(loadTasks)}
+                            onClick={() => {
+                              void api
+                                .downloaderCancel(t.id)
+                                .then(() => loadTasks())
+                                .catch((e) => {
+                                  setActionError(e instanceof Error ? e.message : "Не удалось отменить загрузку");
+                                });
+                            }}
                             className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] text-[#E4E4E7] inline-flex items-center gap-1 transition"
                           >
                             <X className="w-3 h-3" />
@@ -479,7 +503,11 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                         {t.status === "done" && (
                           <button
                             type="button"
-                            onClick={() => void api.downloaderOpenFolder(t.output_path)}
+                            onClick={() => {
+                              void api.downloaderOpenFolder(t.output_path).catch((e) => {
+                                setActionError(e instanceof Error ? e.message : "Не удалось открыть папку");
+                              });
+                            }}
                             className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] text-[#E4E4E7] inline-flex items-center gap-1 transition"
                           >
                             <FolderOpen className="w-3 h-3" />

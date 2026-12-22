@@ -1844,7 +1844,7 @@ export type LiveSimulatorOptions = NormalizeLiveInput;
 export class RetentionLiveSimulator {
   readonly width: number;
   readonly height: number;
-  readonly params: RetentionLiveParams;
+  params: RetentionLiveParams;
   readonly palette: RetentionLivePalette;
   t = 0;
   simT = 0;
@@ -1870,6 +1870,7 @@ export class RetentionLiveSimulator {
   }
 
   setLiveParams(partial: Partial<RetentionLiveParams>): void {
+    this.params = { ...this.params, ...partial };
     this.scene.setLiveParams(partial);
   }
 
@@ -1944,20 +1945,4 @@ export class RetentionLiveSimulator {
     ctx.restore();
     ctx.restore();
   }
-}
-
-export function renderStaticRetentionFrame(
-  canvas: HTMLCanvasElement,
-  options: LiveSimulatorOptions,
-  warmupFrames = 16,
-  fps = 30,
-): void {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const sim = new RetentionLiveSimulator(options);
-  for (let i = 0; i < Math.max(0, warmupFrames); i += 1) sim.step(1 / Math.max(1, fps));
-  ctx.save();
-  ctx.setTransform(canvas.width / sim.width, 0, 0, canvas.height / sim.height, 0, 0);
-  sim.draw(ctx);
-  ctx.restore();
 }

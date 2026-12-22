@@ -9,7 +9,6 @@ import {
   RefreshCw,
   Rocket,
   Settings,
-  Sparkles,
   StopCircle,
   X,
 } from "lucide-react";
@@ -103,6 +102,8 @@ export const BatchReelsModal: React.FC<Props> = ({
   const [error, setError] = useState("");
   const pollRef = useRef<number | null>(null);
   const scheduleRequest = useRef(0);
+  const skipFilterEffectArmed = useRef(false);
+  const initializedForOpenRef = useRef(false);
 
   const clipMap = useMemo(() => {
     const m = new Map<string, Clip>();
@@ -144,14 +145,28 @@ export const BatchReelsModal: React.FC<Props> = ({
     const targetIds = idsToUse ?? orderedIds;
     if (targetIds.length === 0) {
       setRows([]);
+      setPreviewLoading(false);
       return;
     }
     setPreviewLoading(true);
     setError("");
     try {
       const startIso = localInputToIso(startInput);
+      const previewIds = skipAlready
+        ? targetIds.filter((id) => {
+            const clip = clipMap.get(id);
+            return !clip || !isAlreadyScheduledIg(clip);
+          })
+        : targetIds;
+      if (previewIds.length === 0) {
+        if (request === scheduleRequest.current) {
+          setRows([]);
+          setPreviewLoading(false);
+        }
+        return;
+      }
       const res = await api.schedulePreview({
-        clip_ids: targetIds,
+        clip_ids: previewIds,
         mode,
         start_at: startIso,
         min_hours: Number(minHours) || 5,
@@ -178,26 +193,53 @@ export const BatchReelsModal: React.FC<Props> = ({
   const selectionKey = JSON.stringify(clips.map(c => c.id));
   useEffect(() => {
     if (!open) {
+      initializedForOpenRef.current = false;
       if (pollRef.current) {
         window.clearInterval(pollRef.current);
         pollRef.current = null;
       }
       return;
     }
-    if (job || submitting) return;
+    if (job || submitting || initializedForOpenRef.current) return;
+    initializedForOpenRef.current = true;
     const ids = clips.map((c) => c.id);
     setOrderedIds(ids);
     setStartInput(presetStartMinutes(30));
     setJob(null);
     setError("");
+    skipFilterEffectArmed.current = false;
     loadAccounts(false);
     if (ids.length > 0) {
       void refreshSchedule(ids);
     } else {
       setRows([]);
+      setPreviewLoading(false);
     }
+    // Инициализируем только при открытии окна, чтобы новые клипы не сбрасывали ручные правки.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, selectionKey]);
+
+  useEffect(() => {
+    if (!open || job || submitting) return;
+    const ids = clips.map((c) => c.id);
+    setOrderedIds((prev) => {
+      const kept = prev.filter((id) => ids.includes(id));
+      const added = ids.filter((id) => !kept.includes(id));
+      if (kept.length === prev.length && added.length === 0) return prev;
+      return [...kept, ...added];
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionKey, open, job, submitting]);
+
+  useEffect(() => {
+    if (!open || job || submitting) return;
+    if (!skipFilterEffectArmed.current) {
+      skipFilterEffectArmed.current = true;
+      return;
+    }
+    void refreshSchedule();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skipAlready]);
 
   // Update captions when captionMode / template changes without losing adjusted times
   useEffect(() => {

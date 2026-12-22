@@ -98,6 +98,7 @@ def _run_quiet(args: list[str], timeout: float = 10.0) -> subprocess.CompletedPr
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=runtime.clean_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
 
@@ -433,18 +434,26 @@ def _probe_encoders_cached(ffmpeg: str, force_refresh: bool = False) -> tuple[li
 
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(
-            json.dumps(
-                {
-                    "ffmpeg_path": ffmpeg,
-                    "ffmpeg_version": version,
-                    "encoders": found,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        tmp_path = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(
+                    {
+                        "ffmpeg_path": ffmpeg,
+                        "ffmpeg_version": version,
+                        "encoders": found,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, cache_path)
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     except OSError:
         pass
     return found, version

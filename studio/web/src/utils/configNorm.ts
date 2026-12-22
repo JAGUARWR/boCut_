@@ -155,7 +155,7 @@ export const EMPTY_RETENTION: Pick<
   retention_videos: [],
 };
 
-export const CROP_MODE_LABELS: Record<string, string> = {
+const CROP_MODE_LABELS: Record<string, string> = {
   auto: "Умный кроп",
   blur: "Размытый фон",
   center: "Центр кадра",
@@ -227,7 +227,6 @@ export function retentionPatchFromPreset(
 }
 
 export const WEB_HEIGHT = 1920;
-export const WEB_WIDTH = 1080;
 export const WEBCAM_BLUR_FG_HEIGHT = 1200;
 export const WEBCAM_SAFE_GAP = 16;
 
@@ -345,8 +344,14 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     ? src.webcam_region
     : DEFAULT_STUDIO_CONFIG.webcam_region;
 
-  // Залипалка: выключенная явно не должна тянуть старые поля.
-  const retentionEnabled = merged.retention_enabled !== false || merged.crop_mode === "webcam_retention";
+  // Залипалка: явный false уважаем даже в webcam_retention; без явного флага
+  // включаем только для webcam_retention (как и раньше).
+  const retentionEnabled =
+    src.retention_enabled === false
+      ? false
+      : src.retention_enabled === true
+        ? true
+        : merged.crop_mode === "webcam_retention";
   let retentionVideos = Array.isArray(src.retention_videos)
     ? src.retention_videos.filter((x): x is string => typeof x === "string" && x.length > 0)
     : [];
@@ -368,10 +373,37 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     typeof merged.music_file === "string" && merged.music_file.trim()
       ? merged.music_file.trim()
       : null;
-  const clipLen = safeNum(merged.clip_len, 45);
-  const moviePartLen = safeNum(merged.movie_part_len, 75);
+  const clipLen = Math.max(5, Math.min(300, safeNum(src.clip_len, 45)));
+  const moviePartLen = Math.max(5, Math.min(300, safeNum(src.movie_part_len, 75)));
+  const validCropModes = new Set(["auto", "blur", "center", "split", "full_retention", "webcam_retention", "webcam_blur"]);
+  const cropMode = validCropModes.has(String(merged.crop_mode)) ? merged.crop_mode : "blur";
+  const sourceMode = merged.source_mode === "movies" || merged.source_mode === "stream_vod" ? merged.source_mode : "video";
+  const rawBannerMode = String(src.banner_mode ?? merged.banner_mode ?? "loop");
+  const bannerMode: StudioConfig["banner_mode"] =
+    rawBannerMode === "timed" ? "timed" : "loop";
+  const bannerBgMode = ["none", "green", "black"].includes(String(merged.banner_bg_mode))
+    ? merged.banner_bg_mode
+    : "none";
+  const hookBgStyle = ["dark_box", "none", "bar"].includes(String(merged.hook_bg_style))
+    ? merged.hook_bg_style
+    : "dark_box";
+  const rawBannerSim: unknown = src.banner_key_similarity;
+  const bannerSimValue =
+    rawBannerSim == null || String(rawBannerSim).trim() === ""
+      ? NaN
+      : Number(String(rawBannerSim).replace(",", "."));
+  const bannerSim = Number.isFinite(bannerSimValue)
+    ? Math.max(0.01, Math.min(0.8, bannerSimValue))
+    : (bannerBgMode === "black" ? 0.12 : 0.2);
+  const parseOptionalNonNeg = (value: unknown): number | null => {
+    if (value == null || String(value).trim() === "") return null;
+    const parsed = Number(String(value).replace(",", "."));
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  };
   return {
     ...merged,
+    source_mode: sourceMode,
+    crop_mode: cropMode,
     music_file: rawMusicFile,
     music_volume: Math.max(0.05, Math.min(1, safeNum(merged.music_volume, 0.25))),
     music_fade_out: merged.music_fade_out !== false,
@@ -389,12 +421,12 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
           : String(merged.range_end),
     clip_len: rawMusicFile ? Math.min(clipLen, 59) : clipLen,
     ai_count: Math.max(1, Math.min(50, Math.round(safeNum(merged.ai_count, 5)))),
-    cam_pct: safeNum(merged.cam_pct, 35),
+    cam_pct: Math.max(25, Math.min(50, safeNum(merged.cam_pct, 35))),
     webcam_region: [
-      safeNum(rawRegion[0], 0.69),
-      safeNum(rawRegion[1], 0.66),
-      safeNum(rawRegion[2], 0.3),
-      safeNum(rawRegion[3], 0.33),
+      Math.max(0, Math.min(1, safeNum(rawRegion[0], 0.69))),
+      Math.max(0, Math.min(1, safeNum(rawRegion[1], 0.66))),
+      Math.max(0.01, Math.min(1, safeNum(rawRegion[2], 0.3))),
+      Math.max(0.01, Math.min(1, safeNum(rawRegion[3], 0.33))),
     ],
     retention_enabled: retentionEnabled,
     retention_video: retentionEnabled ? retentionVideo : "",
@@ -412,12 +444,12 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
         ? null
         : Math.max(10, Math.min(92, safeNum(src.subtitle_y_pct, 78))),
     movie_part_len: rawMusicFile ? Math.min(moviePartLen, 59) : moviePartLen,
-    movie_start_min: safeNum(merged.movie_start_min, 0),
-    movie_start_part: safeNum(merged.movie_start_part, 1),
-    part_badge_y: safeNum(merged.part_badge_y, 140),
-    part_start_number: safeNum(merged.part_start_number, 1),
-    sub_size: safeNum(merged.sub_size, 96),
-    sub_margin_v: safeNum(merged.sub_margin_v, 400),
+    movie_start_min: Math.max(0, safeNum(merged.movie_start_min, 0)),
+    movie_start_part: Math.max(1, Math.round(safeNum(merged.movie_start_part, 1))),
+    part_badge_y: Math.max(40, Math.min(1880, safeNum(merged.part_badge_y, 140))),
+    part_start_number: Math.max(1, Math.round(safeNum(merged.part_start_number, 1))),
+    sub_size: Math.max(24, Math.min(200, safeNum(merged.sub_size, 96))),
+    sub_margin_v: Math.max(0, Math.min(1800, safeNum(merged.sub_margin_v, 400))),
     sub_color: normalizeHexColor(merged.sub_color, "#FFFFFF"),
     sub_accent_color: merged.sub_accent_color
       ? normalizeHexColor(merged.sub_accent_color, "")
@@ -432,21 +464,18 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     overlay_x: Math.max(0, Math.min(1, safeNum(merged.overlay_x, 0.5))),
     overlay_y: Math.max(0, Math.min(1, safeNum(merged.overlay_y, 0.65))),
     overlay_scale: Math.max(0.1, Math.min(1, safeNum(merged.overlay_scale, 0.65))),
-    overlay_start:
-      merged.overlay_start == null || String(merged.overlay_start).trim() === ""
-        ? null
-        : Math.max(0, safeNum(merged.overlay_start, 0)),
-    overlay_end:
-      merged.overlay_end == null || String(merged.overlay_end).trim() === ""
-        ? null
-        : Math.max(0, safeNum(merged.overlay_end, 0)),
-    banner_y: safeNum(merged.banner_y, 320),
-    banner_scale: safeNum(merged.banner_scale, 60),
-    banner_key_similarity: safeNum(merged.banner_key_similarity, merged.banner_bg_mode === "black" ? 0.12 : 0.2),
-    banner_key_blend: safeNum(merged.banner_key_blend, 0.08),
-    banner_duck: safeNum(merged.banner_duck, 0.2),
-    hook_size: safeNum(merged.hook_size, 64),
-    hook_y: safeNum(merged.hook_y, 220),
+    overlay_start: parseOptionalNonNeg(merged.overlay_start),
+    overlay_end: parseOptionalNonNeg(merged.overlay_end),
+    banner_mode: bannerMode,
+    banner_bg_mode: bannerBgMode,
+    banner_y: Math.max(40, Math.min(1880, safeNum(merged.banner_y, 320))),
+    banner_scale: Math.max(10, Math.min(100, safeNum(merged.banner_scale, 60))),
+    banner_key_similarity: bannerSim,
+    banner_key_blend: Math.max(0, Math.min(0.5, safeNum(merged.banner_key_blend, 0.08))),
+    banner_duck: Math.max(0.05, Math.min(1, safeNum(merged.banner_duck, 0.2))),
+    hook_bg_style: hookBgStyle,
+    hook_size: Math.max(16, Math.min(220, safeNum(merged.hook_size, 64))),
+    hook_y: Math.max(40, Math.min(1880, safeNum(merged.hook_y, 220))),
     hook_x_pct: Math.max(10, Math.min(90, safeNum(merged.hook_x_pct, 50))),
     hook_y_pct: Math.max(8, Math.min(88, safeNum(merged.hook_y_pct, 20))),
     hook_font_size: Math.max(28, Math.min(110, Math.round(safeNum(merged.hook_font_size ?? merged.hook_size, 58)))),
@@ -454,7 +483,7 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     hook_outline_width: Math.max(0, Math.min(8, Math.round(safeNum(merged.hook_outline_width, 3)))),
     hook_duration_sec: Math.max(1.5, Math.min(10, safeNum(merged.hook_duration_sec, 3.5))),
     hook_max_width_pct: Math.max(50, Math.min(96, Math.round(safeNum(merged.hook_max_width_pct, 84)))),
-    auto_vod_minutes: safeNum(merged.auto_vod_minutes, 25),
-    render_workers: safeNum(merged.render_workers, 2),
+    auto_vod_minutes: Math.max(0, Math.min(600, safeNum(merged.auto_vod_minutes, 25))),
+    render_workers: Math.max(1, Math.min(4, Math.round(safeNum(merged.render_workers, 2)))),
   };
 }

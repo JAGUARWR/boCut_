@@ -230,6 +230,7 @@ def fetch_twitch_latest_vod(
                 capture_output=True,
                 text=False,
                 timeout=45,
+                env=runtime.clean_subprocess_env(keep_proxy_env=True),
                 **runtime.subprocess_hidden_kwargs(),
             )
         if proc.returncode == 0:
@@ -383,6 +384,7 @@ def _run_live_ytdlp_probe(
                 capture_output=True,
                 text=False,
                 timeout=LIVE_CHECK_TIMEOUT_SEC + 5.0,
+                env=runtime.clean_subprocess_env(keep_proxy_env=True),
                 **runtime.subprocess_hidden_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 
-export const SUBTITLE_COLOR_PRESETS = [
+const SUBTITLE_COLOR_PRESETS = [
   { name: "Белый", hex: "#FFFFFF" },
   { name: "Жёлтый", hex: "#FFE24A" },
   { name: "Лайм", hex: "#4ADE80" },

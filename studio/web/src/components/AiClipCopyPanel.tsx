@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Loader2, Sparkles } from "lucide-react";
 import { api } from "../api";
 import type { AiClipCopy } from "../types";
@@ -36,6 +36,10 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
   const [result, setResult] = useState<AiClipCopy | null>(null);
   const [err, setErr] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   if (!aiEnabled) return null;
 
@@ -61,7 +65,11 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
   const doCopy = async (key: string, value: string) => {
     if (await copyText(value)) {
       setCopied(key);
-      window.setTimeout(() => setCopied(null), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(null);
+        copyTimerRef.current = null;
+      }, 1800);
     }
   };
 

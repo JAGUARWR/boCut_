@@ -62,14 +62,6 @@ def _decode_output(raw: Any) -> str:
     return str(raw)
 
 
-def _safe_filename_part(text: str, fallback: str = "live") -> str:
-    try:
-        return paths.sanitize_windows_name(text, max_len=55, fallback=fallback)
-    except Exception:
-        cleaned = "".join(ch for ch in str(text or "") if ch not in '\\/:*?"<>|\r\n\t').strip()
-        return cleaned[:55] or fallback
-
-
 class LiveCaptureManager:
     """Управляет активными захватами эфиров и их финализацией."""
 
@@ -192,6 +184,7 @@ class LiveCaptureManager:
             raise InterruptedError("Захват отменён")
         with subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=runtime.clean_subprocess_env(),
             **runtime.subprocess_hidden_kwargs(),
         ) as proc:
             try:
@@ -256,6 +249,7 @@ class LiveCaptureManager:
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=runtime.clean_subprocess_env(),
             **runtime.subprocess_hidden_kwargs(),
         )
 
@@ -570,6 +564,12 @@ class LiveCaptureManager:
         finally:
             with self._lock:
                 rec["proc"] = None
+            stdin = getattr(proc, "stdin", None) if proc is not None else None
+            if stdin is not None:
+                try:
+                    stdin.close()
+                except Exception:
+                    pass
             rec["done_event"].set()
 
     # ------------------------------------------------------------------ public
@@ -682,7 +682,21 @@ class LiveCaptureManager:
                 name=f"live-capture-{capture_id}",
             )
             record["thread"] = thread
-            thread.start()
+            try:
+                thread.start()
+            except Exception as exc:
+                self._captures.pop(capture_id, None)
+                if capture_id in self._order:
+                    self._order.remove(capture_id)
+                record["status"] = "error"
+                record["error"] = f"Не удалось запустить поток захвата: {exc}"
+                record["done_event"].set()
+                for partial in (ts_path, mp4_path):
+                    try:
+                        partial.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise LiveCaptureError(record["error"]) from exc
             return self._public(record)
 
     def get_capture(self, capture_id: str) -> dict[str, Any] | None:
@@ -705,18 +719,6 @@ class LiveCaptureManager:
 
     def has_active(self) -> bool:
         return self.active_count() > 0
-
-    is_busy = has_active
-
-    def active_for_streamer(self, streamer_id: str) -> dict[str, Any] | None:
-        sid = str(streamer_id or "").strip()
-        if not sid:
-            return None
-        with self._lock:
-            for rec in self._captures.values():
-                if rec.get("status") in ACTIVE_STATUSES and str(rec.get("streamer_id") or "") == sid:
-                    return self._public(rec)
-        return None
 
     def stop_and_clip(self, capture_id: str, *, timeout: float = 20.0) -> dict[str, Any]:
         rec = self._get_raw(capture_id)

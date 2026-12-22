@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Bot, Loader2, Sparkles } from "lucide-react";
 import { api } from "../api";
 import type { AiDiagnosis } from "../types";
@@ -28,22 +28,36 @@ export const AiDiagnosisCard: React.FC<Props> = ({ aiEnabled, error, jobId, logs
   const [diag, setDiag] = useState<AiDiagnosis | null>(null);
   const [message, setMessage] = useState("");
   const [err, setErr] = useState("");
+  const requestRef = useRef(0);
+
+  useEffect(() => {
+    requestRef.current += 1;
+    setOpen(false);
+    setLoading(false);
+    setActionBusy(null);
+    setDiag(null);
+    setMessage("");
+    setErr("");
+  }, [aiEnabled, error, jobId]);
 
   if (!aiEnabled || !error.trim() || !isAiRelevantError(error)) return null;
 
   const run = async () => {
     setOpen(true);
     if (diag || loading) return;
+    const requestId = ++requestRef.current;
     setLoading(true);
     setErr("");
     setMessage("");
     try {
       const result = await api.aiDiagnose({ job_id: jobId, error, logs });
+      if (requestId !== requestRef.current) return;
       setDiag(result);
     } catch (exc) {
+      if (requestId !== requestRef.current) return;
       setErr(exc instanceof Error ? exc.message : "Не удалось получить разбор");
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
   };
 

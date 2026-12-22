@@ -9,7 +9,9 @@
 """
 from __future__ import annotations
 
+import errno
 import os
+import re
 import shutil
 import string
 import subprocess
@@ -31,7 +33,7 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
-APP_VERSION = "1.7.9"
+APP_VERSION = "1.8.0"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -99,7 +101,15 @@ def ensure_ascii_model_path(model_path: Path) -> Path:
         src_st = model_path.stat()
         need_copy = not dst.is_file() or dst.stat().st_size != src_st.st_size
         if need_copy:
-            shutil.copy2(model_path, dst)
+            tmp = dst.with_name(f"{dst.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                shutil.copy2(model_path, tmp)
+                os.replace(tmp, dst)
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return dst
     except OSError:
         return model_path
@@ -241,6 +251,57 @@ def subprocess_hidden_kwargs(below_normal: bool = False) -> dict:
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow = subprocess.SW_HIDE
     return {"creationflags": flags, "startupinfo": si}
+
+
+_SENSITIVE_ENV_KEY_RE = re.compile(
+    r"(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|AUTH|CREDENTIALS?|COOKIES?)(?:_|$)",
+    re.IGNORECASE,
+)
+_PROXY_ENV_NAMES = frozenset({
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY",
+    "CUSTOM_PROXY", "BOCUT_PROXY", "AI_PROXY_URL",
+})
+_DROPPED_ENV_NAMES = frozenset({
+    "YTDLP_COOKIES_FILE", "YTDLP_COOKIES_BROWSER",
+    "BOCUT_API_TOKEN", "VITE_BOCUT_API_TOKEN", "BOCUT_STUDIO_TOKEN",
+})
+
+
+def _proxy_has_credentials(value: str) -> bool:
+    try:
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(value if "://" in value else f"http://{value}")
+        return bool(parsed.username or parsed.password)
+    except Exception:
+        return "@" in value
+
+
+def clean_subprocess_env(
+    extra: dict[str, str] | None = None,
+    *,
+    keep_proxy_env: bool = False,
+) -> dict[str, str]:
+    """Окружение для дочерних процессов без токенов/ключей и опасных cookie-переменных.
+
+    По умолчанию также убирает прокси-переменные (в них могут быть логин/пароль).
+    keep_proxy_env оставляет прокси без встроенных учётных данных для yt-dlp/FFmpeg.
+    """
+    env: dict[str, str] = {}
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if upper in _DROPPED_ENV_NAMES:
+            continue
+        if upper in _PROXY_ENV_NAMES or upper.endswith("_PROXY"):
+            if keep_proxy_env and upper in _PROXY_ENV_NAMES and not _proxy_has_credentials(str(value)):
+                env[key] = value
+            continue
+        if _SENSITIVE_ENV_KEY_RE.search(upper):
+            continue
+        env[key] = value
+    if extra:
+        env.update({str(k): str(v) for k, v in extra.items()})
+    return env
 
 
 def is_frozen() -> bool:
@@ -661,6 +722,10 @@ def render_lock(
     lock_name: str = ".render.lock",
 ):
     """Межпроцессный и межпоточный файловый лок для координации тяжёлого рендера GUI ↔ бот."""
+    if sys.platform == "win32" and msvcrt is None:
+        raise RuntimeError("Файловый лок недоступен: msvcrt не загружен")
+    if sys.platform != "win32" and fcntl is None:
+        raise RuntimeError("Файловый лок недоступен: fcntl не загружен")
     if lock_dir is None:
         from core import paths
         target_dir = Path(paths.STORAGE_ROOT)
@@ -671,6 +736,9 @@ def render_lock(
     lock_path = target_dir / lock_name
 
     sleep_step = max(0.02, float(poll_interval))
+    if timeout is None and cancel_event is None:
+        # Защита от вечного ожидания: без cancel_event пользователь не может прервать захват.
+        timeout = 1800.0
     deadline = (time.monotonic() + float(timeout)) if timeout is not None else None
     waited = False
 
@@ -713,11 +781,17 @@ def render_lock(
                 if sys.platform == "win32" and msvcrt is not None:
                     os.lseek(fd, 0, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                elif fcntl is not None:
+                else:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 f_locked = True
                 break
-            except OSError:
+            except OSError as exc:
+                busy_errno = getattr(exc, "errno", None) in (
+                    errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK,
+                )
+                busy_win = int(getattr(exc, "winerror", 0) or 0) in (5, 32, 33, 36)
+                if not (busy_errno or busy_win):
+                    raise
                 _notify_wait()
                 time.sleep(sleep_step)
 
@@ -739,3 +813,21 @@ def render_lock(
                 pass
         if t_acquired:
             t_lock.release()
+
+
+def is_render_locked(
+    lock_dir: Path | str | None = None,
+    *,
+    lock_name: str = ".render.lock",
+) -> bool:
+    """True, если рендер сейчас удерживается другим потоком/процессом."""
+    try:
+        with render_lock(
+            lock_dir=lock_dir,
+            timeout=0.05,
+            poll_interval=0.02,
+            lock_name=lock_name,
+        ):
+            return False
+    except TimeoutError:
+        return True

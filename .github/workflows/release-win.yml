@@ -9,7 +9,7 @@ on:
       version:
         description: 'App version (e.g. 1.1.7)'
         required: false
-        default: '1.7.9'
+        default: '1.8.0'
 
 permissions:
   contents: write
@@ -106,8 +106,14 @@ jobs:
               $v = (Select-String -Path 'pyproject.toml' -Pattern 'version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
             }
           }
+          $numericBase = ($v -split '-', 2)[0]
+          if ($numericBase -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Version '$v' must start with x.y.z (e.g. 1.8.0 or 1.8.0-beta.1)"
+          }
+          $numeric = "$numericBase.0"
           echo "version=$v" >> $env:GITHUB_OUTPUT
-          echo "Resolved version: $v"
+          echo "numeric_version=$numeric" >> $env:GITHUB_OUTPUT
+          echo "Resolved version: $v ($numeric)"
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
@@ -304,7 +310,7 @@ jobs:
             }
           }
           if (-not $isccPath) { throw "Inno Setup compiler (ISCC.exe) not found" }
-          & $isccPath "/DAppVersion=${{ steps.ver.outputs.version }}" "packaging\installer.iss"
+          & $isccPath "/DAppVersion=${{ steps.ver.outputs.version }}" "/DAppVersionNumeric=${{ steps.ver.outputs.numeric_version }}" "packaging\installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           Get-ChildItem 'dist\installer'
 
@@ -323,7 +329,7 @@ jobs:
             }
           }
           if (-not $isccPath) { throw "Inno Setup compiler (ISCC.exe) not found" }
-          & $isccPath "/DAppVersion=${{ steps.ver.outputs.version }}" "packaging\installer-update.iss"
+          & $isccPath "/DAppVersion=${{ steps.ver.outputs.version }}" "/DAppVersionNumeric=${{ steps.ver.outputs.numeric_version }}" "packaging\installer-update.iss"
           if ($LASTEXITCODE -ne 0) { throw "Update ISCC failed with exit code $LASTEXITCODE" }
           $update = "dist\installer\boCut-Studio-${{ steps.ver.outputs.version }}-Update.exe"
           if (-not (Test-Path $update)) { throw "Update installer was not created: $update" }

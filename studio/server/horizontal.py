@@ -72,6 +72,18 @@ class HorizontalCache:
                 except OSError:
                     continue
 
+    def _quarantine_index_unlocked(self) -> None:
+        try:
+            if not self._index_path.is_file():
+                return
+            backup = self._index_path.with_name(
+                f"{self.INDEX_NAME}.corrupt-{int(time.time())}-{secrets.token_hex(3)}"
+            )
+            self._index_path.replace(backup)
+            log.warning("Повреждённый индекс 16:9-кэша сохранён как %s", backup.name)
+        except OSError:
+            pass
+
     def _read_unlocked(self) -> list[dict]:
         self._directory.mkdir(parents=True, exist_ok=True)
         self._cleanup_stale_unlocked()
@@ -80,10 +92,12 @@ class HorizontalCache:
         try:
             data = json.loads(self._index_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            self._quarantine_index_unlocked()
             return []
         if isinstance(data, dict):
             data = data.get("items") if isinstance(data.get("items"), list) else list(data.values())
         if not isinstance(data, list):
+            self._quarantine_index_unlocked()
             return []
         items: list[dict] = []
         for raw in data:

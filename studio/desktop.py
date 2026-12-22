@@ -400,7 +400,13 @@ def run_youtube_login_window() -> dict:
     def _poll_loop() -> None:
         while not stop_poll.wait(1.5):
             try:
-                if _capture_and_save():
+                if not capture_lock.acquire(blocking=False):
+                    continue
+                try:
+                    has_auth = _capture_and_save()
+                finally:
+                    capture_lock.release()
+                if has_auth:
                     break
             except Exception:
                 pass
@@ -467,9 +473,19 @@ def _youtube_login_subprocess_kwargs() -> dict:
     }
 
 
+_YT_LOGIN_LOCK = threading.Lock()
+
+
 def launch_youtube_login_process() -> dict:
     """Запускает изолированный процесс с окном входа YouTube (чтобы не конфликтовать с основным UI)."""
     runtime.ensure_user_data_ready()
+    if not _YT_LOGIN_LOCK.acquire(blocking=False):
+        return {
+            "ok": False,
+            "logged_in": False,
+            "cookies_count": 0,
+            "error": "Окно входа в YouTube уже открыто — завершите его перед повторной попыткой.",
+        }
     fd, tmp_name = tempfile.mkstemp(prefix="yt_login_", suffix=".json", dir=str(runtime.logs_dir()))
     os.close(fd)
     res_path = Path(tmp_name)
@@ -484,11 +500,12 @@ def launch_youtube_login_process() -> dict:
         proc = subprocess.run(
             cmd,
             cwd=cwd,
+            env=runtime.clean_subprocess_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=600,
+            timeout=300,
             creationflags=win_kw.get("creationflags", 0),
             startupinfo=win_kw.get("startupinfo"),
         )
@@ -510,6 +527,10 @@ def launch_youtube_login_process() -> dict:
         return {"ok": False, "logged_in": False, "cookies_count": 0, "error": str(exc)}
     finally:
         res_path.unlink(missing_ok=True)
+        try:
+            _YT_LOGIN_LOCK.release()
+        except RuntimeError:
+            pass
 
 
 def _setup_logging() -> Path:
@@ -796,7 +817,22 @@ def main() -> None:
         logging.getLogger("studio").info("boCut Studio API запущен на http://127.0.0.1:%d/", port)
 
         dev_url = (os.environ.get("STUDIO_DEV_URL") or "").strip()
-        base_url = dev_url or f"http://127.0.0.1:{port}/"
+        if dev_url:
+            from urllib.parse import urlsplit
+
+            parsed_dev = urlsplit(dev_url)
+            if (
+                parsed_dev.scheme.lower() in ("http", "https")
+                and (parsed_dev.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+            ):
+                base_url = dev_url
+            else:
+                logging.getLogger("studio").warning(
+                    "STUDIO_DEV_URL проигнорирован: разрешён только localhost/127.0.0.1"
+                )
+                base_url = f"http://127.0.0.1:{port}/"
+        else:
+            base_url = f"http://127.0.0.1:{port}/"
         base_clean = base_url.split("#", 1)[0]
         target_url = f"{base_clean}#token={api_token}"
         js_api = StudioApi()

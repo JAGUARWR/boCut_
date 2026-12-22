@@ -26,12 +26,24 @@ DEFAULT_RULES: dict[str, Any] = {
 
 _FORBIDDEN_FLAGS = frozenset({
     "--exec",
+    "--exec-before-download",
     "-o",
     "--output",
     "-p",
     "--paths",
     "--config-location",
+    "--config-locations",
+    "--plugin-dirs",
+    "--plugin-dir",
+    "--ffmpeg-location",
+    "--cookies",
+    "--netrc-location",
+    "--cache-dir",
+    "--download-archive",
+    "--print-to-file",
 })
+# Флаги, после которых идут два значения (TEMPLATE и FILE/путь).
+_TWO_ARG_FLAGS = frozenset({"--print-to-file"})
 
 _mem_cache: dict[str, Any] | None = None
 _mem_cache_ts: float = 0.0
@@ -47,10 +59,10 @@ def sanitize_extra_args(raw_args: Any) -> list[str]:
     if not isinstance(raw_args, list):
         return []
     cleaned: list[str] = []
-    skip_next = False
+    skip_next = 0
     for item in raw_args:
         if skip_next:
-            skip_next = False
+            skip_next -= 1
             continue
         if not isinstance(item, str):
             continue
@@ -61,7 +73,7 @@ def sanitize_extra_args(raw_args: Any) -> list[str]:
         flag_part = low.split("=", 1)[0]
         if flag_part in _FORBIDDEN_FLAGS:
             if "=" not in tok:
-                skip_next = True
+                skip_next = 2 if flag_part in _TWO_ARG_FLAGS else 1
             continue
         if tok.startswith("-P") and len(tok) > 2:
             continue
@@ -72,7 +84,11 @@ def sanitize_extra_args(raw_args: Any) -> list[str]:
 def _validate_rules(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    if int(raw.get("schema_version") or 0) != 1:
+    try:
+        schema_version = int(raw.get("schema_version") or 0)
+    except (TypeError, ValueError):
+        return None
+    if schema_version != 1:
         return None
     yt_raw = raw.get("ytdlp")
     if not isinstance(yt_raw, dict):

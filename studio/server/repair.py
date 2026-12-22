@@ -45,7 +45,7 @@ def _kill_orphaned_bocut_tools() -> int:
     try:
         res = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps_script],
-            env={**os.environ, "BOCUT_REPAIR_TOOLS": ";".join(tools)},
+            env=runtime.clean_subprocess_env({"BOCUT_REPAIR_TOOLS": ";".join(tools)}),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -171,9 +171,21 @@ def run_system_repair(
     steps.append(step1)
     _notify(1, step1["label"], step1)
 
-    # 2. Обновляем %LOCALAPPDATA%\boCut\bin\yt-dlp.exe
+    # 2. Обновляем %LOCALAPPDATA%\boCut\bin\yt-dlp.exe (под тем же локом, что и /api/ytdlp/update)
     _notify(2, "Обновление yt-dlp.exe…")
+    update_lock = None
     try:
+        from studio.server import app as studio_app
+
+        update_lock = getattr(studio_app, "_YTDLP_UPDATE_LOCK", None)
+    except Exception:
+        update_lock = None
+    lock_acquired = False
+    try:
+        if update_lock is not None:
+            if not update_lock.acquire(blocking=False):
+                raise RuntimeError("Обновление yt-dlp уже выполняется другим запросом")
+            lock_acquired = True
         ver = downloader.update_ytdlp_binary()
         step2 = {
             "id": "ytdlp",
@@ -188,6 +200,9 @@ def run_system_repair(
             "ok": False,
             "detail": f"Не удалось обновить: {sanitize_diagnostic_text(str(exc))[:160]}",
         }
+    finally:
+        if lock_acquired and update_lock is not None:
+            update_lock.release()
     steps.append(step2)
     _notify(2, step2["label"], step2)
 

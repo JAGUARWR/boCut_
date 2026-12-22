@@ -3,19 +3,22 @@ from __future__ import annotations
 
 import json
 import math
+import queue
 import re
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from core import banner_utils, downloader, horizontal_speech, paths, processor, runtime
 
 MAX_SEGMENTS = 200
+ENCODE_STALL_TIMEOUT = 120.0
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".ts", ".mts", ".m2ts", ".flv", ".wmv"}
 BANNER_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 BANNER_MEDIA_SUFFIXES = BANNER_IMAGE_SUFFIXES | {".mp4", ".webm", ".mov", ".mkv"}
@@ -360,9 +363,11 @@ def normalize_source_url(value: str) -> str:
     parts = urlsplit(raw)
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         raise ValueError("Нужна корректная http(s)-ссылка на видео.")
+    scheme = parts.scheme.lower()
     host = parts.hostname.lower()
     if downloader.is_vk_url(raw) or downloader.is_kick_url(raw):
         return downloader.normalize_platform_url(raw)
+    netloc = host if parts.port is None else f"{host}:{parts.port}"
     path = re.sub(r"/{2,}", "/", parts.path or "/")
     if path != "/":
         path = path.rstrip("/")
@@ -370,7 +375,7 @@ def normalize_source_url(value: str) -> str:
     if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
         video_id = parse_qs(query).get("v", [""])[0].strip()
         if video_id:
-            path, query = "/watch", f"v={video_id}"
+            path, query = "/watch", urlencode({"v": video_id})
         else:
             query = ""
     elif host in {"youtu.be", "www.youtu.be"} or host in {"twitch.tv", "www.twitch.tv", "m.twitch.tv", "kick.com", "www.kick.com"} or host.endswith(".kick.com"):
@@ -381,8 +386,8 @@ def normalize_source_url(value: str) -> str:
             if not key.lower().startswith("utm_") and key.lower() not in _URL_TRACKING_PARAMS
         ]
         kept.sort(key=lambda item: item[0])
-        query = "&".join(f"{key}={val}" for key, vals in kept for val in vals)
-    return f"https://{host}{path}" + (f"?{query}" if query else "")
+        query = urlencode(kept, doseq=True)
+    return f"{scheme}://{netloc}{path}" + (f"?{query}" if query else "")
 
 
 def validate_source(value: str) -> str | Path:
@@ -573,6 +578,7 @@ class Operation:
             "-of", "json", str(path),
         ]
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=runtime.clean_subprocess_env(),
                               **runtime.subprocess_hidden_kwargs()) as proc:
             self.register(proc)
             try:
@@ -589,22 +595,67 @@ class Operation:
 
     def encode(self, cmd: list[str], duration: float, progress: Callable[[float], None]) -> None:
         self.check()
+        stall_timeout = max(1.0, float(ENCODE_STALL_TIMEOUT))
         with tempfile.TemporaryFile() as errors, subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=errors, **runtime.subprocess_hidden_kwargs(below_normal=True)
+            cmd, stdout=subprocess.PIPE, stderr=errors,
+            env=runtime.clean_subprocess_env(),
+            **runtime.subprocess_hidden_kwargs(below_normal=True)
         ) as proc:
             self.register(proc)
+            lines: queue.Queue[bytes | str | None] = queue.Queue()
+
+            def _read_stdout() -> None:
+                try:
+                    assert proc.stdout is not None
+                    for raw_line in proc.stdout:
+                        lines.put(raw_line)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    lines.put(None)
+
+            reader = threading.Thread(target=_read_stdout, daemon=True, name="hc-encode-reader")
+            reader.start()
             try:
-                assert proc.stdout is not None
-                for line in proc.stdout:
-                    if line.startswith(b"out_time_us="):
-                        value = line.partition(b"=")[2].strip()
+                last_progress = time.monotonic()
+                while True:
+                    self.check()
+                    try:
+                        line = lines.get(timeout=0.1)
+                    except queue.Empty:
+                        if proc.poll() is not None and not reader.is_alive():
+                            break
+                        if time.monotonic() - last_progress > stall_timeout:
+                            runtime.kill_process_tree(proc)
+                            raise RuntimeError(
+                                f"FFmpeg не отвечает дольше {stall_timeout:.0f} с — обработка остановлена."
+                            )
+                        continue
+                    if line is None:
+                        break
+                    raw = line if isinstance(line, bytes) else str(line).encode("utf-8", "replace")
+                    if raw.startswith(b"out_time_us="):
+                        value = raw.partition(b"=")[2].strip()
                         if value.isdigit():
+                            last_progress = time.monotonic()
                             progress(min(1.0, int(value) / 1e6 / duration))
-                proc.wait()
+                while proc.poll() is None:
+                    self.check()
+                    if time.monotonic() - last_progress > stall_timeout:
+                        runtime.kill_process_tree(proc)
+                        raise RuntimeError(
+                            f"FFmpeg не отвечает дольше {stall_timeout:.0f} с — обработка остановлена."
+                        )
+                    time.sleep(0.05)
             finally:
                 if proc.poll() is None:
                     runtime.kill_process_tree(proc)
                 self.unregister(proc)
+                if proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except OSError:
+                        pass
             self.check()
             if proc.returncode:
                 errors.seek(max(0, errors.tell() - 450))
@@ -700,10 +751,14 @@ class Operation:
 
                     progress(0)
                     cmd = speech_command(_ffmpeg(), source.original, segment, wav)
-                    self.encode(cmd, segment.duration, lambda p: progress(p * 0.08))
-                    self.check()
-                    matches[key] = session.analyze(wav, segment.duration, lambda p: progress(0.08 + p * 0.92))
-                    wav.unlink()
+                    try:
+                        self.encode(cmd, segment.duration, lambda p: progress(p * 0.08))
+                        self.check()
+                        matches[key] = session.analyze(
+                            wav, segment.duration, lambda p: progress(0.08 + p * 0.92)
+                        )
+                    finally:
+                        wav.unlink(missing_ok=True)
                 elapsed += segment.duration
         finally:
             session.close()
@@ -748,7 +803,7 @@ class Operation:
         done = 0.0
         files = []
         output = work / "output"
-        output.mkdir()
+        output.mkdir(exist_ok=True)
 
         def apply_banner(src: Path, dest: Path, base_duration: float) -> None:
             assert banner is not None

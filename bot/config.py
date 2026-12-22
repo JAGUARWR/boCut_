@@ -4,13 +4,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from core import paths, runtime
+from core.fs_utils import safe_replace_file
 
 LAST_SETTINGS_PATH = runtime.bot_last_settings_path()
 PRESETS_PATH = runtime.presets_path()
+_SETTINGS_LOCK = threading.RLock()
 
 DEFAULT_SETTINGS = {
     "source_mode": "video",        # video | stream
@@ -142,23 +146,53 @@ def load_bot_config() -> BotConfig:
                      auto_clean=auto_clean, max_upload_mb=max(1, max_mb))
 
 
+def _quarantine_last_settings() -> None:
+    try:
+        if not LAST_SETTINGS_PATH.is_file():
+            return
+        backup = LAST_SETTINGS_PATH.with_name(
+            f"{LAST_SETTINGS_PATH.name}.corrupt-{int(time.time())}"
+        )
+        if not backup.exists():
+            safe_replace_file(LAST_SETTINGS_PATH, backup)
+    except OSError:
+        pass
+
+
 def load_last_settings() -> dict:
     settings = dict(DEFAULT_SETTINGS)
     try:
         data = json.loads(LAST_SETTINGS_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return settings
-    if isinstance(data, dict):
-        for key in DEFAULT_SETTINGS:
-            if key in data:
-                settings[key] = data[key]
+    except (OSError, ValueError):
+        _quarantine_last_settings()
+        return settings
+    if not isinstance(data, dict):
+        _quarantine_last_settings()
+        return settings
+    for key in DEFAULT_SETTINGS:
+        if key in data:
+            settings[key] = data[key]
     return settings
 
 
 def save_last_settings(settings: dict) -> None:
-    payload = {key: settings.get(key, default) for key, default in DEFAULT_SETTINGS.items()}
-    LAST_SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
-                                  encoding="utf-8")
+    with _SETTINGS_LOCK:
+        payload = {key: settings.get(key, default) for key, default in DEFAULT_SETTINGS.items()}
+        LAST_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = LAST_SETTINGS_PATH.with_name(
+            f"{LAST_SETTINGS_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            safe_replace_file(tmp, LAST_SETTINGS_PATH)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
 
 def load_remote_settings() -> dict:
@@ -169,33 +203,59 @@ def load_remote_settings() -> dict:
 
 def save_remote_settings(settings: dict) -> dict:
     """Обновляет только remote-ключи, не затирая старые локальные настройки."""
-    merged = load_last_settings()
-    for key in REMOTE_SETTING_KEYS:
-        if key not in settings:
-            continue
-        value = settings[key]
-        if key in REMOTE_BOOL_KEYS:
-            value = bool(value)
-        elif key in (
-            "preset_id",
-            "preset_name",
-            "remote_crop_mode",
-            "retention_selected",
-            "retention_selected_name",
-        ):
-            value = str(value or "")
-        merged[key] = value
-    save_last_settings(merged)
-    return {key: merged.get(key, DEFAULT_SETTINGS[key]) for key in REMOTE_SETTING_KEYS}
+    with _SETTINGS_LOCK:
+        merged = load_last_settings()
+        for key in REMOTE_SETTING_KEYS:
+            if key not in settings:
+                continue
+            value = settings[key]
+            if key in REMOTE_BOOL_KEYS:
+                value = bool(value)
+            elif key in (
+                "preset_id",
+                "preset_name",
+                "remote_crop_mode",
+                "retention_selected",
+                "retention_selected_name",
+            ):
+                value = str(value or "")
+            merged[key] = value
+        save_last_settings(merged)
+        return {key: merged.get(key, DEFAULT_SETTINGS[key]) for key in REMOTE_SETTING_KEYS}
+
+
+def resolve_bot_banner(banners_dir: Path | str, name: str) -> Path | None:
+    """Безопасно разрешает имя баннера строго внутри папки баннеров."""
+    clean = str(name or "").strip()
+    if (
+        not clean
+        or clean in (".", "..")
+        or any(ord(c) < 32 for c in clean)
+        or "/" in clean
+        or "\\" in clean
+        or ":" in clean
+        or ".." in Path(clean).parts
+    ):
+        return None
+    try:
+        base = Path(banners_dir).resolve()
+        cand = (base / clean).resolve()
+        if not cand.is_relative_to(base) or not cand.is_file():
+            return None
+        if cand.suffix.lower() not in paths.BANNER_EXTENSIONS:
+            return None
+        return cand
+    except OSError:
+        return None
 
 
 def fix_missing_banner(settings: dict, banners_dir: Path, available: list[str]) -> None:
     """Сохранённый баннер мог быть удалён/переименован - подставляем основной."""
     name = settings.get("banner", "")
-    if name and (banners_dir / name).is_file():
+    if name and resolve_bot_banner(banners_dir, name) is not None:
         return
     default = DEFAULT_SETTINGS["banner"]
-    if default and (banners_dir / default).is_file():
+    if default and resolve_bot_banner(banners_dir, default) is not None:
         settings["banner"] = default
     elif available:
         settings["banner"] = available[0]

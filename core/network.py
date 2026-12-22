@@ -16,7 +16,15 @@ import threading
 import urllib.request
 
 HF_ENV_LOCK = threading.Lock()
-LOCAL_PROXY_PORTS: tuple[int, ...] = (7890, 10808, 10809, 2080, 2081, 1080, 8080)
+LOCAL_PROXY_PORTS: tuple[int, ...] = (7890, 10808, 10809, 2080, 2081, 1080)
+_LOCAL_PROXY_SCHEMES: dict[int, str] = {
+    1080: "socks5h",
+    10809: "socks5h",
+    7890: "http",
+    10808: "http",
+    2080: "http",
+    2081: "http",
+}
 
 
 def normalize_proxy_url(raw: str | None) -> str | None:
@@ -41,7 +49,7 @@ def detect_local_proxy(timeout: float = 0.15) -> str | None:
     for port in LOCAL_PROXY_PORTS:
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=timeout):
-                scheme = "socks5h" if port == 1080 else "http"
+                scheme = _LOCAL_PROXY_SCHEMES.get(port, "http")
                 return f"{scheme}://127.0.0.1:{port}"
         except OSError:
             continue
@@ -58,10 +66,12 @@ def test_youtube_reachability(proxy: str | None = None, timeout: float = 3.5) ->
         headers={"User-Agent": "Mozilla/5.0"},
     )
     try:
+        if proxy and str(proxy).lower().startswith("socks"):
+            return False, "Проверка через SOCKS-прокси не поддерживается; проверьте YouTube в браузере"
         with opener.open(req, timeout=timeout) as resp:
             return (200 <= resp.status < 400, f"HTTP {resp.status}")
     except Exception as exc:
-        return (False, str(exc))
+        return (False, mask_proxy_url(str(exc)))
 
 
 def resolve_active_proxy(*, probe_local: bool = False) -> str | None:

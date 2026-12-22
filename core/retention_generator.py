@@ -2035,6 +2035,7 @@ def _scene_ffmpeg(cmd: list[str], cancel_event: threading.Event | None, *, frame
         stdin=subprocess.PIPE if frames else subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        env=runtime.clean_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
     chunks: list[str] = []

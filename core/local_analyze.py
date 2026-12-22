@@ -276,6 +276,7 @@ def energy_curve(media: Path, hop: float = 0.25, ffmpeg: str | None = None, *, c
     curve = []
     finished = threading.Event()
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          env=runtime.clean_subprocess_env(),
                           **runtime.subprocess_hidden_kwargs()) as proc:
         def watch():
             deadline = time.monotonic() + 600
@@ -616,12 +617,12 @@ def find_local(
         c_end = round(lines[j].end, 3)
         render_bounds = padded_edges(lines, i, j, duration)
         if music_active:
-            limit = MAX_MUSIC_CLIP_DURATION
-            if c_end - c_start > limit + 1e-6:
-                c_end = round(c_start + limit, 3)
+            music_limit = MAX_MUSIC_CLIP_DURATION
+            if c_end - c_start > music_limit + 1e-6:
+                c_end = round(c_start + music_limit, 3)
             b_start, b_end = render_bounds
-            if b_end - b_start > limit + 1e-6:
-                render_bounds = (b_start, round(b_start + limit, 3))
+            if b_end - b_start > music_limit + 1e-6:
+                render_bounds = (b_start, round(b_start + music_limit, 3))
         parts = {**window.parts, "engine": "fast", "render_bounds": render_bounds}
         # Keep fixed-window diagnostics available to callers of the old API.
         _, legacy = score_window(sents[i:j + 1], *(energy or ([], -30.0)))

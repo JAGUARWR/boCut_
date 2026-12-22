@@ -1,5 +1,5 @@
 import { useDialog } from "../hooks/useDialog";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Loader2, RefreshCw, Wrench, X } from "lucide-react";
 import { api } from "../api";
 import type { RepairResult } from "../types";
@@ -24,6 +24,10 @@ export const RepairModal: React.FC<Props> = ({
   const [diagBusy, setDiagBusy] = useState(false);
   const [copyError, setCopyError] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   const dialogRef = useDialog(open, onClose);
   if (!open) return null;
@@ -35,7 +39,11 @@ export const RepairModal: React.FC<Props> = ({
       const res = await api.getDiagnosticsReport();
       await navigator.clipboard.writeText(res.report);
       setDiagCopied(true);
-      setTimeout(() => setDiagCopied(false), 2500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setDiagCopied(false);
+        copyTimerRef.current = null;
+      }, 2500);
     } catch {
       setCopyError(true);
     } finally {
@@ -78,7 +86,7 @@ export const RepairModal: React.FC<Props> = ({
 
           {result && !busy && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 space-y-2.5">
-              {result.steps.map((step) => (
+              {(Array.isArray(result.steps) ? result.steps : []).map((step) => (
                 <div key={step.id} className="flex items-start gap-2.5 text-[13px]">
                   {step.ok ? (
                     <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#D4D4D8]" />

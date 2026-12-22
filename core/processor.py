@@ -55,16 +55,6 @@ _FFMPEG_NOISE_MARKERS = (
     "libavcodec", "libavformat", "libswscale", "built with",
     "ffmpeg version", "stream mapping:", "last message repeated",
 )
-_FFMPEG_ERROR_MARKERS = (
-    "error", "invalid", "no space left", "cannot allocate", "out of memory",
-    "killed", "conversion failed", "permission denied", "not found",
-    "could not", "failed", "unable to", "unknown encoder", "muxer",
-    "av_interleaved_write_frame", "disk full", "cannot open", "no such file",
-    "stream specifier", "matches no streams", "cannot find a matching stream",
-    "output pad", "input pad", "unconnected", "filtergraph",
-)
-
-
 def ffmpeg_watchdog_reason(
     now: float,
     *,
@@ -453,12 +443,16 @@ def build_duck_filter(start: float, end: float, duck: float, ramp: float = 0.15)
     return f"volume=volume={expr}:eval=frame"
 
 
+_STATIC_BANNER_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
+_BANNER_VIDEO_EXTS = frozenset({".webm", ".mp4", ".mov", ".mkv", ".avi"})
+
+
 def _banner_input_args(path: str, ffprobe: str | None = None, loop: bool = True) -> list[str]:
     ext = Path(path).suffix.lower()
     if ext == ".gif":
         # GIF зацикливается средствами демультиплексора только для постоянного показа.
         return (["-ignore_loop", "0"] if loop else []) + ["-i", path]
-    if ext in (".webm", ".mp4", ".mov", ".mkv"):
+    if ext in _BANNER_VIDEO_EXTS:
         args = ["-stream_loop", "-1"] if loop else []  # timed-вставка не зацикливается
         # Альфа VP8/VP9 живёт только в родном декодере: без -c:v libvpx*
         # прозрачность теряется и вокруг баннера встаёт чёрный квадрат.
@@ -468,7 +462,12 @@ def _banner_input_args(path: str, ffprobe: str | None = None, loop: bool = True)
         elif codec == "vp8":
             args += ["-c:v", "libvpx"]
         return args + ["-i", path]
-    return ["-i", path]  # статичный PNG (в т.ч. с прозрачностью)
+    if ext in _STATIC_BANNER_IMAGE_EXTS or not ext:
+        # Одиночный кадр PNG/JPG/WebP при timed/pause-вставке давал бы 1 кадр
+        # (fps=30/trim/overlay видели лишь первый кадр). Зацикливаем картинку:
+        # длительность ограничивают trim/enable и итоговый -t.
+        return ["-loop", "1", "-framerate", str(_RENDER_FPS), "-i", path]
+    return ["-i", path]  # прочие статичные изображения
 
 
 def _escape_filter_path(path) -> str:
@@ -765,12 +764,22 @@ def _prepare_ascii_retention(ret_path: Path | str | None) -> Path | str | None:
     cache_dir = runtime.ascii_cache_dir() / "retentions"
     cache_dir.mkdir(parents=True, exist_ok=True)
     st = p.stat() if p.is_file() else None
-    key = f"{p.name}_{st.st_size if st else 0}_{int(st.st_mtime) if st else 0}".encode("utf-8", errors="ignore")
+    try:
+        resolved_raw = str(p.resolve())
+    except OSError:
+        resolved_raw = raw
+    key = (
+        f"{resolved_raw}_{st.st_size if st else 0}_{st.st_mtime_ns if st else 0}"
+    ).encode("utf-8", errors="ignore")
     import hashlib
+
     digest = hashlib.md5(key).hexdigest()[:10]
     dst = cache_dir / f"ret_{digest}{p.suffix or '.mp4'}"
     with _ASCII_CACHE_LOCK:
-        if p.is_file() and not dst.is_file():
+        need_copy = bool(st) and (
+            not dst.is_file() or dst.stat().st_size != st.st_size
+        )
+        if need_copy:
             _atomic_copy_file(p, dst)
         return dst if dst.is_file() else ret_path
 
@@ -1089,7 +1098,12 @@ def build_filter_complex(
         chain += f",fps={_RENDER_FPS},scale={banner_w}:-2,format=rgba"
         if pause_mode and timed_plan is not None:
             _b_dur = max(0.2, float(timed_plan[1]) - float(timed_plan[0]))
-            chain += f",trim=0:{_b_dur:.3f},setpts=PTS-STARTPTS"
+            # Короткий GIF/видео-баннер клонирует последний кадр до конца паузы,
+            # чтобы оверлей не исчезал посреди замороженного фрагмента.
+            chain += (
+                f",tpad=stop_mode=clone:stop_duration={_b_dur:.3f}"
+                f",trim=0:{_b_dur:.3f},setpts=PTS-STARTPTS"
+            )
         offset = int(banner.offset_y)
         y_expr = {
             "top": f"max(220\\,min({offset}\\,460-h/2))",
@@ -1295,8 +1309,21 @@ def build_audio_filter(measured: dict | None, duration: float) -> str:
         )
     else:
         text = "loudnorm=I=-14:TP=-1.5:LRA=11"
-    fade_out = max(0.0, duration - 0.06)
-    return text + f",afade=t=in:st=0:d=0.03,afade=t=out:st={fade_out:.3f}:d=0.05"
+    return text + "," + _audio_fade_filters(duration)
+
+
+def _audio_fade_filters(duration: float) -> str:
+    fade_out = max(0.0, float(duration) - 0.06)
+    return f"afade=t=in:st=0:d=0.03,afade=t=out:st={fade_out:.3f}:d=0.05"
+
+
+def _split_audio_fades(audio_filter: str) -> tuple[str, bool]:
+    """Отделяет базовый loudnorm от финальных afade (для перестановки после uniquify)."""
+    marker = ",afade=t=in:"
+    idx = audio_filter.find(marker)
+    if idx < 0:
+        return audio_filter, False
+    return audio_filter[:idx], True
 
 
 def normalize_censor_intervals(
@@ -1450,8 +1477,8 @@ def build_command(
         ffprobe = shutil.which("ffprobe") or "ffprobe"
 
     music_name = str(music_file or "").strip()
-    music_path = paths.resolve_music_path(music_name, must_exist=False) if music_name else None
-    music_active = music_path is not None
+    music_path = paths.resolve_music_path(music_name, must_exist=True) if music_name else None
+    music_active = bool(music_path is not None and music_path.is_file())
     music_vol = max(0.05, min(1.0, float(music_volume if music_volume is not None else 0.25)))
     music_fade = bool(music_fade_out)
 
@@ -1472,12 +1499,15 @@ def build_command(
 
     base_duration = segment.duration
     out_duration = base_duration + banner_dur
+    audio_out_duration = out_duration
     if plan is not None and plan.active:
         trimmed = max(0.1, out_duration - plan.trim_start - plan.trim_end)
         # trim/atrim уже точно ограничивают потоки. Выходной -t должен быть
         # в шкале после setpts= PTS/speed, иначе замедленный клип обрежется.
-        out_duration = trimmed / max(0.01, plan.speed) + 0.05
+        audio_out_duration = trimmed / max(0.01, plan.speed)
+        out_duration = audio_out_duration + 0.05
     if music_active:
+        audio_out_duration = min(audio_out_duration, MAX_MUSIC_CLIP_DURATION)
         out_duration = min(out_duration, MAX_MUSIC_CLIP_DURATION)
 
     args = [
@@ -1657,12 +1687,16 @@ def build_command(
     if music_active and music_idx is not None:
         music_chain = (
             f"[{music_idx}:a]aresample=48000,"
-            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"atrim=0:{out_duration:.3f},asetpts=PTS-STARTPTS,"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo"
+        )
+        if uniq_af:
+            music_chain += f",{uniq_af}"
+        music_chain += (
+            f",atrim=0:{audio_out_duration:.3f},asetpts=PTS-STARTPTS,"
             f"volume={music_vol:.3f}"
         )
         if music_fade:
-            music_chain += _music_fade_filter(out_duration)
+            music_chain += _music_fade_filter(audio_out_duration)
         has_main_audio = bool(source_has_audio or mix_audio or pause_mode or has_censor)
         if has_main_audio:
             graph += f";{music_chain}[a_music]"
@@ -1703,7 +1737,13 @@ def build_command(
         ]
     plain_af = audio_filter or ""
     if uniq_af:
-        plain_af = f"{plain_af},{uniq_af}" if plain_af else uniq_af
+        loud, had_fades = _split_audio_fades(plain_af)
+        parts = [p for p in (
+            loud,
+            uniq_af,
+            _audio_fade_filters(audio_out_duration) if had_fades else "",
+        ) if p]
+        plain_af = ",".join(parts)
     plain_af = f"{plain_af},{_async_audio}" if plain_af else _async_audio
     if source_has_audio and not mapped_audio_label:
         args += ["-af", plain_af]
@@ -1762,6 +1802,7 @@ class Renderer:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=runtime.clean_subprocess_env(),
             **runtime.subprocess_hidden_kwargs(below_normal=below_normal),
         )
         with self._lock:
@@ -2033,13 +2074,35 @@ def render_clips(
     renderer = renderer or Renderer()
     log = log or (lambda _msg: None)
     out_dir.mkdir(parents=True, exist_ok=True)
+    ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
+    if not Path(ffprobe).is_file():
+        ffprobe = shutil.which("ffprobe") or "ffprobe"
+    if music_file and paths.resolve_music_path(str(music_file).strip(), must_exist=True) is None:
+        log(f"Фоновая музыка «{music_file}» не найдена — рендер без музыки")
+        music_file = None
+    if banner is not None:
+        bpath = Path(banner.path)
+        ext = bpath.suffix.lower()
+        if ext in _STATIC_BANNER_IMAGE_EXTS or ext == ".gif":
+            if not bpath.is_file():
+                log(f"Баннер не найден ({bpath.name}) — рендер без баннера")
+                banner = None
+        elif ext in _BANNER_VIDEO_EXTS:
+            b_dur_check, _b_audio_check = probe_banner_media(ffprobe, str(bpath))
+            if b_dur_check <= 0:
+                log(f"Баннер повреждён или не читается ({bpath.name}) — рендер без баннера")
+                banner = None
+        elif not bpath.is_file():
+            log(f"Баннер не найден ({bpath.name}) — рендер без баннера")
+            banner = None
     banner_duration, banner_has_audio = 0.0, False
     plans: list[tuple[float, float] | None] = []
     if banner is not None and banner_mode == "timed":
-        ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
-        if not Path(ffprobe).is_file():
-            ffprobe = shutil.which("ffprobe") or "ffprobe"
         banner_duration, banner_has_audio = probe_banner_media(ffprobe, banner.path)
+        if banner_duration <= 0:
+            # Статичный PNG/WebP/JPG не имеет длительности: для окна показа
+            # используем 3 секунды, иначе enable='between(t,t,t)' не показал бы баннер.
+            banner_duration = 3.0
         for segment in segments:
             if timed_plans is not None:
                 plans.append(timed_plans[len(plans)])
@@ -2153,9 +2216,7 @@ def render_clips(
         if uniq_plan is not None:
             log(uniquifier.log_line(uniq_plan))
         source = Path(clip_sources[index]) if clip_sources else Path(input_path)
-        ffprobe_bin = str(Path(ffmpeg).with_name("ffprobe.exe"))
-        if not Path(ffprobe_bin).is_file():
-            ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
+        ffprobe_bin = ffprobe
         # Отдельная блокировка: два воркера одного файла не запускают
         # одинаковые ffprobe параллельно и не задерживают отмену через lock.
         with lock:
@@ -2198,26 +2259,6 @@ def render_clips(
         mode_i, path_i = resolve_crop_mode(crop_mode, path)
         if crop_mode == "auto" and mode_i != "auto":
             log(f"Клип {index + 1}: умный кроп откатился на '{mode_i}' (лиц нет или мало)")
-        cached_m = (
-            measured_loudness_list[index]
-            if (measured_loudness_list is not None and index < len(measured_loudness_list))
-            else None
-        )
-        if not source_has_audio:
-            measured = None
-        elif cached_m is not None:
-            measured = cached_m
-        else:
-            measured = measure_loudness(
-                ffmpeg, source, segment,
-                audio_stream_index=audio_stream_index,
-                cancel_event=cancel_event,
-            )
-            if cancel_event is not None and cancel_event.is_set():
-                raise CancelledError("Рендер отменён пользователем")
-            if on_measured_loudness is not None:
-                on_measured_loudness(index, measured)
-        audio_filter = build_audio_filter(measured, segment.duration)
         banner_i = banner
         plan_i = None
         if banner is not None and banner_mode == "timed":
@@ -2237,6 +2278,26 @@ def render_clips(
                     f"Клип {index + 1}: фоновая музыка — длительность ограничена до "
                     f"{music_limit:.1f} с (итог не больше {MAX_MUSIC_CLIP_DURATION:.0f} с)"
                 )
+        cached_m = (
+            measured_loudness_list[index]
+            if (measured_loudness_list is not None and index < len(measured_loudness_list))
+            else None
+        )
+        if not source_has_audio:
+            measured = None
+        elif cached_m is not None:
+            measured = cached_m
+        else:
+            measured = measure_loudness(
+                ffmpeg, source, render_segment,
+                audio_stream_index=audio_stream_index,
+                cancel_event=cancel_event,
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Рендер отменён пользователем")
+            if on_measured_loudness is not None:
+                on_measured_loudness(index, measured)
+        audio_filter = build_audio_filter(measured, render_segment.duration)
         # Staged-файл рядом с выходом: при сбое старый MP4 остаётся доступен.
         # Отменённый воркер ещё может удалять свой файл при старте повторного рендера.
         staged = out_dir / f".staged_{index + 1:03d}_{uuid.uuid4().hex[:10]}.mp4"

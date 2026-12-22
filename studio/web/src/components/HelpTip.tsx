@@ -9,7 +9,7 @@ interface Props {
 export const HelpTip: React.FC<Props> = ({ title, children }) => {
   const [hoverOpen, setHoverOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
-  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; placeAbove: boolean } | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
 
@@ -18,12 +18,20 @@ export const HelpTip: React.FC<Props> = ({ title, children }) => {
   const updatePos = () => {
     const btn = btnRef.current;
     if (!btn) return;
+    const rawScale = Number(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale"));
+    const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
     const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth / scale;
+    const vh = window.innerHeight / scale;
     const width = 272;
-    const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.left + rect.width / 2 - width / 2));
-    const preferBelow = rect.bottom + 140 < window.innerHeight;
-    const top = preferBelow ? rect.bottom + 6 : Math.max(12, rect.top - 8);
-    setCoords({ top, left });
+    const btnLeft = rect.left / scale;
+    const btnRight = rect.right / scale;
+    const btnTop = rect.top / scale;
+    const btnBottom = rect.bottom / scale;
+    const left = Math.max(12, Math.min(vw - width - 12, (btnLeft + btnRight) / 2 - width / 2));
+    const preferBelow = btnBottom + 140 < vh;
+    const top = preferBelow ? btnBottom + 6 : Math.max(12, btnTop - 8);
+    setCoords({ top, left, placeAbove: !preferBelow });
   };
 
   useLayoutEffect(() => {
@@ -60,8 +68,11 @@ export const HelpTip: React.FC<Props> = ({ title, children }) => {
     };
   }, [pinned]);
 
-  const placeAbove =
-    coords != null && btnRef.current != null && coords.top < btnRef.current.getBoundingClientRect().top;
+  const portalHost =
+    typeof document !== "undefined" ? (document.getElementById("root") || document.body) : null;
+  const useRootScale = Boolean(
+    typeof document !== "undefined" && document.getElementById("root") && portalHost?.id === "root"
+  );
 
   return (
     <span className="inline-flex items-center">
@@ -88,6 +99,7 @@ export const HelpTip: React.FC<Props> = ({ title, children }) => {
       {open &&
         coords &&
         typeof document !== "undefined" &&
+        portalHost &&
         createPortal(
           <div
             ref={popRef}
@@ -97,7 +109,7 @@ export const HelpTip: React.FC<Props> = ({ title, children }) => {
               left: coords.left,
               top: coords.top,
               width: 272,
-              transform: placeAbove ? "translateY(-100%)" : undefined,
+              transform: coords.placeAbove ? "translateY(-100%)" : undefined,
               zIndex: 9999,
             }}
             onMouseEnter={() => setHoverOpen(true)}
@@ -107,7 +119,7 @@ export const HelpTip: React.FC<Props> = ({ title, children }) => {
             {title && <div className="font-semibold text-white mb-1">{title}</div>}
             <div className="text-slate-300 space-y-1">{children}</div>
           </div>,
-          document.body
+          useRootScale ? portalHost : document.body
         )}
     </span>
   );

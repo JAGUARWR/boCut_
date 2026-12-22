@@ -1488,6 +1488,7 @@ def render_retention_video(
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            env=runtime.clean_subprocess_env(),
             **runtime.subprocess_hidden_kwargs(),
         )
         stderr_chunks: list[str] = []

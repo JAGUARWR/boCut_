@@ -64,6 +64,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   const copyTimerRef = useRef<number | null>(null);
   const savedTimerRef = useRef<number | null>(null);
   const sysCheckTimerRef = useRef<number | null>(null);
+  const diagTimerRef = useRef<number | null>(null);
   const repairPollRef = useRef<number | null>(null);
   // Поля, которые пользователь уже правил вручную. Фоновый ответ
   // /api/settings (в т.ч. от сохранения UI_SCALE) не должен затирать их,
@@ -99,13 +100,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
       if (sysCheckTimerRef.current !== null) window.clearTimeout(sysCheckTimerRef.current);
+      if (diagTimerRef.current !== null) window.clearTimeout(diagTimerRef.current);
       stopRepairPolling();
     };
   }, [stopRepairPolling]);
 
   const handleCopyBotHandle = (handle: string) => {
     try {
-      void navigator.clipboard.writeText(handle);
+      void navigator.clipboard?.writeText(handle).catch(() => undefined);
     } catch {
       /* ignore clipboard fallback */
     }
@@ -146,6 +148,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
     return () => window.clearInterval(t);
   }, [hasDownloadingModels]);
 
+  // Latest handler in a ref: SettingsView must not reload on every App render.
+  const onHealthRefreshRef = useRef(onHealthRefresh);
+  onHealthRefreshRef.current = onHealthRefresh;
+  const onHealthRefreshNow = useCallback(
+    (refreshHw?: boolean) => onHealthRefreshRef.current(refreshHw),
+    []
+  );
+
   const startRepairPolling = useCallback(() => {
     stopRepairPolling();
     repairPollRef.current = window.setInterval(() => {
@@ -161,7 +171,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
             if (st.error) {
               setErrMsg(st.error);
             } else {
-              await onHealthRefresh(true);
+              await onHealthRefreshNow(true);
             }
           }
         })
@@ -169,7 +179,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
           /* ignore transient poll error */
         });
     }, 450);
-  }, [onHealthRefresh, stopRepairPolling]);
+  }, [onHealthRefreshNow, stopRepairPolling]);
 
   useEffect(() => {
     load();
@@ -379,9 +389,17 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
     setErrMsg("");
     try {
       const res = await api.getDiagnosticsReport();
-      await navigator.clipboard.writeText(res.report);
-      setDiagCopied(true);
-      setTimeout(() => setDiagCopied(false), 2500);
+      try {
+        await navigator.clipboard.writeText(res.report);
+        setDiagCopied(true);
+        if (diagTimerRef.current !== null) window.clearTimeout(diagTimerRef.current);
+        diagTimerRef.current = window.setTimeout(() => {
+          setDiagCopied(false);
+          diagTimerRef.current = null;
+        }, 2500);
+      } catch {
+        setErrMsg("Не удалось скопировать отчёт в буфер обмена.");
+      }
     } catch (e) {
       setErrMsg((e as Error).message);
     } finally {
@@ -529,35 +547,6 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
   };
 
   const hw = health?.hardware;
-
-  const renderSecret = (
-    value: string,
-    saved: boolean | undefined,
-    placeholder: string,
-    onChange: (v: string) => void,
-    onClear: () => void
-  ) => (
-    <div className="flex gap-1.5">
-      <input
-        type="password"
-        value={(value || "").includes("•") ? "" : value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={saved ? `Ключ сохранён (${value || "••••"}). Вставьте новый, чтобы заменить` : placeholder}
-        className="flex-1 bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-slate-100"
-      />
-      {saved && (
-        <button
-          type="button"
-          disabled={saving}
-          onClick={onClear}
-          className="px-2.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-300 hover:text-[#E57373]"
-          title="Очистить сохранённый ключ"
-        >
-          Очистить
-        </button>
-      )}
-    </div>
-  );
 
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#09090B]">
@@ -710,7 +699,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
               <div>
                 <div className="text-[12.5px] uppercase tracking-wider text-slate-500">Энкодеры FFmpeg</div>
                 <div className="flex flex-wrap gap-1 mt-0.5">
-                  {hw.encoder_badges.map((b) => (
+                  {(Array.isArray(hw.encoder_badges) ? hw.encoder_badges : []).map((b) => (
                     <span
                       key={b}
                       className="px-1.5 py-0.5 rounded bg-[#181C27] border border-[#262C3F] text-[12.5px] text-slate-200"
@@ -1289,7 +1278,7 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
             )}
           </div>
 
-          {modelsInfo?.models.map((m) => {
+          {(Array.isArray(modelsInfo?.models) ? modelsInfo?.models : []).map((m) => {
             const isDownloading = m.status === "downloading";
             const busy = modelBusyKey === m.key || isDownloading;
             const pct = Math.max(0, Math.min(100, Math.round(m.progress_pct ?? 0)));

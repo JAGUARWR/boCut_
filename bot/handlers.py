@@ -27,6 +27,7 @@ from bot.config import (
     load_last_settings,
     load_remote_settings,
     preset_region,
+    resolve_bot_banner,
     save_last_settings,
     save_remote_settings,
 )
@@ -2900,8 +2901,8 @@ def job_config_from(d: Draft, sysinfo) -> JobConfig:
     banners_dir = Path(d.settings.get("_banners_dir", ""))
     fix_missing_banner(s, banners_dir, [])
     if s["banner"]:
-        path = banners_dir / s["banner"]
-        if path.is_file():
+        path = resolve_bot_banner(banners_dir, s["banner"])
+        if path is not None:
             banner = BannerSettings(
                 path=str(path), position=s["banner_position"],
                 offset_y=int(s["banner_offset"]), scale_pct=int(s["banner_scale"]),

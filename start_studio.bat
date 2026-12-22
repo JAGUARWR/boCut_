@@ -17,6 +17,11 @@ if not exist ".env" (
 if not exist "studio\web\dist\index.html" (
     echo [*] Сборка фронтенда studio\web...
     call studio\build_web.bat
+    if errorlevel 1 (
+        echo [!] Не удалось собрать фронтенд studio\web.
+        pause
+        exit /b 1
+    )
 )
 
 set "PY_CLI=.venv\Scripts\python.exe"
