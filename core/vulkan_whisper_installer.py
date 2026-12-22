@@ -275,6 +275,7 @@ def _verify_vulkan_cli(exe_path: Path) -> None:
         encoding="utf-8",
         errors="replace",
         timeout=20.0,
+        env=runtime.clean_subprocess_env(),
         **runtime.subprocess_hidden_kwargs(),
     )
     if proc.returncode != 0:

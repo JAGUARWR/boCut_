@@ -145,12 +145,20 @@ export const SetupWizardModal: React.FC<Props> = ({
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [presetSavedMsg, setPresetSavedMsg] = useState("");
+  const presetMsgTimerRef = useRef<number | null>(null);
   const [sampleHookText, setSampleHookText] = useState("Почему этот момент все пересматривают?");
   const [localRetentions, setLocalRetentions] = useState<RetentionVideoItem[] | null>(null);
   const [previewRetention, setPreviewRetention] = useState<string>("");
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [localActivePresetId, setLocalActivePresetId] = useState<string>("");
   const presetMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => () => {
+    if (presetMsgTimerRef.current !== null) {
+      window.clearTimeout(presetMsgTimerRef.current);
+      presetMsgTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -286,13 +294,21 @@ export const SetupWizardModal: React.FC<Props> = ({
     patch(patchObj);
     setPreviewRetention("");
     setPresetSavedMsg("Случайный пресет применён");
-    window.setTimeout(() => setPresetSavedMsg(""), 2500);
+    if (presetMsgTimerRef.current !== null) window.clearTimeout(presetMsgTimerRef.current);
+    presetMsgTimerRef.current = window.setTimeout(() => {
+      setPresetSavedMsg("");
+      presetMsgTimerRef.current = null;
+    }, 2500);
   };
 
   const handleApplyRandomTextStyle = () => {
     patch(randomTextStyle(draft, fonts.length > 0 ? fonts : undefined));
     setPresetSavedMsg("Случайный стиль текста применён");
-    window.setTimeout(() => setPresetSavedMsg(""), 2500);
+    if (presetMsgTimerRef.current !== null) window.clearTimeout(presetMsgTimerRef.current);
+    presetMsgTimerRef.current = window.setTimeout(() => {
+      setPresetSavedMsg("");
+      presetMsgTimerRef.current = null;
+    }, 2500);
   };
 
   const handleApplyPreset = (preset: Preset) => {

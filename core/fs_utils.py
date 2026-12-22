@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import time
+import uuid
 from pathlib import Path
 
 log = logging.getLogger("core.fs_utils")
@@ -75,15 +76,29 @@ def safe_replace_file(
             time.sleep(delay)
             delay = min(0.6, delay * 1.25)
 
-    # Фолбэк: копируем поверх (иногда именно это отпускает блокировку),
-    # затем best-effort удаляем staged-файл.
+    # Фолбэк: копируем в уникальный sibling-файл и атомарно заменяем цель,
+    # не перезаписывая существующий MP4 напрямую (частичная копия = битый клип).
     copy_delay = max(0.0, float(base_delay))
     for attempt in range(max(3, attempts // 2)):
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+            shutil.copy2(source, tmp)
+            try:
+                os.replace(tmp, target)
+            except OSError as exc:
+                if target.exists():
+                    raise
+                # os.replace недоступен/не работает, но цели ещё нет — создаём её копией.
+                _clear_readonly(tmp)
+                shutil.copy2(tmp, target)
+                _ = exc
         except OSError as exc:
             last_error = exc
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
             _clear_readonly(source)
             _clear_readonly(target)
             if attempt >= max(2, attempts // 2 - 1):
@@ -91,6 +106,10 @@ def safe_replace_file(
             time.sleep(copy_delay)
             copy_delay = min(0.6, copy_delay * 1.25)
         else:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
             safe_unlink(source)
             return target
 

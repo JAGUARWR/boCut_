@@ -106,10 +106,12 @@ export const WysiwygPreview: React.FC<Props> = ({
     }
   };
 
-  const bannerAsset = assets?.banners.find((b) => b.name === config.banner_file);
+  const bannerList = Array.isArray(assets?.banners) ? assets.banners : [];
+  const accentList = Array.isArray(assets?.accents) ? assets.accents : [];
+  const bannerAsset = bannerList.find((b) => b.name === config.banner_file);
   const accentHex = normalizeHexColor(
     config.sub_accent_color ||
-      assets?.accents.find((a) => a.name === config.sub_accent)?.hex,
+      accentList.find((a) => a.name === config.sub_accent)?.hex,
     "#FFE24A"
   );
   const subTextHex = normalizeHexColor(config.sub_color, "#FFFFFF");

@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 from core import runtime
@@ -21,19 +23,45 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _quarantine_corrupt() -> None:
+    try:
+        if not REGISTRY_PATH.is_file():
+            return
+        backup = REGISTRY_PATH.with_name(
+            f"{REGISTRY_PATH.name}.corrupt-{int(time.time())}"
+        )
+        if not backup.exists():
+            REGISTRY_PATH.replace(backup)
+    except OSError:
+        pass
+
+
 def _load() -> dict:
     try:
         data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError):
+        _quarantine_corrupt()
+        return {}
+    if not isinstance(data, dict):
+        _quarantine_corrupt()
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
 
 
 def _save(data: dict) -> None:
     REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = REGISTRY_PATH.with_name(REGISTRY_PATH.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(REGISTRY_PATH)
+    tmp = REGISTRY_PATH.with_name(f"{REGISTRY_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(REGISTRY_PATH)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def purge_old(max_age_days: int = MAX_AGE_DAYS) -> int:
@@ -42,8 +70,11 @@ def purge_old(max_age_days: int = MAX_AGE_DAYS) -> int:
         data = _load()
         kept, removed = {}, 0
         for clip_id, entry in data.items():
+            if not isinstance(entry, dict):
+                removed += 1
+                continue
             try:
-                created = datetime.fromisoformat(entry.get("created_at", ""))
+                created = datetime.fromisoformat(str(entry.get("created_at", "")))
             except (ValueError, TypeError):
                 created = _now()
             if created.tzinfo is None:
@@ -110,4 +141,8 @@ def is_published(clip_id: str, platform: str) -> bool:
 
 def referenced_paths() -> set[str]:
     with _LOCK:
-        return {entry.get("mp4_path", "") for entry in _load().values()}
+        return {
+            str(entry.get("mp4_path", ""))
+            for entry in _load().values()
+            if isinstance(entry, dict) and entry.get("mp4_path")
+        }

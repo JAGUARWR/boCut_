@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -69,6 +70,7 @@ def format_netscape_cookies(cookies: Iterable[dict]) -> str:
         name = name.replace("\t", " ").replace("\r", "").replace("\n", "")
         value = value.replace("\t", " ").replace("\r", "").replace("\n", "")
         path = str(c.get("path") or "/").strip() or "/"
+        path = path.replace("\t", " ").replace("\r", "").replace("\n", "")
         include_sub = "TRUE" if domain.startswith(".") else "FALSE"
         secure = "TRUE" if bool(c.get("secure")) else "FALSE"
         httponly = bool(c.get("httponly") or c.get("http_only"))
@@ -137,6 +139,9 @@ def count_netscape_cookies(path: Path | None = None) -> int:
     return cnt
 
 
+_COOKIE_WRITE_LOCK = threading.Lock()
+
+
 def write_netscape_cookies(
     cookies: Iterable[dict],
     out_path: Path | None = None,
@@ -146,9 +151,17 @@ def write_netscape_cookies(
     content = format_netscape_cookies(cookie_list)
     dest = out_path or runtime.youtube_cookies_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(dest)
+    with _COOKIE_WRITE_LOCK:
+        tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(content, encoding="utf-8")
+            tmp.replace(dest)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
     count = count_netscape_cookies(dest)
     return dest, count, has_youtube_auth_cookies(dest)
 
@@ -247,8 +260,17 @@ def active_youtube_cookies_file() -> Path | None:
     raw = (os.environ.get("YTDLP_COOKIES_FILE") or "").strip()
     if raw:
         p = Path(raw)
-        if p.is_file() and p.stat().st_size > 0:
-            return p
+        try:
+            if p.is_file() and p.stat().st_size > 0:
+                content = p.read_text(encoding="utf-8", errors="replace")
+                if (
+                    has_youtube_auth_cookies(p)
+                    or validate_netscape_cookies_text(content)
+                    or content.lstrip("\ufeff").startswith("# Netscape HTTP Cookie File")
+                ):
+                    return p
+        except OSError:
+            pass
     for auto_file in _auto_cookie_candidates():
         try:
             if auto_file.is_file() and auto_file.stat().st_size > 0 and (

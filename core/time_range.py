@@ -30,6 +30,8 @@ def parse_time_value(value: Any) -> float | None:
                 hours = 0.0
             else:
                 hours, minutes, seconds = numbers
+            if hours < 0 or minutes < 0 or seconds < 0:
+                raise ValueError("Компоненты времени не могут быть отрицательными")
             if minutes >= 60 or seconds >= 60:
                 raise ValueError("Минуты и секунды должны быть меньше 60")
             seconds = hours * 3600 + minutes * 60 + seconds

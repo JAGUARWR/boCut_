@@ -41,6 +41,7 @@ FORBIDDEN_NAMES = {
     "studio.db-wal",
     "studio.db-shm",
     "youtube_cookies.txt",
+    "cookies.txt",
     "config.local.json",
     "bot_last_settings.json",
     "presets_webcams.json",

@@ -154,9 +154,20 @@ async def _amain() -> None:
         worker.cancel_current()
         worker_task.cancel()
         try:
-            await asyncio.gather(worker_task, return_exceptions=True)
-        finally:
-            await bot.session.close()
+            await asyncio.wait_for(
+                asyncio.gather(worker_task, return_exceptions=True), timeout=3.0
+            )
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+        try:
+            await worker.drain_pending(timeout=3.0)
+        except Exception:
+            pass
+        try:
+            await asyncio.to_thread(worker.stop, 3.0)
+        except Exception:
+            pass
+        await bot.session.close()
 
 
 def main() -> None:

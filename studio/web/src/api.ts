@@ -120,40 +120,70 @@ export function authHeaders(extra?: HeadersInit): Record<string, string> {
   return out;
 }
 
+const REQUEST_TIMEOUT_MS = 45_000;
+
 export async function initSession(): Promise<void> {
   if (_sessionPromise) return _sessionPromise;
-  _sessionPromise = (async () => {
+  const pending = (async () => {
     if (!_apiToken) {
       _apiToken = bootstrapApiToken();
     }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 10_000);
     try {
-      await fetch("/api/auth/session", {
+      const resp = await fetch("/api/auth/session", {
         method: "POST",
         credentials: "same-origin",
         headers: authHeaders(),
+        signal: controller.signal,
       });
-    } catch {
-      /* retry on next demand if needed */
+      if (!resp.ok) throw new Error(`session ${resp.status}`);
+    } finally {
+      window.clearTimeout(timer);
     }
-  })();
-  return _sessionPromise;
+  })().catch(() => {
+    // Не кэшируем упавшую инициализацию: следующий запрос повторит /auth/session.
+    if (_sessionPromise === pending) _sessionPromise = null;
+  });
+  _sessionPromise = pending;
+  return pending;
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   await initSession();
-  const resp = await fetch(url, {
-    credentials: "same-origin",
-    ...init,
-    headers: authHeaders({
-      "Content-Type": "application/json",
-      ...(init?.headers as Record<string, string> | undefined),
-    }),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new ApiError(data.detail || `Ошибка ${resp.status}`, data.code);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const outerSignal = init?.signal;
+  if (outerSignal) {
+    if (outerSignal.aborted) controller.abort();
+    else outerSignal.addEventListener("abort", () => controller.abort(), { once: true });
   }
-  return data as T;
+  try {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      ...init,
+      signal: controller.signal,
+      headers: authHeaders({
+        "Content-Type": "application/json",
+        ...(init?.headers as Record<string, string> | undefined),
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new ApiError(data.detail || `Ошибка ${resp.status}`, data.code);
+    }
+    return data as T;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("Сервер не ответил вовремя. Повторите попытку.");
+    }
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new ApiError("Сервер не ответил вовремя. Повторите попытку.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export interface HorizontalSource {

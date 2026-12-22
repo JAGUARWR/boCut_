@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import gc
 import json
+import shutil
+import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -582,7 +584,16 @@ def _find_moment_candidates(
     return _cap_candidates(candidates), used_smart
 
 
-def run_job(
+def _is_in_source_cache(path: Path) -> bool:
+    try:
+        return Path(path).resolve(strict=False).is_relative_to(
+            source_cache.source_cache_dir().resolve(strict=False)
+        )
+    except OSError:
+        return False
+
+
+def _run_job_impl(
     config: JobConfig,
     on_progress: Callable[[str, float | None], None] | None = None,
     on_clip_done: Callable[[dict, Path], None] | None = None,
@@ -604,6 +615,13 @@ def run_job(
     """
     log = log or (lambda _msg: None)
     on_progress = on_progress or (lambda _stage, _fraction: None)
+    if getattr(config, "banner", None) is not None and not Path(config.banner.path).is_file():
+        log(f"Баннер не найден ({Path(config.banner.path).name}) — рендер без баннера")
+        config = replace(config, banner=None)
+    if getattr(config, "music_file", None):
+        if paths.resolve_music_path(str(config.music_file).strip(), must_exist=True) is None:
+            log(f"Фоновая музыка «{config.music_file}» не найдена — рендер без музыки")
+            config = replace(config, music_file=None)
     cp = dict(checkpoint or {})
     cfg_range = (config.range_start, config.range_end)
     range_active = config.range_start is not None or config.range_end is not None
@@ -662,7 +680,8 @@ def run_job(
         and cached_media.stat().st_size > 0
     ):
         video_path = cached_media
-        temp_files.append(video_path)
+        if not _is_in_source_cache(video_path):
+            temp_files.append(video_path)
         log(f"Чекпоинт: исходник найден на диске ({video_path.name}), пропускаю скачивание")
         on_progress("Исходник найден на диске…", 0.2)
     elif config.is_url and effective_source_mode == "stream":
@@ -820,13 +839,7 @@ def run_job(
                 )
                 media_timeline = "section_local"
         cache_key = source_cache.canonical_source_key(src)
-        try:
-            in_cache = video_path.resolve(strict=False).is_relative_to(
-                source_cache.source_cache_dir().resolve(strict=False)
-            )
-        except OSError:
-            in_cache = False
-        if not in_cache:
+        if not _is_in_source_cache(video_path):
             temp_files.append(video_path)
         _emit_cp(
             downloaded=True,
@@ -1146,6 +1159,9 @@ def run_job(
         from core import processor
         ffprobe = config.ffprobe or str(Path(config.ffmpeg).with_name("ffprobe.exe"))
         banner_duration, _has_audio = processor.probe_banner_media(ffprobe, config.banner.path)
+        if banner_duration <= 0:
+            # PNG/JPG/WebP не имеют длительности — окно вставки по умолчанию 3 с.
+            banner_duration = 3.0
         timed_plans = []
         for i, s in enumerate(segments):
             local_words = None
@@ -1550,3 +1566,47 @@ def run_job(
         music_fade_out=getattr(config, "music_fade_out", True),
     )
     return JobResult(paths=results, metas=metas, temp_files=temp_files, duration=duration)
+
+
+def run_job(
+    config: JobConfig,
+    on_progress: Callable[[str, float | None], None] | None = None,
+    on_clip_done: Callable[[dict, Path], None] | None = None,
+    cancel_event=None,
+    log: Callable[[str], None] | None = None,
+    renderer: Renderer | None = None,
+    on_plan_ready: Callable[[Path, list[dict], list, list, list[Path] | None], None] | None = None,
+    on_webcam_detected: Callable[[tuple[float, float, float, float]], None] | None = None,
+    checkpoint: dict | None = None,
+    on_checkpoint: Callable[[dict], None] | None = None,
+    work_dir: Path | None = None,
+    skip_existing_clips: bool = False,
+    register_process: Callable | None = None,
+    unregister_process: Callable | None = None,
+) -> JobResult:
+    """Запускает пайплайн; при work_dir=None даёт задаче изолированный temp-каталог."""
+    ephemeral_dir: Path | None = None
+    if work_dir is None:
+        paths.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+        ephemeral_dir = Path(tempfile.mkdtemp(prefix="job_", dir=str(paths.TEMP_DIR)))
+        work_dir = ephemeral_dir
+    try:
+        return _run_job_impl(
+            config,
+            on_progress=on_progress,
+            on_clip_done=on_clip_done,
+            cancel_event=cancel_event,
+            log=log,
+            renderer=renderer,
+            on_plan_ready=on_plan_ready,
+            on_webcam_detected=on_webcam_detected,
+            checkpoint=checkpoint,
+            on_checkpoint=on_checkpoint,
+            work_dir=work_dir,
+            skip_existing_clips=skip_existing_clips,
+            register_process=register_process,
+            unregister_process=unregister_process,
+        )
+    finally:
+        if ephemeral_dir is not None:
+            shutil.rmtree(ephemeral_dir, ignore_errors=True)

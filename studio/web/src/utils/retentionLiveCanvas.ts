@@ -1844,7 +1844,7 @@ export type LiveSimulatorOptions = NormalizeLiveInput;
 export class RetentionLiveSimulator {
   readonly width: number;
   readonly height: number;
-  readonly params: RetentionLiveParams;
+  params: RetentionLiveParams;
   readonly palette: RetentionLivePalette;
   t = 0;
   simT = 0;
@@ -1870,6 +1870,7 @@ export class RetentionLiveSimulator {
   }
 
   setLiveParams(partial: Partial<RetentionLiveParams>): void {
+    this.params = { ...this.params, ...partial };
     this.scene.setLiveParams(partial);
   }
 

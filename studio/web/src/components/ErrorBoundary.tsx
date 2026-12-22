@@ -29,8 +29,10 @@ export class ErrorBoundary extends React.Component<Props, State> {
     if (!err) return;
     const text = [err.name, err.message, err.stack].filter(Boolean).join("\n");
     try {
-      void navigator.clipboard?.writeText(text);
-      this.setState({ copied: true });
+      void navigator.clipboard
+        ?.writeText(text)
+        .then(() => this.setState({ copied: true }))
+        .catch(() => undefined);
     } catch {
       // ignore clipboard restrictions
     }
@@ -49,7 +51,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
       <div
         className={
           this.props.fullscreen
-            ? "min-h-screen w-full bg-[#09090B] text-[#F3F4F6] flex items-center justify-center p-6"
+            ? "h-full min-h-0 w-full bg-[#09090B] text-[#F3F4F6] flex items-center justify-center p-6"
             : "fixed inset-0 z-50 bg-black/80 text-[#F3F4F6] flex items-center justify-center p-6"
         }
       >

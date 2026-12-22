@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import math
 import random
 
 MIN_CLIP_SEC = 20.0
@@ -67,5 +68,10 @@ def compute_timed_banner_window(
             start = best[1]
     if start is None:
         start = (rng or random).uniform(min_start, max_start)
-    start = round(min(max(start, min_start), max_start), 1)
+    start = min(max(start, min_start), max_start)
+    start = round(start, 1)
+    if start > max_start:
+        # Округление вверх не должно нарушать tail guard (конец баннера <= clip_duration - tail_guard).
+        start = math.floor(max_start * 10.0) / 10.0
+    start = min(max(start, min_start), max_start)
     return (start, round(start + banner_duration, 3)), ""

@@ -276,6 +276,7 @@ def energy_curve(media: Path, hop: float = 0.25, ffmpeg: str | None = None, *, c
     curve = []
     finished = threading.Event()
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          env=runtime.clean_subprocess_env(),
                           **runtime.subprocess_hidden_kwargs()) as proc:
         def watch():
             deadline = time.monotonic() + 600

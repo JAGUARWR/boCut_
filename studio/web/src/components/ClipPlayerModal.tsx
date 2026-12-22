@@ -149,7 +149,7 @@ export const ClipPlayerModal: React.FC<Props> = ({
                       Длительность
                     </span>
                     <span className="text-[#F4F4F5] tabular-nums font-medium">
-                      {clip.duration_sec.toFixed(1)} с
+                      {Number.isFinite(Number(clip.duration_sec)) ? Number(clip.duration_sec).toFixed(1) : "0.0"} с
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-[#A1A1AA]">
