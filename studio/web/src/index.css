@@ -75,6 +75,10 @@ body {
   }
 }
 
+[role="dialog"][aria-modal="true"] {
+  overscroll-behavior: contain;
+}
+
 /* Числа в интерфейсе всегда одной ширины */
 .tabular-nums {
   font-variant-numeric: tabular-nums;

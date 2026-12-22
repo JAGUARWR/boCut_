@@ -66,6 +66,7 @@ let total = 0;
 window.onerror = msg => issues.push(String(msg));
 window.onunhandledrejection = e => issues.push(String(e.reason));
 const delay = () => new Promise(resolve => setTimeout(resolve, 60));
+const wheel = (el, deltaY) => el.dispatchEvent(new WheelEvent("wheel", {bubbles:true, cancelable:true, deltaY}));
 const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", cancelable:true}));
 async function checkHorizontal(app, scale) {
   const root = createRoot(app);
@@ -180,6 +181,8 @@ async function run() {
         closed = 0;
         const node = name === "WysiwygPreview"
           ? <Drawer open title="Макет" onClose={close}><C {...shared}/></Drawer>
+          : name === "ClipEditorModal"
+          ? <C {...shared} projectConfig={{...config, banner_file:"sample.png", banner_bg_mode:"green"}}/>
           : <C {...shared}/>;
         flushSync(() => root.render(name.endsWith("View") || name === "ClipsGrid"
           ? <div className="flex h-full w-full overflow-hidden">
@@ -214,6 +217,32 @@ async function run() {
           if (closed !== 1) throw Error("Escape");
         }
         if (name === "ClipEditorModal") {
+          const tabs = dialog.querySelectorAll('[role=tab]');
+          tabs[2].click();
+          await delay();
+          const body = dialog.querySelector("[data-dialog-scroll]");
+          const foot = dialog.querySelector(".modal-compact-foot");
+          const head = dialog.querySelector(".modal-compact-head");
+          const background = document.createElement("div");
+          background.style.cssText = "position:fixed;width:100px;height:50px;overflow:auto";
+          background.innerHTML = '<div style="height:600px"></div>';
+          app.before(background);
+          try {
+            background.scrollTop = 42;
+            if (getComputedStyle(body).overflowY !== "auto" || getComputedStyle(body).overscrollBehaviorY !== "contain"
+                || body.scrollHeight <= body.clientHeight || body.clientHeight < 120) throw Error("editor scroller " + [body.scrollHeight,body.clientHeight,getComputedStyle(body).overscrollBehaviorY]);
+            // Synthetic wheels have no native default action. Exercise the real header
+            // handler and separately check that wheels inside are left to Chromium.
+            if (wheel(head, 100) || !body.scrollTop || !wheel(body, 100)) throw Error("wheel routing");
+            wheel(head, 100000);
+            const bottom = body.firstElementChild.getBoundingClientRect().bottom;
+            if (body.scrollHeight - body.scrollTop - body.clientHeight > 1 ||
+                bottom > foot.getBoundingClientRect().top + 1 || foot.getBoundingClientRect().bottom > innerHeight + 1 ||
+                wheel(background, 100) || background.scrollTop !== 42) throw Error("editor bottom or scroll leak " + [body.scrollTop,bottom,foot.getBoundingClientRect().top,background.scrollTop]);
+            wheel(foot, -100000);
+          } finally { background.remove(); }
+          tabs[0].click();
+          await delay();
           const censor = [...app.querySelectorAll("button")].find(el => el.textContent.includes("Авто-запикать"));
           censor.click();
           await delay();
@@ -234,10 +263,11 @@ async function run() {
     previous.focus();
     render(true);
     escape();
-    if (inner !== 1 || outer !== 0) issues.push(["stack", scale]);
+    if (wheel(previous, 20) || inner !== 1 || outer !== 0) issues.push(["stack", scale]);
     render(false);
     if (document.activeElement !== previous) issues.push(["focus", scale]);
     root.unmount();
+    if (!wheel(app, 20)) issues.push(["wheel lock after close", scale]);
   }
   document.body.textContent = JSON.stringify({w:innerWidth, h:innerHeight, total, issues});
 }
