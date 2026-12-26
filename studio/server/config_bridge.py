@@ -139,7 +139,7 @@ def default_studio_config() -> dict:
         "hook_duration_sec": 3.5,
         "hook_max_width_pct": 84,
         "hook_uppercase": False,
-        "hf_enabled": False,
+        "hf_enabled": True,
         "hf_subtitle_style": "pop",         # pop | neon | plate
         "hf_ai_overlays": False,            # AI-плашки через Gemini Flash (core.ai)
         "hf_progress_bar": False,           # тонкий прогресс-бар удержания
@@ -845,7 +845,7 @@ def build_job_config(
         music_file=music_file,
         music_volume=music_volume,
         music_fade_out=music_fade_out,
-        hf_enabled=_as_bool(cfg.get("hf_enabled"), False),
+        hf_enabled=_as_bool(cfg.get("hf_enabled"), True),
         hf_subtitle_style=normalize_style_id(cfg.get("hf_subtitle_style")),
         hf_ai_overlays=_as_bool(cfg.get("hf_ai_overlays"), False),
         hf_progress_bar=_as_bool(cfg.get("hf_progress_bar"), False),

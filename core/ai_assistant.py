@@ -48,6 +48,7 @@ ALLOWED_ACTIONS = (
     "switch_cpu_render",
     "clear_cache",
     "disable_retention",
+    "disable_hyperframes",
     "change_storage_dir",
     "retry_job",
 )

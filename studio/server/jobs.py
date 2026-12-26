@@ -1163,6 +1163,12 @@ class JobManager:
         out["queue_position"] = queue_position
         out["queue_total"] = snap["queue_total"]
         out["blocking_job"] = blocking
+        cp = proj.get("checkpoint") if isinstance(proj.get("checkpoint"), dict) else {}
+        out["slow_motion_hint"] = (
+            cp.get("slow_motion_hint") if isinstance(cp.get("slow_motion_hint"), dict) else None
+        )
+        stats = cp.get("hyperframes_stats")
+        out["hyperframes_stats"] = list(stats) if isinstance(stats, list) else []
         return out
 
     def resume_project(self, project_id: str, restart: bool = False) -> dict | None:
@@ -2749,6 +2755,24 @@ class JobManager:
             ):
                 newly_computed["hf_overlay_events"] = hf_events
 
+            def _on_hf_rerender_stat(stat: dict) -> None:
+                try:
+                    cur_proj = self.db.get_project(proj["id"])
+                    cp_cur = (
+                        dict(cur_proj.get("checkpoint") or {})
+                        if isinstance(cur_proj, dict)
+                        else {}
+                    )
+                    hint = stat.get("slow_motion_hint")
+                    cp_cur["slow_motion_hint"] = hint if isinstance(hint, dict) else None
+                    prev_stats = cp_cur.get("hyperframes_stats")
+                    merged_stats = list(prev_stats) if isinstance(prev_stats, list) else []
+                    merged_stats.append(dict(stat))
+                    cp_cur["hyperframes_stats"] = merged_stats[-50:]
+                    self.db.update_project(proj["id"], checkpoint=cp_cur)
+                except Exception:
+                    pass
+
             rendered = render_clips(
                 sysinfo.ffmpeg,
                 src_media,
@@ -2799,6 +2823,7 @@ class JobManager:
                 hyperframes_hooks=[hf_hook],
                 hyperframes_hook_duration=float(getattr(job_cfg, "hook_duration_sec", 3.2) or 3.2),
                 hyperframes_work_dir=work_dir / "hyperframes",
+                on_hyperframes_stats=_on_hf_rerender_stat,
                 on_crop_path=_on_crop,
                 measured_loudness_list=[cached_loudness] if cached_loudness is not None else None,
                 on_measured_loudness=_on_loud,
