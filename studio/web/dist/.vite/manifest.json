@@ -1,41 +1,41 @@
 {
-  "_arrow-up-BQb92Gqw.js": {
-    "file": "assets/arrow-up-BQb92Gqw.js",
+  "_arrow-up-_34pGMgj.js": {
+    "file": "assets/arrow-up-_34pGMgj.js",
     "name": "arrow-up",
     "imports": [
       "index.html"
     ]
   },
-  "_chevron-up-BdVkkX4u.js": {
-    "file": "assets/chevron-up-BdVkkX4u.js",
+  "_chevron-up-InflqRQo.js": {
+    "file": "assets/chevron-up-InflqRQo.js",
     "name": "chevron-up",
     "imports": [
       "index.html"
     ]
   },
-  "_eye-off-DHojmK17.js": {
-    "file": "assets/eye-off-DHojmK17.js",
+  "_eye-off-CP1X0opU.js": {
+    "file": "assets/eye-off-CP1X0opU.js",
     "name": "eye-off",
     "imports": [
       "index.html"
     ]
   },
-  "_plus-DiDyNSUf.js": {
-    "file": "assets/plus-DiDyNSUf.js",
+  "_plus-NmBHSb1A.js": {
+    "file": "assets/plus-NmBHSb1A.js",
     "name": "plus",
     "imports": [
       "index.html"
     ]
   },
-  "_save-6w1i0yfu.js": {
-    "file": "assets/save-6w1i0yfu.js",
+  "_save-DPn2rCRU.js": {
+    "file": "assets/save-DPn2rCRU.js",
     "name": "save",
     "imports": [
       "index.html"
     ]
   },
-  "_textStyleRandomizer-H9FV-jJA.js": {
-    "file": "assets/textStyleRandomizer-H9FV-jJA.js",
+  "_textStyleRandomizer-CVUiruTg.js": {
+    "file": "assets/textStyleRandomizer-CVUiruTg.js",
     "name": "textStyleRandomizer",
     "imports": [
       "index.html"
@@ -44,15 +44,15 @@
       "src/components/RetentionGeneratorModal.tsx"
     ]
   },
-  "_volume-x-C1Xd2gne.js": {
-    "file": "assets/volume-x-C1Xd2gne.js",
+  "_volume-x-CR3FdY_O.js": {
+    "file": "assets/volume-x-CR3FdY_O.js",
     "name": "volume-x",
     "imports": [
       "index.html"
     ]
   },
   "index.html": {
-    "file": "assets/index-OrY11Kd1.js",
+    "file": "assets/index-DVWzMm8b.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -70,94 +70,94 @@
     ]
   },
   "src/components/BatchReelsModal.tsx": {
-    "file": "assets/BatchReelsModal-NqzjX9-p.js",
+    "file": "assets/BatchReelsModal-DPopISbh.js",
     "name": "BatchReelsModal",
     "src": "src/components/BatchReelsModal.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_arrow-up-BQb92Gqw.js"
+      "_arrow-up-_34pGMgj.js"
     ]
   },
   "src/components/ClipEditorModal.tsx": {
-    "file": "assets/ClipEditorModal-CAKwt79V.js",
+    "file": "assets/ClipEditorModal-BJkvxQx0.js",
     "name": "ClipEditorModal",
     "src": "src/components/ClipEditorModal.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_textStyleRandomizer-H9FV-jJA.js",
-      "_plus-DiDyNSUf.js",
-      "_eye-off-DHojmK17.js",
-      "_volume-x-C1Xd2gne.js"
+      "_textStyleRandomizer-CVUiruTg.js",
+      "_plus-NmBHSb1A.js",
+      "_eye-off-CP1X0opU.js",
+      "_volume-x-CR3FdY_O.js"
     ]
   },
   "src/components/DownloaderView.tsx": {
-    "file": "assets/DownloaderView-C13NJ2Pj.js",
+    "file": "assets/DownloaderView-CekcaNVH.js",
     "name": "DownloaderView",
     "src": "src/components/DownloaderView.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_chevron-up-BdVkkX4u.js"
+      "_chevron-up-InflqRQo.js"
     ]
   },
   "src/components/HorizontalCutterView.tsx": {
-    "file": "assets/HorizontalCutterView-CMn3mxxy.js",
+    "file": "assets/HorizontalCutterView-BKXHUhza.js",
     "name": "HorizontalCutterView",
     "src": "src/components/HorizontalCutterView.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_plus-DiDyNSUf.js",
-      "_volume-x-C1Xd2gne.js",
-      "_arrow-up-BQb92Gqw.js"
+      "_plus-NmBHSb1A.js",
+      "_volume-x-CR3FdY_O.js",
+      "_arrow-up-_34pGMgj.js"
     ],
     "css": [
       "assets/HorizontalCutterView-IF7K8EKl.css"
     ]
   },
   "src/components/RetentionGeneratorModal.tsx": {
-    "file": "assets/RetentionGeneratorModal-DwxPGoFQ.js",
+    "file": "assets/RetentionGeneratorModal-COCt4EOM.js",
     "name": "RetentionGeneratorModal",
     "src": "src/components/RetentionGeneratorModal.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_volume-x-C1Xd2gne.js"
+      "_volume-x-CR3FdY_O.js"
     ]
   },
   "src/components/SettingsView.tsx": {
-    "file": "assets/SettingsView-BvKy-hnY.js",
+    "file": "assets/SettingsView-D8EPNg4A.js",
     "name": "SettingsView",
     "src": "src/components/SettingsView.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_eye-off-DHojmK17.js",
-      "_save-6w1i0yfu.js"
+      "_eye-off-CP1X0opU.js",
+      "_save-DPn2rCRU.js"
     ]
   },
   "src/components/SetupWizardModal.tsx": {
-    "file": "assets/SetupWizardModal-DhrkPFPS.js",
+    "file": "assets/SetupWizardModal-BlEi-UUT.js",
     "name": "SetupWizardModal",
     "src": "src/components/SetupWizardModal.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_textStyleRandomizer-H9FV-jJA.js",
-      "_chevron-up-BdVkkX4u.js"
+      "_textStyleRandomizer-CVUiruTg.js",
+      "_chevron-up-InflqRQo.js"
     ]
   },
   "src/components/StreamersView.tsx": {
-    "file": "assets/StreamersView-Dxe804g-.js",
+    "file": "assets/StreamersView-drWcGYoY.js",
     "name": "StreamersView",
     "src": "src/components/StreamersView.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_plus-DiDyNSUf.js",
-      "_save-6w1i0yfu.js"
+      "_plus-NmBHSb1A.js",
+      "_save-DPn2rCRU.js"
     ]
   }
 }
