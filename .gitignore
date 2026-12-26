@@ -43,12 +43,14 @@ build_models/
 /dist/
 packaging/bin/
 packaging/Output/
+build_hyperframes/
 staged_app/
 desktop.build/
 desktop.dist/
 AGENT_REPORT.txt
 FIX_REPORT_*.txt
 horizontal_cache/
+cache/
 music/
 runtime_rules.cache.json
 

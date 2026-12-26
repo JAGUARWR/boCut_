@@ -242,7 +242,33 @@ def _numeric_version(version: str) -> str:
     return f"{base}.0"
 
 
-def build_installer(build_root: Path) -> Path:
+def prepare_hyperframes_bundle(build_root: Path, vendor_bin: Path | None = None) -> Path:
+    """Готовит встроенный HyperFrames runtime для Setup.exe (как в CI)."""
+    out_dir = build_root / "hyperframes" / "tools" / "hyperframes"
+    script = REPO_ROOT / "scripts" / "prepare_hyperframes_bundle.py"
+    cmd = [
+        sys.executable,
+        str(script),
+        "--output",
+        str(out_dir),
+        "--verify",
+    ]
+    ffmpeg = (vendor_bin / "ffmpeg.exe") if vendor_bin is not None else (REPO_ROOT / "tools" / "ffmpeg.exe")
+    ffprobe = ffmpeg.with_name("ffprobe.exe")
+    if ffmpeg.is_file():
+        cmd += ["--ffmpeg", str(ffmpeg)]
+    if ffprobe.is_file():
+        cmd += ["--ffprobe", str(ffprobe)]
+    print(f"[release] Подготовка встроенного HyperFrames runtime -> {out_dir}…")
+    proc = subprocess.run(cmd, cwd=str(REPO_ROOT))
+    if proc.returncode != 0:
+        raise RuntimeError(f"Подготовка HyperFrames bundle завершилась с кодом {proc.returncode}")
+    if not (out_dir / ".bocut_hyperframes.json").is_file() or not (out_dir / "node" / "node.exe").is_file():
+        raise RuntimeError(f"Неполный HyperFrames bundle: {out_dir}")
+    return out_dir
+
+
+def build_installer(build_root: Path, hyperframes_dir: Path) -> Path:
     from core.runtime import APP_VERSION
 
     version_numeric = _numeric_version(APP_VERSION)
@@ -253,6 +279,8 @@ def build_installer(build_root: Path) -> Path:
     nuitka_dist = build_root / "dist" / "desktop.dist"
     if not nuitka_dist.is_dir():
         raise RuntimeError(f"Не найден каталог сборки Nuitka: {nuitka_dist}")
+    if not hyperframes_dir.is_dir():
+        raise RuntimeError(f"Не найден подготовленный HyperFrames bundle: {hyperframes_dir}")
     cmd = [
         str(iscc),
         f"/DAppVersion={APP_VERSION}",
@@ -261,6 +289,7 @@ def build_installer(build_root: Path) -> Path:
         f"/DAppOutputDir={build_root / 'installer'}",
         f"/DAppOutputName=boCut_Setup_v{APP_VERSION}",
         "/DAppExeName=boCut.exe",
+        f"/DHyperframesDir={hyperframes_dir}",
         str(iss),
     ]
     print(f"[installer] Запуск {iscc} (версия v{APP_VERSION})…")
@@ -490,11 +519,15 @@ def main() -> None:
     audit_dist_bundle(dist_bundle)
 
     t0 = time.monotonic()
+    hyperframes_dir = prepare_hyperframes_bundle(build_root, vendor_bin)
+    timings["hyperframes"] = time.monotonic() - t0
+
+    t0 = time.monotonic()
     selftest = smoke_test_frozen_exe(dist_bundle, build_root)
     timings["smoke"] = time.monotonic() - t0
 
     t0 = time.monotonic()
-    installer = build_installer(build_root)
+    installer = build_installer(build_root, hyperframes_dir)
     timings["installer"] = time.monotonic() - t0
 
     print("\n=== Отчёт о сборке boCut v" + runtime.APP_VERSION + " ===")
