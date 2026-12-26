@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { AssetsInfo, HealthInfo, MusicTrack, StudioConfig } from "../types";
 import type { UpdateController } from "../hooks/useUpdateStatus";
 import { MusicControls } from "./MusicControls";
+import { HyperframesControls } from "./HyperframesControls";
 
 export type NavTab = "studio" | "horizontal" | "downloader" | "projects" | "streamers" | "settings";
 
@@ -62,7 +63,7 @@ export const SidebarConfig: React.FC<Props> = ({
             boCut Studio
           </div>
           <div className="text-[13px] text-[#A1A1AA] mt-1 tabular-nums leading-none">
-            v{health?.app_version || "1.8.1"}
+            v{health?.app_version || "1.9.0"}
           </div>
         </div>
       </div>
@@ -101,6 +102,14 @@ export const SidebarConfig: React.FC<Props> = ({
             onChange={onConfigPatch}
             onMusicUpdated={onMusicUpdated}
           />
+          <div className="mt-2">
+            <HyperframesControls
+              compact
+              value={config}
+              fallback={config}
+              onChange={onConfigPatch}
+            />
+          </div>
         </div>
       )}
 

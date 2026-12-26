@@ -9,6 +9,7 @@ const ACTION_LABELS: Record<string, string> = {
   switch_cpu_render: "Переключить рендер на CPU",
   clear_cache: "Очистить временный кэш",
   disable_retention: "Выключить залипалку",
+  disable_hyperframes: "Отключить моушн-графику",
   change_storage_dir: "Сменить папку хранения",
   retry_job: "Перезапустить задачу",
 };

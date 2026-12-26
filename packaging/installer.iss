@@ -1,8 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "1.8.1"
+  #define AppVersion "1.9.0"
 #endif
 #ifndef AppVersionNumeric
-  #define AppVersionNumeric "1.8.1.0"
+  #define AppVersionNumeric "1.9.0.0"
 #endif
 ; Пути параметризованы, чтобы один и тот же сценарий использовался и в CI
 ; (PyInstaller: dist\boCut Studio), и в локальной Nuitka-сборке
@@ -28,6 +28,15 @@
 #endif
 #if !FileExists(WebRoot + "index.html") || !FileExists(WebRoot + ".vite\manifest.json")
   #error "Missing Studio index.html or Vite manifest in the frozen application"
+#endif
+
+; Подготовленный бандл HyperFrames (scripts/prepare_hyperframes_bundle.py):
+; CI и build/build_release.py передают /DHyperframesDir=<путь>.
+#ifndef HyperframesDir
+  #define HyperframesDir AddBackslash(SourcePath) + "..\build_hyperframes\tools\hyperframes"
+#endif
+#if !FileExists(AddBackslash(HyperframesDir) + ".bocut_hyperframes.json") || !FileExists(AddBackslash(HyperframesDir) + "node\node.exe")
+  #error "Missing prepared HyperFrames bundle (run scripts/prepare_hyperframes_bundle.py)"
 #endif
 
 [Setup]
@@ -79,8 +88,16 @@ Source: "{#AppSourceDir}\_internal\models\*.bin"; DestDir: "{app}\_internal\mode
 Source: "{#AppSourceDir}\_internal\models\whisper_small\*.bin"; DestDir: "{app}\_internal\models\whisper_small"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 Source: "{#AppSourceDir}\_internal\models\e5_small_onnx\*.bin"; DestDir: "{app}\_internal\models\e5_small_onnx"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 Source: "{#AppSourceDir}\_internal\models\e5_small_onnx\onnx\*.bin"; DestDir: "{app}\_internal\models\e5_small_onnx\onnx"; Flags: ignoreversion nocompression skipifsourcedoesntexist
+; Встроенный HyperFrames runtime (Node 22.19.0 + hyperframes 0.10.75 + локальный GSAP).
+Source: "{#HyperframesDir}\*"; DestDir: "{app}\tools\hyperframes"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\build_deps\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "..\build_deps\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+
+[InstallDelete]
+; При переустановке/обновлении убираем старые файлы встроенного рантайма,
+; чтобы не смешивать версии node_modules (пользовательский override в
+; USER_DATA_DIR/tools/hyperframes не затрагивается).
+Type: filesandordirs; Name: "{app}\tools\hyperframes"
 
 [Icons]
 Name: "{group}\boCut Studio"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"

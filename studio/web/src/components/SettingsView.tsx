@@ -1,17 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CheckCircle2, Copy, Cpu, Download, ExternalLink, Eye, EyeOff, FolderUp, HardDrive, Loader2, Play, RefreshCw, Save, Send, Square, Trash2, Upload, Wrench, X } from "lucide-react";
 import { api, nativePickFolder } from "../api";
-import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, RepairStatus, StudioSettings, ZernioAccount } from "../types";
+import type { CacheStats, HealthInfo, ModelsListResponse, RepairResult, RepairStatus, StudioConfig, StudioSettings, ZernioAccount } from "../types";
 import type { UpdateController } from "../hooks/useUpdateStatus";
 import { HelpTip } from "./HelpTip";
 import { CudaCard } from "./CudaCard";
 import { VulkanCard } from "./VulkanCard";
+import { HyperframesCard } from "./HyperframesCard";
 import { UI_SCALE_OPTIONS, useUiScale } from "../utils/uiScale";
 
 interface Props {
   health: HealthInfo | null;
   onHealthRefresh: (refreshHw?: boolean) => Promise<HealthInfo | null | void>;
   update?: UpdateController;
+  config?: StudioConfig;
+  onConfigPatch?: (patch: Partial<StudioConfig>) => void;
 }
 
 const DEFAULT_AI_PROXY_URL = "https://bocut-ai-proxy.vercel.app";
@@ -27,7 +30,7 @@ const PERF_MODES: Array<{
   { id: "max", label: "Максимум", hint: "Полная мощность GPU и CPU без ограничений" },
 ];
 
-export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update }) => {
+export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update, config, onConfigPatch }) => {
   const { scale: uiScale, setScale: setUiScale } = useUiScale();
   const [form, setForm] = useState<StudioSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1412,6 +1415,14 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
         {/* Ускорение речи на GPU (NVIDIA CUDA / AMD-Intel Vulkan) */}
         <CudaCard />
         <VulkanCard
+          onChanged={async () => {
+            await onHealthRefresh(true);
+            await load();
+          }}
+        />
+        <HyperframesCard
+          config={config}
+          onConfigPatch={onConfigPatch}
           onChanged={async () => {
             await onHealthRefresh(true);
             await load();

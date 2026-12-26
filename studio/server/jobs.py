@@ -9,6 +9,7 @@ import threading
 import time
 import traceback
 from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,98 @@ def _project_work_dir(project_id: str, proj: dict | None = None) -> Path:
     if proj is not None:
         return _project_out_dir(proj) / "source"
     return paths.TEMP_DIR / f"studio_{project_id}"
+
+
+def _hf_raw_words_from_clip(
+    words_data: list[dict] | None,
+    clip_start: float,
+    clip_end: float,
+    *,
+    time_offset: float = 0.0,
+) -> list[dict[str, Any]]:
+    """Готовит слова в локальной шкале клипа (0..duration) для HyperFrames."""
+    out: list[dict[str, Any]] = []
+    for w in words_data or []:
+        if not isinstance(w, dict) or w.get("hidden"):
+            continue
+        try:
+            ws = float(w.get("start") or 0.0) + float(time_offset)
+            we = float(w.get("end") or ws) + float(time_offset)
+        except (TypeError, ValueError):
+            continue
+        if we <= clip_start or ws >= clip_end:
+            continue
+        rel_s = max(0.0, ws - clip_start)
+        rel_e = min(clip_end - clip_start, we - clip_start)
+        if rel_e <= rel_s + 0.02:
+            continue
+        text = "***" if w.get("censored") else str(w.get("word") or "").strip()
+        if not text:
+            continue
+        out.append({"word": text, "start": round(rel_s, 3), "end": round(rel_e, 3)})
+    return out
+
+
+def _hf_hook_text(job_cfg: Any, clip_hook_text: str | None = None) -> str:
+    if not getattr(job_cfg, "hook_enabled", False):
+        return ""
+    manual = str(getattr(job_cfg, "hook_text", "") or "").strip()
+    ai_hook = str(clip_hook_text or "").strip()
+    return manual or ai_hook
+
+
+def _hf_events_for_rerender(
+    job_cfg: Any,
+    *,
+    clip_title: str,
+    raw_words: list[dict[str, Any]],
+    duration: float,
+    hook_text: str,
+    log_fn: Callable[[str], None] | None = None,
+    cancel_event: Any = None,
+) -> list[dict[str, Any]]:
+    """Возвращает сохранённые AI-плашки клипа либо генерирует их для перерендера."""
+    existing = getattr(job_cfg, "hf_overlay_events", None)
+    if isinstance(existing, list):
+        return [dict(ev) for ev in existing if isinstance(ev, dict)]
+    if not (
+        bool(getattr(job_cfg, "hf_enabled", False))
+        and bool(getattr(job_cfg, "hf_ai_overlays", False))
+    ):
+        return []
+    log_fn = log_fn or (lambda _msg: None)
+    try:
+        from core import hyperframes_manager
+
+        if not hyperframes_manager.is_ready():
+            return []
+    except Exception:
+        return []
+    ai_cfg = ai.load_config()
+    if not ai.has_key(ai_cfg):
+        log_fn("AI-ключ не задан — AI-плашки HyperFrames пропущены")
+        return []
+    try:
+        from core import hyperframes_script
+    except Exception as exc:
+        log_fn(f"AI-плашки HyperFrames недоступны ({exc})")
+        return []
+    clip_text = " ".join(str(w.get("word") or "") for w in raw_words)[:2000] or clip_title
+    return hyperframes_script.generate_overlay_events(
+        clip_text,
+        raw_words,
+        duration,
+        title=clip_title,
+        hook_text=hook_text,
+        hook_duration=(
+            max(2.5, min(3.5, float(getattr(job_cfg, "hook_duration_sec", 3.2) or 3.2)))
+            if hook_text
+            else 0.0
+        ),
+        cfg=ai_cfg,
+        log=log_fn,
+        cancel_event=cancel_event,
+    )
 
 
 def write_last_error_log(
@@ -1070,6 +1163,12 @@ class JobManager:
         out["queue_position"] = queue_position
         out["queue_total"] = snap["queue_total"]
         out["blocking_job"] = blocking
+        cp = proj.get("checkpoint") if isinstance(proj.get("checkpoint"), dict) else {}
+        out["slow_motion_hint"] = (
+            cp.get("slow_motion_hint") if isinstance(cp.get("slow_motion_hint"), dict) else None
+        )
+        stats = cp.get("hyperframes_stats")
+        out["hyperframes_stats"] = list(stats) if isinstance(stats, list) else []
         return out
 
     def resume_project(self, project_id: str, restart: bool = False) -> dict | None:
@@ -1437,6 +1536,11 @@ class JobManager:
                     style_ov = meta.get("style_overrides")
                     if isinstance(style_ov, dict) and style_ov:
                         clip_ov.update(style_ov)
+                    hf_events_meta = meta.get("hf_overlay_events")
+                    if isinstance(hf_events_meta, list):
+                        clip_ov["hf_overlay_events"] = [
+                            dict(ev) for ev in hf_events_meta if isinstance(ev, dict)
+                        ]
                     if meta.get("top_badge"):
                         clip_ov.setdefault("top_badge", str(meta["top_badge"]))
                     items.append({
@@ -1805,10 +1909,12 @@ class JobManager:
             rel_end = min(float(clip["rel_end_sec"]), rel_start + 5.0)
             time_offset = rel_start - float(clip["start_sec"])
             words_data = clip.get("words") or []
+            hf_clip_hook = str(clip.get("hook_text") or "")
         else:
             raw_src = (source or "").strip()
             if not raw_src:
                 raise ValueError("Укажите локальный файл или выберите готовый клип для тест-рендера")
+            hf_clip_hook = ""
             src_media = Path(raw_src)
             if not src_media.is_file():
                 raise ValueError("Тест-рендер без готового клипа поддерживается для локального видеофайла")
@@ -1849,6 +1955,16 @@ class JobManager:
                 and (float(w["end"]) + time_offset) > rel_start
                 and (float(w["start"]) + time_offset) < rel_end
             ]
+            hf_preview_words_all = _hf_raw_words_from_clip(
+                words_data, rel_start, rel_end, time_offset=time_offset
+            )
+            hf_preview_words = hf_preview_words_all if job_cfg.subs_enabled else []
+            hf_preview_events = (
+                list(job_cfg.hf_overlay_events)
+                if isinstance(job_cfg.hf_overlay_events, list)
+                else []
+            )
+            hf_preview_hook = _hf_hook_text(job_cfg, hf_clip_hook)
             with runtime.render_lock(lock_dir=self.db.db_path.parent, timeout=10.0):
                 rendered = render_clips(
                     sysinfo.ffmpeg,
@@ -1887,6 +2003,14 @@ class JobManager:
                     music_file=getattr(job_cfg, "music_file", None),
                     music_volume=getattr(job_cfg, "music_volume", 0.25),
                     music_fade_out=getattr(job_cfg, "music_fade_out", True),
+                    hyperframes_enabled=bool(getattr(job_cfg, "hf_enabled", False)),
+                    hyperframes_style=str(getattr(job_cfg, "hf_subtitle_style", "pop") or "pop"),
+                    hyperframes_progress_bar=bool(getattr(job_cfg, "hf_progress_bar", False)),
+                    hyperframes_words=[hf_preview_words],
+                    hyperframes_events=[hf_preview_events],
+                    hyperframes_hooks=[hf_preview_hook],
+                    hyperframes_hook_duration=float(getattr(job_cfg, "hook_duration_sec", 3.2) or 3.2),
+                    hyperframes_work_dir=work_dir / "hyperframes",
                 )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
             final = preview_dir / filename
@@ -2423,6 +2547,8 @@ class JobManager:
                 "hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
                 "hook_text_color", "hook_bg_style", "hook_bg_color", "hook_bg_opacity",
                 "hook_outline_width", "hook_duration_sec", "hook_max_width_pct", "hook_uppercase",
+                "hf_enabled", "hf_subtitle_style", "hf_ai_overlays", "hf_progress_bar",
+                "hf_overlay_events",
                 "movie_part_badge", "part_badge_enabled", "part_badge_y", "part_badge_x_align",
                 "part_badge_x", "part_badge_prefix", "part_start_number",
             ):
@@ -2607,6 +2733,46 @@ class JobManager:
                 cp_crop = str((proj.get("checkpoint") or {}).get("pre_crop") or "").strip()
                 pre_crop = cp_crop or processor.detect_letterbox_crop(sysinfo.ffmpeg, sysinfo.ffprobe, src_media)
 
+            hf_raw_words = _hf_raw_words_from_clip(
+                clip.get("words") or [], rel_start, rel_end, time_offset=time_offset
+            )
+            hf_hook = _hf_hook_text(job_cfg, clip.get("hook_text"))
+            hf_events = _hf_events_for_rerender(
+                job_cfg,
+                clip_title=str(clip.get("title") or ""),
+                raw_words=hf_raw_words,
+                duration=clip_dur,
+                hook_text=hf_hook,
+                log_fn=lambda m: self._append_log(proj["id"], m),
+                cancel_event=cancel_event,
+            )
+            hf_words_for_render = hf_raw_words if job_cfg.subs_enabled else []
+            if (
+                hf_events
+                and bool(getattr(job_cfg, "hf_enabled", False))
+                and bool(getattr(job_cfg, "hf_ai_overlays", False))
+                and getattr(job_cfg, "hf_overlay_events", None) is None
+            ):
+                newly_computed["hf_overlay_events"] = hf_events
+
+            def _on_hf_rerender_stat(stat: dict) -> None:
+                try:
+                    cur_proj = self.db.get_project(proj["id"])
+                    cp_cur = (
+                        dict(cur_proj.get("checkpoint") or {})
+                        if isinstance(cur_proj, dict)
+                        else {}
+                    )
+                    hint = stat.get("slow_motion_hint")
+                    cp_cur["slow_motion_hint"] = hint if isinstance(hint, dict) else None
+                    prev_stats = cp_cur.get("hyperframes_stats")
+                    merged_stats = list(prev_stats) if isinstance(prev_stats, list) else []
+                    merged_stats.append(dict(stat))
+                    cp_cur["hyperframes_stats"] = merged_stats[-50:]
+                    self.db.update_project(proj["id"], checkpoint=cp_cur)
+                except Exception:
+                    pass
+
             rendered = render_clips(
                 sysinfo.ffmpeg,
                 src_media,
@@ -2649,6 +2815,15 @@ class JobManager:
                 music_file=getattr(job_cfg, "music_file", None),
                 music_volume=getattr(job_cfg, "music_volume", 0.25),
                 music_fade_out=getattr(job_cfg, "music_fade_out", True),
+                hyperframes_enabled=bool(getattr(job_cfg, "hf_enabled", False)),
+                hyperframes_style=str(getattr(job_cfg, "hf_subtitle_style", "pop") or "pop"),
+                hyperframes_progress_bar=bool(getattr(job_cfg, "hf_progress_bar", False)),
+                hyperframes_words=[hf_words_for_render],
+                hyperframes_events=[hf_events],
+                hyperframes_hooks=[hf_hook],
+                hyperframes_hook_duration=float(getattr(job_cfg, "hook_duration_sec", 3.2) or 3.2),
+                hyperframes_work_dir=work_dir / "hyperframes",
+                on_hyperframes_stats=_on_hf_rerender_stat,
                 on_crop_path=_on_crop,
                 measured_loudness_list=[cached_loudness] if cached_loudness is not None else None,
                 on_measured_loudness=_on_loud,
@@ -2758,7 +2933,15 @@ class JobManager:
         clean_ov = {
             k: v
             for k, v in (overrides or {}).items()
-            if v is not None or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end", "music_file")
+            if v is not None
+            or k in (
+                "subtitle_y_pct",
+                "overlay_image_path",
+                "overlay_start",
+                "overlay_end",
+                "music_file",
+                "hf_overlay_events",
+            )
             or k in RETENTION_KEYS
         }
 

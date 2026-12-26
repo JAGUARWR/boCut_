@@ -99,6 +99,11 @@ const FALLBACK_CONFIG: StudioConfig = {
   hook_size: 64,
   hook_color: "#FFFFFF",
   hook_y: 220,
+  hf_enabled: true,
+  hf_subtitle_style: "pop",
+  hf_ai_overlays: false,
+  hf_progress_bar: false,
+  hf_overlay_events: null,
 };
 
 export default function App() {
@@ -544,6 +549,19 @@ export default function App() {
     }
   };
 
+  const handleDisableProjectHyperframes = async () => {
+    setErrorMsg("");
+    try {
+      if (activeProject) {
+        const res = await api.disableProjectHyperframes(activeProject.id);
+        setActiveProject(res.project);
+      }
+      setConfig((prev) => normalizeStudioConfig({ ...prev, hf_enabled: false }));
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleResumeProject = async (projectId: string, restart = false) => {
     setErrorMsg("");
     const requestId = ++projectRequestRef.current;
@@ -846,6 +864,7 @@ export default function App() {
                 setErrorMsg(e instanceof Error ? e.message : String(e));
               }
             }}
+            onDisableProjectHyperframes={handleDisableProjectHyperframes}
             onClipsRandomized={(updatedClips, batch) => {
               setClips((prev) => {
                 const byId = new Map(updatedClips.map((c) => [c.id, c]));
@@ -940,7 +959,13 @@ export default function App() {
 
       {tab === "settings" && (
         <React.Suspense fallback={loadingPanel}>
-          <SettingsView health={health} onHealthRefresh={refreshHealth} update={updater} />
+          <SettingsView
+            health={health}
+            onHealthRefresh={refreshHealth}
+            update={updater}
+            config={config}
+            onConfigPatch={patchConfig}
+          />
         </React.Suspense>
       )}
 

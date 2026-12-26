@@ -10,10 +10,10 @@
 ; yt-dlp.exe. Полный Setup.exe по-прежнему содержит всё необходимое.
 
 #ifndef AppVersion
-  #define AppVersion "1.8.1"
+  #define AppVersion "1.9.0"
 #endif
 #ifndef AppVersionNumeric
-  #define AppVersionNumeric "1.8.1.0"
+  #define AppVersionNumeric "1.9.0.0"
 #endif
 #ifndef AppSourceDir
   #define AppSourceDir AddBackslash(SourcePath) + "..\dist\boCut Studio"
@@ -31,6 +31,14 @@
 #define WebRoot AddBackslash(AppSourceDir) + "_internal\studio\web\dist\"
 #if !FileExists(WebRoot + "index.html") || !FileExists(WebRoot + ".vite\manifest.json")
   #error "Missing Studio index.html or Vite manifest in the frozen application"
+#endif
+
+; Встроенный HyperFrames runtime обновляется вместе с приложением.
+#ifndef HyperframesDir
+  #define HyperframesDir AddBackslash(SourcePath) + "..\build_hyperframes\tools\hyperframes"
+#endif
+#if !FileExists(AddBackslash(HyperframesDir) + ".bocut_hyperframes.json") || !FileExists(AddBackslash(HyperframesDir) + "node\node.exe")
+  #error "Missing prepared HyperFrames bundle (run scripts/prepare_hyperframes_bundle.py)"
 #endif
 
 [Setup]
@@ -74,6 +82,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 ; Код приложения, Python-зависимости и studio/web/dist — всё, кроме тяжёлых
 ; статических файлов. Исключённые файлы остаются от предыдущей установки.
 Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "_internal\models\*,_internal\bin\ffmpeg.exe,_internal\bin\ffprobe.exe,_internal\bin\deno.exe,*.bin"
+; Встроенный HyperFrames runtime ставится/обновляется у всех пользователей.
+Source: "{#HyperframesDir}\*"; DestDir: "{app}\tools\hyperframes"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 ; Чистим устаревшие файлы ядра и фронтенда, но НЕ трогаем
@@ -89,6 +99,8 @@ Type: filesandordirs; Name: "{app}\_internal\utils"
 Type: files; Name: "{app}\_internal\*.pyd"
 Type: files; Name: "{app}\_internal\*.pyc"
 Type: files; Name: "{app}\*.pyd"
+; Старые версии встроенного HyperFrames удаляем перед копированием новых.
+Type: filesandordirs; Name: "{app}\tools\hyperframes"
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,boCut Studio}"; Flags: nowait postinstall skipifsilent
