@@ -1204,7 +1204,8 @@ def create_app(
         if extra_overrides:
             for k, v in extra_overrides.items():
                 if v is not None or k in (
-                    "subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end", "music_file"
+                    "subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end",
+                    "music_file", "hf_overlay_events",
                 ):
                     ov[k] = v
         return merge_studio_config(base, ov)
@@ -3693,6 +3694,43 @@ def create_app(
 
         threading.Thread(target=_worker, name="vulkan-install", daemon=True).start()
         return {"ok": True, "started": True, **vulkan_status()}
+
+    @app.get("/api/hyperframes/status")
+    def hyperframes_status() -> dict:
+        """Статус локального рантайма моушн-графики HyperFrames."""
+        from core import hyperframes_manager
+
+        return hyperframes_manager.get_status()
+
+    @app.post("/api/hyperframes/install")
+    def hyperframes_install(payload: dict[str, Any] | None = Body(default=None)) -> dict:
+        """Запускает установку портативного Node + HyperFrames в фоне."""
+        from core import hyperframes_manager
+
+        st = hyperframes_manager.get_status()
+        if st.get("installing"):
+            return {"ok": True, "already_running": True, **st}
+        force = bool(payload.get("force")) if isinstance(payload, dict) else False
+        if st.get("ready") and not force:
+            return {"ok": True, "already_ready": True, **st}
+        return hyperframes_manager.start_install(force=force)
+
+    @app.post("/api/hyperframes/cancel")
+    def hyperframes_cancel() -> dict:
+        """Отменяет текущую установку модуля моушн-графики."""
+        from core import hyperframes_manager
+
+        return {"ok": True, **hyperframes_manager.cancel_install()}
+
+    @app.delete("/api/hyperframes")
+    def hyperframes_remove() -> dict:
+        """Удаляет установленный рантайм HyperFrames."""
+        from core import hyperframes_manager
+
+        try:
+            return hyperframes_manager.remove_hyperframes()
+        except hyperframes_manager.HyperframesError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     # ------------------------------------------------------ horizontal editor
     @app.post("/api/horizontal/source", status_code=202)
