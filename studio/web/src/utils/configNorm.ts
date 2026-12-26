@@ -127,7 +127,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   hook_duration_sec: 3.5,
   hook_max_width_pct: 84,
   hook_uppercase: false,
-  hf_enabled: false,
+  hf_enabled: true,
   hf_subtitle_style: "pop",
   hf_ai_overlays: false,
   hf_progress_bar: false,
@@ -487,7 +487,7 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     hook_outline_width: Math.max(0, Math.min(8, Math.round(safeNum(merged.hook_outline_width, 3)))),
     hook_duration_sec: Math.max(1.5, Math.min(10, safeNum(merged.hook_duration_sec, 3.5))),
     hook_max_width_pct: Math.max(50, Math.min(96, Math.round(safeNum(merged.hook_max_width_pct, 84)))),
-    hf_enabled: merged.hf_enabled === true,
+    hf_enabled: merged.hf_enabled !== false,
     hf_subtitle_style: (["pop", "neon", "plate"] as const).includes(
       String(merged.hf_subtitle_style) as "pop" | "neon" | "plate"
     )

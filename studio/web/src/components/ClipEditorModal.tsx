@@ -656,6 +656,10 @@ export const ClipEditorModal: React.FC<Props> = ({
     : Array.isArray(safeGlobal.hf_overlay_events)
       ? safeGlobal.hf_overlay_events
       : [];
+  const hfEnabledForClip =
+    overrides.hf_enabled !== undefined
+      ? Boolean(overrides.hf_enabled)
+      : safeGlobal.hf_enabled !== false;
   const subtitleLabelState = (enabled: boolean) => (enabled ? " · вкл" : " · выкл");
 
   return (
@@ -823,6 +827,24 @@ export const ClipEditorModal: React.FC<Props> = ({
                     );
                   })}
                 </div>
+
+                <label className="flex items-center gap-2 text-[12.5px] text-[#D4D4D8] cursor-pointer px-0.5">
+                  <input
+                    type="checkbox"
+                    checked={hfEnabledForClip}
+                    onChange={(e) =>
+                      setOverrides((prev) => ({ ...prev, hf_enabled: e.target.checked }))
+                    }
+                    className="rounded accent-[#E4E4E7]"
+                    data-testid="clip-hf-enabled-toggle"
+                  />
+                  <span>
+                    Моушн-графика (HyperFrames) для этого клипа
+                    <span className="ml-1.5 text-[#71717A]">
+                      {hfEnabledForClip ? "· вкл" : "· выкл (останутся классические субтитры)"}
+                    </span>
+                  </span>
+                </label>
 
                 <div className="space-y-3">
                   {activeTab === "text" && (

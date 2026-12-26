@@ -1,5 +1,5 @@
-import React from "react";
-import { Download, Loader2 } from "lucide-react";
+import React, { useState } from "react";
+import { Download, Loader2, Lightbulb } from "lucide-react";
 import type { StudioConfig } from "../types";
 import { useHyperframesStatus } from "../hooks/useHyperframesStatus";
 
@@ -16,7 +16,17 @@ const STYLE_OPTIONS: Array<{ id: "pop" | "neon" | "plate"; label: string }> = [
   { id: "plate", label: "Подложка-плашка — плавная подсветка слова" },
 ];
 
-/** Переключатель моушн-графики HyperFrames + стиль и опции (общий для Мастера, сайдбара и редактора). */
+const WEAK_PC_DISMISS_KEY = "bocut_hf_weak_pc_dismissed_v1";
+
+function readDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(WEAK_PC_DISMISS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Переключатель моушн-графики HyperFrames + стиль и опции (общий для Мастера, сайдбара, Настроек и редактора). */
 export const HyperframesControls: React.FC<Props> = ({
   value,
   fallback,
@@ -25,10 +35,11 @@ export const HyperframesControls: React.FC<Props> = ({
 }) => {
   const ctrl = useHyperframesStatus();
   const status = ctrl.status;
+  const [weakDismissed, setWeakDismissed] = useState(readDismissed);
   const get = <K extends keyof StudioConfig>(k: K, def: StudioConfig[K]): StudioConfig[K] =>
     (value[k] !== undefined ? value[k] : fallback?.[k] !== undefined ? fallback[k] : def) as StudioConfig[K];
 
-  const enabled = Boolean(get("hf_enabled", false));
+  const enabled = Boolean(get("hf_enabled", true));
   const style = String(get("hf_subtitle_style", "pop"));
   const aiOverlays = Boolean(get("hf_ai_overlays", false));
   const progressBar = Boolean(get("hf_progress_bar", false));
@@ -43,11 +54,41 @@ export const HyperframesControls: React.FC<Props> = ({
   const errorText = ctrl.error || String(status?.error || "");
   const browserName = String(status?.browser_name || status?.browser?.name || "браузер");
   const nodeVersion = String(status?.node_version || status?.node?.version || "");
-  const statusLine = ready
-    ? `Готово: ${browserName}${nodeVersion ? ` · Node v${nodeVersion.replace(/^v/i, "")}` : ""}`
-    : installed
-      ? "Модуль установлен, но не найден браузер (Edge/Chrome) — переустановите модуль"
-      : "Модуль не установлен — студия продолжит работать как раньше, без моушн-графики";
+  const hfVersion = String(status?.hyperframes_version || "");
+  const runtimeSource = String(status?.runtime_source || "");
+  const bundledReady =
+    ready &&
+    (runtimeSource === "bundled" ||
+      Boolean(status?.bundled && runtimeSource !== "user" && runtimeSource !== "env"));
+  const bundledAvailable = Boolean(status?.bundled_available || bundledReady);
+  const statusLine = bundledReady
+    ? `Встроен и готов: ${
+        hfVersion ? `HyperFrames ${hfVersion} · ` : ""
+      }${browserName}${nodeVersion ? ` · Node v${nodeVersion.replace(/^v/i, "")}` : ""}`
+    : ready
+      ? `Готово: ${browserName}${nodeVersion ? ` · Node v${nodeVersion.replace(/^v/i, "")}` : ""}`
+      : installed
+        ? "Модуль установлен, но не найден браузер (Edge/Chrome) — восстановите модуль"
+        : "Модуль не установлен — студия продолжит работать как раньше, без моушн-графики";
+
+  const adviceRaw = status?.performance_advice;
+  const advice = adviceRaw && typeof adviceRaw === "object" ? adviceRaw : null;
+  const weakPc = advice?.status === "weak_pc" || advice?.weak === true;
+  const adviceText =
+    advice?.reason ||
+    advice?.message ||
+    (typeof adviceRaw === "string" ? adviceRaw : "");
+  const dismissWeakHint = () => {
+    setWeakDismissed(true);
+    try {
+      window.localStorage.setItem(WEAK_PC_DISMISS_KEY, "1");
+    } catch {
+      /* ignore storage restrictions */
+    }
+  };
+  const installLabel = installed || bundledAvailable
+    ? "Восстановить модуль моушн-графики"
+    : "Установить модуль моушн-графики";
 
   return (
     <div
@@ -63,6 +104,7 @@ export const HyperframesControls: React.FC<Props> = ({
             checked={enabled}
             onChange={(e) => onChange({ hf_enabled: e.target.checked })}
             className="mt-0.5 rounded accent-[#E4E4E7]"
+            data-testid="hf-enabled-toggle"
           />
           <span className="min-w-0">
             <span className={`block font-medium text-[#F4F4F5] ${compact ? "text-[12.5px]" : "text-[13px]"}`}>
@@ -80,10 +122,10 @@ export const HyperframesControls: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => void ctrl.install(installed)}
-            className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[12px] font-semibold inline-flex items-center gap-1.5 max-w-[170px] text-left leading-tight"
+            className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[12px] font-semibold inline-flex items-center gap-1.5 max-w-[190px] text-left leading-tight"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>{installed ? "Переустановить модуль" : "Установить модуль моушн-графики"}</span>
+            <span>{installLabel}</span>
           </button>
         )}
         {loading && (
@@ -122,6 +164,34 @@ export const HyperframesControls: React.FC<Props> = ({
 
       {errorText && !installing && (
         <div className="text-[12px] text-[#E8A0A0] break-words">{errorText}</div>
+      )}
+
+      {enabled && weakPc && !weakDismissed && adviceText && (
+        <div
+          data-testid="hf-weak-pc-hint"
+          className="rounded-lg bg-[#18181B] border border-amber-400/25 px-2.5 py-2 space-y-1.5"
+        >
+          <div className="flex items-start gap-1.5 text-[12px] text-[#E4E4E7] leading-snug">
+            <Lightbulb className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-300" />
+            <span>{adviceText}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onChange({ hf_enabled: false })}
+              className="px-2 py-1 rounded-md bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[11.5px] font-semibold"
+            >
+              Отключить для ускорения
+            </button>
+            <button
+              type="button"
+              onClick={dismissWeakHint}
+              className="px-2 py-1 rounded-md bg-transparent hover:bg-[#222226] border border-white/[0.1] text-[#D4D4D8] text-[11.5px]"
+            >
+              Оставить
+            </button>
+          </div>
+        </div>
       )}
 
       {enabled && (

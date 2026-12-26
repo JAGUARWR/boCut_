@@ -710,6 +710,11 @@ export const api = {
     req<HyperframesStatus>("/api/hyperframes/cancel", { method: "POST" }),
   hyperframesRemove: () =>
     req<HyperframesStatus>("/api/hyperframes", { method: "DELETE" }),
+  disableProjectHyperframes: (projectId: string) =>
+    req<{ ok: boolean; project: Project }>(
+      `/api/projects/${encodeURIComponent(projectId)}/hyperframes/disable`,
+      { method: "POST" }
+    ),
   downloaderProbe: (url: string) =>
     req<DownloaderProbeResult>("/api/downloader/probe", {
       method: "POST",

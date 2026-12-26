@@ -96,6 +96,7 @@ interface Props {
   onBatchRerender?: (projectId: string, clipIds: string[] | null, overrides: Partial<StudioConfig>) => Promise<void>;
   onCancelBatchRerender?: (projectId: string) => Promise<void>;
   onClipsRandomized?: (clips: Clip[], batch?: BatchRerenderStatus | null) => void;
+  onDisableProjectHyperframes?: () => Promise<void> | void;
 }
 
 const STAGES = ["Загрузка", "Речь", "Моменты", "Рендер"];
@@ -194,6 +195,7 @@ export const ClipsGrid: React.FC<Props> = ({
   onBatchRerender,
   onCancelBatchRerender,
   onClipsRandomized,
+  onDisableProjectHyperframes,
 }) => {
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const selectedPreset = presets.find((p) => p.id === selectedPresetId) || null;
@@ -625,6 +627,29 @@ export const ClipsGrid: React.FC<Props> = ({
           logs={logs}
           compact
         />
+
+        {project?.slow_motion_hint?.message &&
+          config.hf_enabled !== false &&
+          project.config?.hf_enabled !== false && (
+            <div
+              data-testid="hf-slow-motion-hint"
+              className="rounded-xl bg-[#18181B] border border-amber-400/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+            >
+              <div className="text-[13px] text-[#FCD34D] leading-snug min-w-0 flex-1">
+                {project.slow_motion_hint.message}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onDisableProjectHyperframes) void onDisableProjectHyperframes();
+                  else onConfigChange({ hf_enabled: false });
+                }}
+                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[12.5px] font-semibold"
+              >
+                Отключить моушн-графику
+              </button>
+            </div>
+          )}
 
         {/* Active Task Card (Linear / Raycast style) */}
         {project && (

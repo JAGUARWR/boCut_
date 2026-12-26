@@ -1,16 +1,22 @@
 import React, { useEffect, useRef } from "react";
 import { CheckCircle2, Download, Film, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import type { StudioConfig } from "../types";
 import { useHyperframesStatus } from "../hooks/useHyperframesStatus";
+import { HyperframesControls } from "./HyperframesControls";
 
 interface Props {
   onChanged?: () => Promise<void> | void;
+  config?: StudioConfig;
+  onConfigPatch?: (patch: Partial<StudioConfig>) => void;
 }
 
 /**
  * Карточка «Моушн-графика (HyperFrames)» в Настройках:
- * статус рантайма, найденный системный Edge/Chrome, версия Node и установка/удаление.
+ * статус рантайма (встроенный/пользовательский), браузер, версия Node/HF,
+ * переключатель для проектов и ручная установка/восстановление только при
+ * отсутствующем или повреждённом рантайме.
  */
-export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
+export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPatch }) => {
   const ctrl = useHyperframesStatus();
   const prevInstalling = useRef(false);
   const status = ctrl.status;
@@ -40,6 +46,20 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
   const browserSource = String(status?.browser_source || status?.browser?.source || "");
   const hfVersion = String(status?.hyperframes_version || "");
   const installDir = String(status?.install_dir || "");
+  const runtimeSource = String(status?.runtime_source || "");
+  const bundledReady =
+    ready &&
+    (runtimeSource === "bundled" ||
+      Boolean(status?.bundled && runtimeSource !== "user" && runtimeSource !== "env"));
+  const bundledAvailable = Boolean(status?.bundled_available || bundledReady);
+  const installLabel =
+    installed || bundledAvailable
+      ? "Восстановить модуль моушн-графики"
+      : "Установить модуль моушн-графики";
+  const adviceRaw = status?.performance_advice;
+  const advice = adviceRaw && typeof adviceRaw === "object" ? adviceRaw : null;
+  const adviceText =
+    advice?.reason || advice?.message || (typeof adviceRaw === "string" ? adviceRaw : "");
 
   const handleInstall = async (force: boolean) => {
     await ctrl.install(force);
@@ -63,8 +83,8 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
           </h2>
           <p className="text-[13px] text-[#A1A1AA] mt-1 leading-snug">
             Кинетические субтитры, анимированный хук, прогресс-бар и AI-плашки рендерятся
-            прозрачным оверлеем и накладываются на видео FFmpeg. Системный Microsoft Edge
-            (или Chrome) используется без скачивания браузера.
+            прозрачным оверлеем и накладываются на видео FFmpeg. Встроенный модуль уже
+            готов к работе и использует системный Microsoft Edge (или Chrome).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -76,7 +96,7 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
             >
               Отменить установку
             </button>
-          ) : (
+          ) : !ready ? (
             <button
               type="button"
               onClick={() => void handleInstall(installed)}
@@ -85,15 +105,25 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
             >
               {ctrl.loading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : installed ? (
+              ) : installed || bundledAvailable ? (
                 <RefreshCw className="w-3.5 h-3.5" />
               ) : (
                 <Download className="w-3.5 h-3.5" />
               )}
-              {installed ? "Переустановить" : "Установить модуль моушн-графики"}
+              {installLabel}
             </button>
-          )}
-          {installed && !installing && (
+          ) : !bundledReady ? (
+            <button
+              type="button"
+              onClick={() => void handleInstall(true)}
+              className="px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+              disabled={ctrl.loading}
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Переустановить
+            </button>
+          ) : null}
+          {installed && ready && !installing && !bundledReady && runtimeSource !== "bundled" && (
             <button
               type="button"
               onClick={() => void handleRemove()}
@@ -107,7 +137,7 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
           {ready && !installing && (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#18181B] border border-white/[0.12] text-[13px] text-[#F3F4F6]">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              Готово
+              {bundledReady ? "Встроен и готов" : "Готово"}
             </span>
           )}
         </div>
@@ -118,8 +148,10 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
           <span className="text-[#71717A]">Статус: </span>
           {installed
             ? ready
-              ? "модуль установлен и готов"
-              : "модуль установлен, но браузер не найден"
+              ? bundledReady
+                ? "встроен и готов"
+                : "установлен и готов"
+              : "установлен, но браузер не найден"
             : installing
               ? "установка…"
               : "не установлен"}
@@ -157,6 +189,19 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
         )}
       </div>
 
+      {adviceText && (
+        <div
+          className={`text-[12.5px] leading-snug rounded-lg px-2.5 py-1.5 border ${
+            advice?.status === "weak_pc" || advice?.weak
+              ? "text-[#FCD34D] bg-amber-500/[0.06] border-amber-400/20"
+              : "text-[#A1A1AA] bg-[#09090B] border-white/[0.06]"
+          }`}
+          data-testid="hf-performance-advice"
+        >
+          {adviceText}
+        </div>
+      )}
+
       {installing && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[13px] text-[#A1A1AA]">
@@ -185,6 +230,17 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged }) => {
               Повторить
             </button>
           )}
+        </div>
+      )}
+
+      {config && onConfigPatch && (
+        <div className="pt-1 border-t border-white/[0.06]">
+          <HyperframesControls
+            compact
+            value={config}
+            fallback={config}
+            onChange={onConfigPatch}
+          />
         </div>
       )}
     </section>
