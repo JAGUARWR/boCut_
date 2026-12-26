@@ -24,6 +24,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+# GitHub Actions на Windows запускает python без -X utf8 (stdout cp1252),
+# поэтому русские сообщения логов не должны ронять подготовку бандла.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 from core import hyperframes_manager as hf  # noqa: E402
 from core import runtime  # noqa: E402
 
