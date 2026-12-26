@@ -1,10 +1,13 @@
-"""Менеджер локального рантайма HyperFrames без раздувания установщика boCut.
+"""Менеджер локального рантайма HyperFrames boCut Studio.
 
-Установка идёт в writable-каталог:
-- в dev-режиме: <repo>/tools/hyperframes;
-- в установленной/frozen-версии: USER_DATA_DIR/tools/hyperframes;
-- при явном STORAGE_ROOT в dev: STORAGE_ROOT/tools/hyperframes;
-- override для тестов/администратора: BOCUT_HYPERFRAMES_DIR.
+Пути строго разделены:
+- встроенный (read-only) рантайм: <app_dir>/tools/hyperframes — находится
+  автоматически из коробки, в установке лежит в Program Files / папке установки;
+- пользовательский override-рантайм: USER_DATA_DIR/tools/hyperframes — имеет
+  приоритет, если пользователь переустановил/восстановил модуль вручную;
+- BOCUT_HYPERFRAMES_DIR — явный override для тестов/администратора;
+- кэши, временные профили браузера и npm-кэш: всегда только
+  USER_DATA_DIR/cache/hyperframes (никогда не пишем в Program Files).
 
 Системный Microsoft Edge (затем Chrome) используется первым и не требует
 скачивания браузера. Chrome-headless-shell скачивается только как fallback.
@@ -22,6 +25,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -44,6 +48,7 @@ CHROME_FOR_TESTING_URL = (
 MANIFEST_NAME = ".bocut_hyperframes.json"
 
 _INSTALL_LOCK = threading.Lock()
+_START_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
 _ACTIVE_CANCEL_LOCK = threading.Lock()
 _ACTIVE_CANCEL: threading.Event | None = None
@@ -75,22 +80,95 @@ class HyperframesRenderError(HyperframesError):
     """Ошибка рендера прозрачного оверлея HyperFrames."""
 
 
-def install_root() -> Path:
-    """Writable-каталог рантайма HyperFrames с учётом STORAGE_ROOT/frozen."""
-    override = runtime.clean_path_str(os.environ.get("BOCUT_HYPERFRAMES_DIR"))
-    if override:
-        return Path(override).expanduser()
-    if runtime.is_frozen() or runtime.is_installed():
-        return runtime.user_data_dir() / "tools" / "hyperframes"
-    if os.environ.get("STORAGE_ROOT"):
-        from core import paths
+class HyperframesTimeoutError(HyperframesError):
+    """Операция HyperFrames не уложилась в отведённый таймаут."""
 
-        return Path(paths.STORAGE_ROOT) / "tools" / "hyperframes"
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+    except OSError:
+        return os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+
+def bundled_runtime_root() -> Path:
+    """Встроенный read-only рантайм HyperFrames: <app_dir>/tools/hyperframes."""
     return runtime.app_dir() / "tools" / "hyperframes"
 
 
+def _user_runtime_dir() -> Path:
+    return runtime.user_data_dir() / "tools" / "hyperframes"
+
+
+def install_root() -> Path:
+    """Writable-каталог пользовательской установки/переустановки HyperFrames.
+
+    Встроенный бандл сюда не входит и не перезаписывается: при наличии
+    валидного пользовательского рантайма он имеет приоритет над встроенным.
+    """
+    override = runtime.clean_path_str(os.environ.get("BOCUT_HYPERFRAMES_DIR"))
+    if override:
+        return Path(override).expanduser()
+    return _user_runtime_dir()
+
+
+def cache_root() -> Path:
+    """Writable-каталог кэшей/временных файлов HyperFrames (вне Program Files)."""
+    return runtime.user_data_dir() / "cache" / "hyperframes"
+
+
+def _runtime_candidates() -> list[tuple[Path, str]]:
+    out: list[tuple[Path, str]] = []
+    override = runtime.clean_path_str(os.environ.get("BOCUT_HYPERFRAMES_DIR"))
+    if override:
+        out.append((Path(override).expanduser(), "env"))
+    user_dir = _user_runtime_dir()
+    if not any(_same_path(user_dir, p) for p, _src in out):
+        out.append((user_dir, "user"))
+    bundled = bundled_runtime_root()
+    if not any(_same_path(bundled, p) for p, _src in out):
+        out.append((bundled, "bundled"))
+    return out
+
+
+def _source_for_path(target: Path) -> str:
+    for cand, source in _runtime_candidates():
+        if _same_path(cand, target):
+            return source
+    return "custom"
+
+
+def _effective_root(root: Path | None) -> Path:
+    return Path(root) if root is not None else active_runtime_root()
+
+
+def _is_installed_at(target: Path) -> bool:
+    try:
+        return bool(
+            (target / "node" / "node.exe").is_file()
+            and _resolve_cli_entry(target) is not None
+        )
+    except OSError:
+        return False
+
+
+def resolve_runtime(root: Path | None = None) -> tuple[Path, str]:
+    """Возвращает активный рантайм и его источник: user > bundled."""
+    if root is not None:
+        target = Path(root)
+        return target, _source_for_path(target)
+    for cand, source in _runtime_candidates():
+        if _is_installed_at(cand):
+            return cand, source
+    return install_root(), "none"
+
+
+def active_runtime_root() -> Path:
+    return resolve_runtime()[0]
+
+
 def _manifest_path(root: Path | None = None) -> Path:
-    return (root or install_root()) / MANIFEST_NAME
+    return _effective_root(root) / MANIFEST_NAME
 
 
 def _read_manifest(root: Path | None = None) -> dict[str, Any]:
@@ -103,16 +181,31 @@ def _read_manifest(root: Path | None = None) -> dict[str, Any]:
 
 
 def _node_exe(root: Path | None = None) -> Path:
-    root = root or install_root()
-    return root / "node" / "node.exe"
+    return _effective_root(root) / "node" / "node.exe"
 
 
 def _runtime_dir(root: Path | None = None) -> Path:
-    return (root or install_root()) / "runtime"
+    return _effective_root(root) / "runtime"
 
 
 def _package_dir(root: Path | None = None) -> Path:
     return _runtime_dir(root) / "node_modules" / HYPERFRAMES_PACKAGE
+
+
+def find_gsap_bundle(root: Path | None = None) -> Path | None:
+    """Локальный GSAP из состава пакета HyperFrames (без CDN)."""
+    vendor = _package_dir(root) / "dist" / "vendor" / "npm"
+    preferred = vendor / "gsap@3.14.2" / "dist" / "gsap.min.js"
+    try:
+        if preferred.is_file():
+            return preferred
+        candidates = sorted(vendor.glob("gsap@*/dist/gsap.min.js"))
+        for cand in reversed(candidates):
+            if cand.is_file():
+                return cand
+    except OSError:
+        return None
+    return None
 
 
 def _resolve_cli_entry(root: Path | None = None) -> Path | None:
@@ -311,8 +404,8 @@ def find_system_browser(candidate_paths: list[Path | str] | None = None) -> dict
 
 
 def find_fallback_browser(root: Path | None = None) -> dict[str, Any] | None:
-    """Ищет ранее скачанный chrome-headless-shell внутри install_root/browser."""
-    base = (root or install_root()) / "browser"
+    """Ищет ранее скачанный chrome-headless-shell внутри <root>/browser."""
+    base = _effective_root(root) / "browser"
     if not base.is_dir():
         return None
     try:
@@ -343,13 +436,14 @@ def resolve_browser(root: Path | None = None, *, candidate_paths: list[Path | st
 
 
 def is_installed(root: Path | None = None) -> bool:
-    target = root or install_root()
-    return bool(_node_exe(target).is_file() and _resolve_cli_entry(target) is not None)
+    if root is None:
+        return resolve_runtime()[1] != "none"
+    return _is_installed_at(Path(root))
 
 
 def is_ready(root: Path | None = None) -> bool:
-    target = root or install_root()
-    return bool(is_installed(target) and resolve_browser(target) is not None)
+    target = Path(root) if root is not None else active_runtime_root()
+    return bool(_is_installed_at(target) and resolve_browser(target) is not None)
 
 
 def get_state() -> dict[str, Any]:
@@ -376,17 +470,106 @@ def _reset_state(*, installing: bool = False, stage: str = "") -> None:
         )
 
 
+def build_performance_advice(profile: Any = None) -> dict[str, Any]:
+    """Оценка производительности ПК для моушн-графики (до рендера)."""
+    cores = 0
+    ram_gb = 0.0
+    encoders: list[str] = []
+    hw_name = ""
+    try:
+        if profile is None:
+            from core import hardware
+
+            profile = hardware.detect_hardware()
+        cores = int(
+            getattr(profile, "cpu_physical_cores", 0)
+            or getattr(profile, "cpu_logical_cores", 0)
+            or 0
+        )
+        if cores <= 0:
+            cores = int(getattr(profile, "cpu_logical_cores", 0) or 0)
+        ram_gb = float(getattr(profile, "ram_total_gb", 0.0) or 0.0)
+        encoders = list(getattr(profile, "encoders", []) or [])
+        hw_name = str(getattr(profile, "gpu_name", "") or "")
+        has_hw_encoder = any(
+            enc in encoders for enc in ("h264_nvenc", "h264_qsv", "h264_amf")
+        ) or bool(getattr(profile, "best_hardware_encoder", lambda: None)())
+    except Exception:
+        has_hw_encoder = False
+    details = {
+        "cpu_cores": cores,
+        "ram_gb": round(ram_gb, 1),
+        "has_hardware_encoder": bool(has_hw_encoder),
+        "encoders": encoders,
+        "gpu_name": hw_name,
+    }
+    weak = bool(
+        (cores > 0 and cores <= 4)
+        or (ram_gb > 0 and ram_gb <= 8.0)
+        or not has_hw_encoder
+    )
+    if weak:
+        reasons: list[str] = []
+        if cores > 0 and cores <= 4:
+            word = "ядро" if cores == 1 else "ядра" if cores in (2, 3, 4) else "ядер"
+            reasons.append(f"{cores} {word}")
+        if ram_gb > 0 and ram_gb <= 8.0:
+            reasons.append(f"{ram_gb:.0f} ГБ RAM")
+        if not has_hw_encoder:
+            reasons.append("без GPU-кодирования")
+        reason = (
+            f"На вашем ПК ({', '.join(reasons)}) моушн-графика может заметно "
+            "замедлять рендер. При желании её можно отключить — останутся "
+            "быстрые классические субтитры"
+        )
+        return {
+            "status": "weak_pc",
+            "weak": True,
+            "reason": reason,
+            "message": reason,
+            "details": details,
+            **details,
+        }
+    reason = "ПК подходит для моушн-графики"
+    return {
+        "status": "ok",
+        "weak": False,
+        "reason": reason,
+        "message": reason,
+        "details": details,
+        **details,
+    }
+
+
 def get_status(root: Path | None = None) -> dict[str, Any]:
     """Статус рантайма для UI/API; не скачивает файлы и не требует сети."""
-    target = root or install_root()
+    if root is None:
+        target, source = resolve_runtime()
+    else:
+        target = Path(root)
+        source = _source_for_path(target)
     state = get_state()
     node_portable = _portable_node_info(target)
     system_node = detect_system_node()
     browser = resolve_browser(target)
-    installed = is_installed(target)
+    installed = _is_installed_at(target)
     cli = _resolve_cli_entry(target) if installed else None
     hf_version = _hyperframes_version(target) if installed else ""
     node_info = node_portable or system_node
+    bundled_dir = bundled_runtime_root()
+    bundled_available = _is_installed_at(bundled_dir)
+    try:
+        advice = build_performance_advice()
+    except Exception:
+        advice = {
+            "status": "ok",
+            "weak": False,
+            "reason": "",
+            "message": "",
+            "cpu_cores": 0,
+            "ram_gb": 0.0,
+            "has_hardware_encoder": False,
+        }
     return {
         "installed": installed,
         "ready": bool(installed and browser is not None),
@@ -397,6 +580,12 @@ def get_status(root: Path | None = None) -> dict[str, Any]:
         "cancelled": bool(state.get("cancelled")),
         "finished": bool(state.get("finished")),
         "install_dir": str(target),
+        "runtime_source": source if installed else "none",
+        "bundled": bool(installed and source == "bundled"),
+        "bundled_available": bool(bundled_available),
+        "bundled_dir": str(bundled_dir),
+        "user_install_dir": str(install_root()),
+        "cache_dir": str(cache_root()),
         "node": node_info,
         "node_version": str(node_info.get("version") or "") if node_info else "",
         "system_node": system_node,
@@ -410,6 +599,7 @@ def get_status(root: Path | None = None) -> dict[str, Any]:
         "browser_source": str(browser["source"]) if browser else "",
         "using_system_browser": bool(browser and browser.get("source") in ("system", "env")),
         "package": f"{HYPERFRAMES_PACKAGE}@{HYPERFRAMES_VERSION}",
+        "performance_advice": advice,
     }
 
 
@@ -608,7 +798,9 @@ def _run_cancellable(
                     proc.wait(timeout=3.0)
                 except Exception:
                     pass
-                raise HyperframesError(f"Превышен таймаут операции HyperFrames ({timeout:.0f} с)")
+                raise HyperframesTimeoutError(
+                    f"Превышен таймаут операции HyperFrames ({timeout:.0f} с)"
+                )
             time.sleep(0.1)
         proc.wait(timeout=3.0)
         reader.join(timeout=2.0)
@@ -883,11 +1075,16 @@ def install_hyperframes(
 
 
 def start_install(*, force: bool = False) -> dict[str, Any]:
-    """Запускает установку в фоне и сразу возвращает статус (для API/UI)."""
-    state = get_state()
-    if state.get("installing"):
-        return {"ok": True, "already_running": True, **get_status()}
-    _reset_state(installing=True, stage="Запуск установки…")
+    """Запускает установку в фоне и сразу возвращает статус (для API/UI).
+
+    Проверка и выставление installing атомарны под _START_LOCK, чтобы два
+    одновременных HTTP-запроса не запустили две установки.
+    """
+    with _START_LOCK:
+        state = get_state()
+        if state.get("installing"):
+            return {"ok": True, "already_running": True, **get_status()}
+        _reset_state(installing=True, stage="Запуск установки…")
 
     def _worker() -> None:
         try:
@@ -912,17 +1109,19 @@ def cancel_install() -> dict[str, Any]:
 
 
 def remove_hyperframes(root: Path | str | None = None) -> dict[str, Any]:
-    """Удаляет установленный рантайм HyperFrames (только свой каталог установки)."""
+    """Удаляет пользовательский рантайм HyperFrames, не трогая встроенный бандл."""
     if get_state().get("installing"):
         raise HyperframesError("Дождитесь завершения установки или отмените её")
     target = Path(root) if root is not None else install_root()
+    if root is None and runtime.is_frozen() and _same_path(target, bundled_runtime_root()):
+        return {"ok": True, "removed": False, **get_status()}
     if not target.exists():
-        return {"ok": True, "removed": False, **get_status(target)}
+        return {"ok": True, "removed": False, **get_status()}
     _rmtree_quiet(target)
     removed = not target.exists()
     if removed:
         _set_state(installing=False, progress_pct=0.0, stage="", error="", finished=False, cancelled=False)
-    return {"ok": removed, "removed": removed, **get_status(target)}
+    return {"ok": removed, "removed": removed, **get_status()}
 
 
 def _find_binary(name: str) -> Path | None:
@@ -934,6 +1133,63 @@ def _find_binary(name: str) -> Path | None:
                 return cand
     found = shutil.which(name)
     return Path(found) if found else None
+
+
+def _kill_processes_for_markers(markers: list[str]) -> int:
+    """Добивает осиротевшие node/msedge/chrome/ffmpeg, привязанные к нашему tmp."""
+    norm = [str(m).lower() for m in markers if str(m or "").strip()]
+    if not norm:
+        return 0
+    try:
+        import psutil
+    except Exception:
+        return 0
+    allowed = {
+        "node.exe",
+        "msedge.exe",
+        "chrome.exe",
+        "chrome-headless-shell.exe",
+        "ffmpeg.exe",
+        "ffprobe.exe",
+    }
+    current = os.getpid()
+    killed = 0
+    try:
+        proc_iter = psutil.process_iter(["pid", "name", "cmdline"])
+    except Exception:
+        return 0
+    for proc in proc_iter:
+        try:
+            pid = int(proc.info.get("pid") or 0)
+            if not pid or pid == current:
+                continue
+            name = str(proc.info.get("name") or "").lower()
+            if os.name == "nt" and name not in allowed:
+                continue
+            cmdline = " ".join(str(x) for x in (proc.info.get("cmdline") or []))
+            if not cmdline:
+                continue
+            low = cmdline.lower()
+            if any(marker in low for marker in norm):
+                runtime.kill_process_tree(pid)
+                killed += 1
+        except Exception:
+            continue
+    return killed
+
+
+def _rmtree_with_retries(path: Path, attempts: int = 6) -> None:
+    for attempt in range(attempts):
+        if not path.exists():
+            return
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError:
+            _clear_readonly(path)
+            if attempt + 1 < attempts:
+                time.sleep(0.15 * (attempt + 1))
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def render_project(
@@ -948,9 +1204,17 @@ def render_project(
     timeout: float = 600.0,
     root: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Рендерит HyperFrames-проект в прозрачный WebM (VP9 + alpha)."""
-    target = Path(root) if root is not None else install_root()
-    if not is_installed(target):
+    """Рендерит HyperFrames-проект в прозрачный WebM (VP9 + alpha).
+
+    Встроенный рантайм может быть read-only (Program Files): все кэши,
+    npm-кэш и временные профили браузера направляются в cache_root()
+    (USER_DATA_DIR/cache/hyperframes), а не в каталог рантайма.
+    """
+    if root is None:
+        target, _source = resolve_runtime()
+    else:
+        target = Path(root)
+    if not _is_installed_at(target):
         raise HyperframesNotInstalledError("Модуль моушн-графики HyperFrames не установлен")
     browser = resolve_browser(target)
     if browser is None:
@@ -961,13 +1225,16 @@ def render_project(
     cli = _resolve_cli_entry(target)
     if cli is None:
         raise HyperframesNotInstalledError("CLI HyperFrames не найден — переустановите модуль")
-    ffmpeg_path = Path(ffmpeg) if ffmpeg else _find_binary("ffmpeg")
+    ffmpeg_path = Path(ffmpeg).expanduser().resolve() if ffmpeg else _find_binary("ffmpeg")
     if ffmpeg_path is None or not ffmpeg_path.is_file():
         raise HyperframesRenderError("FFmpeg не найден для рендера HyperFrames")
-    ffprobe_path = Path(ffprobe) if ffprobe else None
+    ffmpeg_path = ffmpeg_path.resolve()
+    ffprobe_path = Path(ffprobe).expanduser().resolve() if ffprobe else None
     if ffprobe_path is None:
         sibling = ffmpeg_path.with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
         ffprobe_path = sibling if sibling.is_file() else _find_binary("ffprobe")
+    if ffprobe_path is not None:
+        ffprobe_path = ffprobe_path.resolve()
     project = Path(project_dir).resolve()
     output = Path(output_path).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -975,17 +1242,24 @@ def render_project(
         output.unlink(missing_ok=True)
     except OSError:
         pass
-    cache_dir = target / "cache"
+    cache_dir = cache_root()
     cache_dir.mkdir(parents=True, exist_ok=True)
+    render_tmp = cache_dir / "tmp" / f"render_{os.getpid()}_{uuid.uuid4().hex[:10]}"
+    render_tmp.mkdir(parents=True, exist_ok=True)
     clean = runtime.clean_subprocess_env()
     ff_dir = ffmpeg_path.parent
+    local_app = render_tmp / "localappdata"
     env_extra: dict[str, str] = {
         "PATH": os.pathsep.join([str(node_exe.parent), str(ff_dir), clean.get("PATH", "")]),
         "HYPERFRAMES_BROWSER_PATH": str(browser["path"]),
         "HYPERFRAMES_FFMPEG_PATH": str(ffmpeg_path),
         "HYPERFRAMES_CACHE_DIR": str(cache_dir),
         "HYPERFRAMES_EXTRACT_CACHE_DIR": str(cache_dir / "extract"),
-        "NPM_CONFIG_CACHE": str(target / "npm-cache"),
+        "NPM_CONFIG_CACHE": str(cache_dir / "npm-cache"),
+        "TMP": str(render_tmp),
+        "TEMP": str(render_tmp),
+        "TMPDIR": str(render_tmp),
+        "LOCALAPPDATA": str(local_app),
         "NO_COLOR": "1",
     }
     if ffprobe_path is not None:
@@ -1007,14 +1281,18 @@ def render_project(
         "1",
         "--quiet",
     ]
-    code, log_text = _run_cancellable(
-        cmd,
-        cwd=project,
-        env_extra=env_extra,
-        timeout=max(30.0, float(timeout)),
-        cancel_event=cancel_event,
-        cancel_exception=runtime.CancelledError,
-    )
+    try:
+        code, log_text = _run_cancellable(
+            cmd,
+            cwd=project,
+            env_extra=env_extra,
+            timeout=max(30.0, float(timeout)),
+            cancel_event=cancel_event,
+            cancel_exception=runtime.CancelledError,
+        )
+    finally:
+        _kill_processes_for_markers([str(render_tmp)])
+        _rmtree_with_retries(render_tmp)
     if code != 0:
         tail = " ".join((log_text or "").splitlines()[-6:])[:700]
         raise HyperframesRenderError(f"HyperFrames render завершился с кодом {code}: {tail}")

@@ -4,9 +4,12 @@
 HTML-композицию и manifest.json. Рендер выполняет core.hyperframes_renderer
 через локальный HyperFrames CLI, а FFmpeg накладывает готовый WebM с альфой.
 
-Все шаблоны работают по событию `hf-seek` (детерминированный кадр по времени),
-не используют Date/Math.random/requestAnimationFrame и не рисуют фон html/body,
-поэтому прозрачность сохраняется в WebM VP9 с alpha_mode=1.
+Анимации строятся через локальный GSAP-бандл из состава установленного
+HyperFrames (`vendor/gsap.min.js`, без CDN) как paused-таймлайн в
+`window.__timelines["bocut_hf"]`. Это позволяет HyperFrames использовать
+быстрый захват drawElementImage вместо screenshot-capture (CSS @keyframes
+принудительно переводили движок на медленный screenshot-путь). Никаких
+Date/Math.random/requestAnimationFrame/fetch нет, фон html/body прозрачный.
 """
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ import html
 import json
 import math
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -384,11 +388,102 @@ def _esc(value: Any) -> str:
 
 def _safe_json_for_script(data: Any) -> str:
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    return raw.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    raw = raw.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    return raw.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def _timeline_script(manifest: dict[str, Any]) -> str:
+    """Детерминированный paused-GSAP timeline (локальный gsap.min.js, без CDN)."""
+    manifest_json = _safe_json_for_script(manifest)
+    return (
+        "<script>\n"
+        "(function(){\n"
+        f"  var M = {manifest_json};\n"
+        "  if (!window.gsap) return;\n"
+        "  var tl = gsap.timeline({ paused: true });\n"
+        "  var dur = Math.max(0.2, Number(M.duration) || 0.2);\n"
+        "  var STYLES = {\n"
+        "    pop: {activeColor:'#FFE24A', dimColor:'#FFFFFF', activeScale:1.18, settleScale:1.06, activeY:-5, settleY:-2, endOpacity:0.68},\n"
+        "    neon: {activeColor:'#A5F3FC', dimColor:'#F8FAFC', activeScale:1.12, settleScale:1.04, activeY:-5, settleY:-2, endOpacity:0.66},\n"
+        "    plate: {activeColor:'#09090B', dimColor:'#F8FAFC', activeScale:1.12, settleScale:1.06, activeY:-8, settleY:-4, endOpacity:0.72, dimBg:'rgba(9,9,11,0.84)', activeBg:'#FDE047', dimBorder:'rgba(255,255,255,0.16)', activeBorder:'rgba(255,255,255,0.7)'}\n"
+        "  };\n"
+        "  var st = STYLES[M.style] || STYLES.pop;\n"
+        "  function baseVars() {\n"
+        "    var v = { scale: 1, y: 0, opacity: st.endOpacity, color: st.dimColor };\n"
+        "    if (M.style === 'plate') { v.backgroundColor = st.dimBg; v.borderColor = st.dimBorder; }\n"
+        "    return v;\n"
+        "  }\n"
+        "  (M.phrases || []).forEach(function(p, i){\n"
+        "    var el = document.querySelector('.hf-phrase[data-phrase=\"' + i + '\"]');\n"
+        "    if (!el) return;\n"
+        "    var st0 = Number(p.start) || 0;\n"
+        "    var pEnd = Math.max(st0 + 0.2, Number(p.end) || (st0 + 0.3));\n"
+        "    var pDur = Math.max(0.2, pEnd - st0);\n"
+        "    var inDur = Math.max(0.08, Math.min(0.14, pDur * 0.4));\n"
+        "    var settleDur = Math.max(0.06, Math.min(0.10, pDur * 0.3));\n"
+        "    var fadeDur = Math.max(0.08, Math.min(0.28, pDur * 0.3));\n"
+        "    gsap.set(el, { opacity: 0, y: 24, scale: 0.78 });\n"
+        "    tl.to(el, { opacity: 1, y: 0, scale: 1.03, duration: inDur, ease: 'power2.out' }, st0);\n"
+        "    tl.to(el, { scale: 1, duration: settleDur, ease: 'power2.out' }, st0 + inDur);\n"
+        "    tl.to(el, { opacity: 0, y: -4, scale: 0.98, duration: fadeDur, ease: 'power2.in' }, Math.max(st0 + inDur + settleDur, pEnd - fadeDur));\n"
+        "    var wordEls = el.querySelectorAll('.hf-word');\n"
+        "    (p.words || []).forEach(function(w, j){\n"
+        "      var wel = wordEls[j];\n"
+        "      if (!wel) return;\n"
+        "      var ws = Math.max(st0, Number(w.start) || st0);\n"
+        "      var we = Math.min(pEnd, Number(w.end) || (ws + 0.25));\n"
+        "      var wDur = Math.max(0.06, Math.min(0.12, Math.max(0.06, we - ws)));\n"
+        "      var active = { scale: st.activeScale, y: st.activeY, opacity: 1, color: st.activeColor, duration: wDur, ease: 'back.out(2)' };\n"
+        "      if (M.style === 'plate') { active.backgroundColor = st.activeBg; active.borderColor = st.activeBorder; }\n"
+        "      gsap.set(wel, baseVars());\n"
+        "      tl.to(wel, active, ws);\n"
+        "      tl.to(wel, { scale: st.settleScale, y: st.settleY, duration: 0.14, ease: 'power2.out' }, ws + wDur);\n"
+        "      tl.to(wel, Object.assign({ duration: 0.2, ease: 'power2.in' }, baseVars()), Math.max(ws + wDur + 0.14, we));\n"
+        "    });\n"
+        "  });\n"
+        "  if (M.hook) {\n"
+        "    var h = document.getElementById('hf-hook');\n"
+        "    if (h) {\n"
+        "      var hd = Math.max(0.5, Number(M.hook.duration_sec) || 0.5);\n"
+        "      var hIn = Math.max(0.08, Math.min(0.28, hd * 0.2));\n"
+        "      var hSettle = Math.max(0.06, Math.min(0.2, hd * 0.12));\n"
+        "      var hOut = Math.max(0.08, Math.min(0.36, hd * 0.25));\n"
+        "      gsap.set(h, { opacity: 0, y: 34, scale: 0.78 });\n"
+        "      tl.to(h, { opacity: 1, y: -2, scale: 1.04, duration: hIn, ease: 'power2.out' }, 0);\n"
+        "      tl.to(h, { y: 0, scale: 1, duration: hSettle, ease: 'power2.out' }, hIn);\n"
+        "      tl.to(h, { opacity: 0, y: -8, scale: 0.98, duration: hOut, ease: 'power2.in' }, Math.max(hIn + hSettle, hd - hOut));\n"
+        "    }\n"
+        "  }\n"
+        "  if (M.progress_bar) {\n"
+        "    var f = document.getElementById('hf-progress-fill');\n"
+        "    if (f) {\n"
+        "      gsap.set(f, { width: '0%' });\n"
+        "      tl.to(f, { width: '100%', duration: dur, ease: 'none' }, 0);\n"
+        "    }\n"
+        "  }\n"
+        "  (M.overlay_events || []).forEach(function(ev, i){\n"
+        "    var el = document.querySelector('.hf-event-' + i);\n"
+        "    if (!el) return;\n"
+        "    var st0 = Number(ev.start_sec) || 0;\n"
+        "    var d = Math.max(0.3, Number(ev.duration_sec) || 0.5);\n"
+        "    var eIn = Math.max(0.06, Math.min(0.14, d * 0.25));\n"
+        "    var eSettle = Math.max(0.05, Math.min(0.10, d * 0.2));\n"
+        "    var eOut = Math.max(0.08, Math.min(0.28, d * 0.3));\n"
+        "    gsap.set(el, { opacity: 0, y: 26, scale: 0.86 });\n"
+        "    tl.to(el, { opacity: 1, y: -3, scale: 1.03, duration: eIn, ease: 'power2.out' }, st0);\n"
+        "    tl.to(el, { y: 0, scale: 1, duration: eSettle, ease: 'power2.out' }, st0 + eIn);\n"
+        "    tl.to(el, { opacity: 0, y: -8, scale: 0.98, duration: eOut, ease: 'power2.in' }, Math.max(st0 + eIn + eSettle, st0 + d - eOut));\n"
+        "  });\n"
+        "  if (tl.duration() < dur) tl.to({}, { duration: dur - tl.duration() }, tl.duration());\n"
+        "  window.__timelines = window.__timelines || {};\n"
+        "  window.__timelines['bocut_hf'] = tl;\n"
+        "})();\n"
+        "</script>"
+    )
 
 
 def render_composition_html(manifest: dict[str, Any]) -> str:
-    """Возвращает автономный HTML HyperFrames (CSS-анимации, прозрачный фон, без JS)."""
+    """Возвращает автономный HTML HyperFrames (локальный GSAP, прозрачный фон)."""
     style = normalize_style_id(manifest.get("style"))
     duration = float(manifest.get("duration") or 0.2)
     fps = int(manifest.get("fps") or HF_FPS)
@@ -406,18 +501,12 @@ def render_composition_html(manifest: dict[str, Any]) -> str:
         phrase_dur = max(0.2, phrase_end - phrase_start)
         word_html: list[str] = []
         for word in phrase.get("words") or []:
-            ws = float(word.get("start") or phrase_start)
-            we = max(ws + 0.05, float(word.get("end") or (ws + 0.25)))
-            delay = max(0.0, min(phrase_dur, ws - phrase_start))
-            word_dur = max(0.08, min(max(0.08, phrase_dur - delay), we - ws))
             word_html.append(
-                f'<span class="hf-word" style="animation-delay:{delay:.3f}s;'
-                f'animation-duration:{word_dur:.3f}s">{_esc(word.get("word"))}</span>'
+                f'<span class="hf-word">{_esc(word.get("word"))}</span>'
             )
         phrase_html.append(
             f'<div class="hf-phrase hf-style-{style}" data-phrase="{idx}" '
-            f'data-start="{phrase_start:.3f}" data-duration="{phrase_dur:.3f}" '
-            f'style="animation-duration:{phrase_dur:.3f}s">'
+            f'data-start="{phrase_start:.3f}" data-duration="{phrase_dur:.3f}">'
             + "".join(word_html)
             + "</div>"
         )
@@ -427,7 +516,7 @@ def render_composition_html(manifest: dict[str, Any]) -> str:
         hook_dur = max(0.5, float(hook.get("duration_sec") or 0.0))
         hook_html = (
             f'<div id="hf-hook" class="hf-hook hf-hook-{style}" data-start="0" '
-            f'data-duration="{hook_dur:.3f}" style="animation-duration:{hook_dur:.3f}s">'
+            f'data-duration="{hook_dur:.3f}">'
             '<div class="hf-hook-accent"></div>'
             f'<div class="hf-hook-text">{_esc(hook.get("text"))}</div>'
             "</div>"
@@ -471,38 +560,34 @@ def render_composition_html(manifest: dict[str, Any]) -> str:
         ev_dur = max(0.3, float(ev.get("duration_sec") or 0.5))
         event_html.append(
             f'<div class="hf-event hf-event-{etype} hf-pos-{pos} hf-event-{idx}" '
-            f'data-start="{ev_start:.3f}" data-duration="{ev_dur:.3f}" '
-            f'style="animation-duration:{ev_dur:.3f}s">'
+            f'data-start="{ev_start:.3f}" data-duration="{ev_dur:.3f}">'
             + inner
             + "</div>"
         )
 
     progress_html = (
-        f'<div id="hf-progress" class="hf-progress">'
-        f'<div id="hf-progress-fill" class="hf-progress-fill" '
-        f'style="animation-duration:{max(0.2, duration):.3f}s"></div>'
+        '<div id="hf-progress" class="hf-progress">'
+        '<div id="hf-progress-fill" class="hf-progress-fill"></div>'
         "</div>"
         if progress
         else ""
     )
-    manifest_json = _safe_json_for_script(manifest)
     css = """
 html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!important;overflow:hidden;}
 #root{position:relative;width:1080px;height:1920px;overflow:hidden;background:transparent;font-family:"Segoe UI","Montserrat",Arial,sans-serif;}
 #hf-subs{position:absolute;left:60px;right:60px;bottom:330px;height:340px;pointer-events:none;}
-.hf-phrase{position:absolute;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px 16px;text-align:center;line-height:1.08;transform-origin:50% 80%;animation-name:hf-phrase-show;animation-timing-function:ease-out;animation-fill-mode:both;}
-.hf-word{display:inline-block;transform-origin:50% 60%;animation-timing-function:ease-out;animation-fill-mode:both;will-change:transform,opacity;}
-.hf-style-pop .hf-word{font-family:"Arial Black","Impact","Segoe UI",sans-serif;font-weight:900;font-size:78px;letter-spacing:.5px;text-transform:uppercase;color:#FFFFFF;text-shadow:0 4px 0 rgba(0,0,0,.55),3px 3px 0 #111827,-2px -2px 0 #111827,2px -2px 0 #111827,-2px 2px 0 #111827;animation-name:hf-word-pop;opacity:.68;}
-.hf-style-neon .hf-word{font-family:"Segoe UI",Arial,sans-serif;font-weight:800;font-size:74px;letter-spacing:1px;text-transform:uppercase;color:#F8FAFC;text-shadow:0 0 8px rgba(34,211,238,.95),0 0 20px rgba(34,211,238,.7),0 0 38px rgba(168,85,247,.55);animation-name:hf-word-neon;opacity:.66;}
-.hf-style-plate .hf-word{font-family:"Segoe UI","Montserrat",Arial,sans-serif;font-weight:800;font-size:60px;color:#F8FAFC;background:rgba(9,9,11,.84);border:2px solid rgba(255,255,255,.16);border-radius:22px;padding:10px 24px 14px;box-shadow:0 8px 24px rgba(0,0,0,.35);animation-name:hf-word-plate;opacity:.72;}
-#hf-hook{position:absolute;left:70px;right:70px;top:300px;display:flex;align-items:center;justify-content:center;gap:18px;padding:24px 34px;border-radius:28px;background:rgba(9,9,11,.84);border:2px solid rgba(255,255,255,.18);box-shadow:0 18px 48px rgba(0,0,0,.42);transform-origin:50% 50%;animation-name:hf-hook-show;animation-timing-function:cubic-bezier(.2,.8,.2,1);animation-fill-mode:both;will-change:transform,opacity;}
+.hf-phrase{position:absolute;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px 16px;text-align:center;line-height:1.08;transform-origin:50% 80%;opacity:0;}
+.hf-word{display:inline-block;transform-origin:50% 60%;will-change:transform,opacity;}
+.hf-style-pop .hf-word{font-family:"Arial Black","Segoe UI",sans-serif;font-weight:900;font-size:78px;letter-spacing:.5px;text-transform:uppercase;color:#FFFFFF;text-shadow:0 4px 0 rgba(0,0,0,.55),3px 3px 0 #111827,-2px -2px 0 #111827,2px -2px 0 #111827,-2px 2px 0 #111827;opacity:.68;}
+.hf-style-neon .hf-word{font-family:"Segoe UI",Arial,sans-serif;font-weight:800;font-size:74px;letter-spacing:1px;text-transform:uppercase;color:#F8FAFC;text-shadow:0 0 8px rgba(34,211,238,.95),0 0 20px rgba(34,211,238,.7),0 0 38px rgba(168,85,247,.55);opacity:.66;}
+.hf-style-plate .hf-word{font-family:"Segoe UI","Montserrat",Arial,sans-serif;font-weight:800;font-size:60px;color:#F8FAFC;background:rgba(9,9,11,.84);border:2px solid rgba(255,255,255,.16);border-radius:22px;padding:10px 24px 14px;box-shadow:0 8px 24px rgba(0,0,0,.35);opacity:.72;}
+#hf-hook{position:absolute;left:70px;right:70px;top:300px;display:flex;align-items:center;justify-content:center;gap:18px;padding:24px 34px;border-radius:28px;background:rgba(9,9,11,.84);border:2px solid rgba(255,255,255,.18);box-shadow:0 18px 48px rgba(0,0,0,.42);transform-origin:50% 50%;opacity:0;will-change:transform,opacity;}
 .hf-hook-accent{width:12px;align-self:stretch;border-radius:999px;background:#FDE047;flex:0 0 auto;}
 .hf-hook-neon .hf-hook-accent{background:#22D3EE;box-shadow:0 0 18px #22D3EE;}
 .hf-hook-text{font-family:"Montserrat","Segoe UI",Arial,sans-serif;font-weight:900;font-size:56px;line-height:1.12;color:#FFFFFF;text-align:center;text-wrap:balance;}
 #hf-progress{position:absolute;left:140px;top:202px;width:800px;height:10px;border-radius:999px;background:rgba(255,255,255,.2);overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.3);}
-.hf-progress-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#FFFFFF,#FDE047);animation-name:hf-progress-fill;animation-timing-function:linear;animation-fill-mode:both;}
-.hf-event{position:absolute;width:430px;max-height:300px;transform-origin:50% 50%;animation-name:hf-event-show;animation-timing-function:cubic-bezier(.2,.8,.2,1);animation-fill-mode:both;will-change:transform,opacity;}
-.hf-event-emoji_pop{animation-name:hf-event-emoji;}
+.hf-progress-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#FFFFFF,#FDE047);}
+.hf-event{position:absolute;width:430px;max-height:300px;transform-origin:50% 50%;opacity:0;will-change:transform,opacity;}
 .hf-pos-top_left{left:64px;top:300px;}
 .hf-pos-top_right{right:64px;top:300px;}
 .hf-pos-mid_left{left:64px;top:760px;}
@@ -517,24 +602,18 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 .hf-callout-title{font-size:30px;font-weight:900;line-height:1.12;color:#A5F3FC;}
 .hf-callout-text{margin-top:6px;font-size:28px;font-weight:700;line-height:1.24;color:#F8FAFC;overflow-wrap:anywhere;}
 .hf-emoji-pop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;}
-.hf-emoji{font-size:112px;line-height:1;filter:drop-shadow(0 14px 18px rgba(0,0,0,.45));}
+.hf-emoji{font-size:112px;line-height:1;text-shadow:0 10px 16px rgba(0,0,0,.35);}
 .hf-emoji-title{font-size:30px;font-weight:900;line-height:1.15;color:#FFFFFF;text-shadow:0 3px 0 rgba(0,0,0,.55),0 0 16px rgba(0,0,0,.55);}
 .hf-emoji-text{font-size:22px;font-weight:700;line-height:1.25;color:#E2E8F0;text-shadow:0 2px 0 rgba(0,0,0,.55);}
-@keyframes hf-phrase-show{0%{opacity:0;transform:translateY(24px) scale(.78)}8%{opacity:1;transform:translateY(0) scale(1.03)}14%{transform:translateY(0) scale(1)}90%{opacity:1;transform:translateY(0) scale(1)}100%{opacity:0;transform:translateY(-4px) scale(.98)}}
-@keyframes hf-word-pop{0%{transform:scale(1);opacity:.68;color:#FFFFFF}18%{transform:scale(1.18) translateY(-5px);opacity:1;color:#FFE24A}55%{transform:scale(1.06) translateY(-2px);opacity:1;color:#FFE24A}100%{transform:scale(1);opacity:.68;color:#FFFFFF}}
-@keyframes hf-word-neon{0%{transform:scale(1);opacity:.66;color:#F8FAFC}18%{transform:scale(1.12);opacity:1;color:#A5F3FC}55%{transform:scale(1.04);opacity:1;color:#A5F3FC}100%{transform:scale(1);opacity:.62;color:#F8FAFC}}
-@keyframes hf-word-plate{0%{transform:scale(1);opacity:.72;color:#F8FAFC;background-color:rgba(9,9,11,.84);border-color:rgba(255,255,255,.16)}18%{transform:scale(1.12) translateY(-8px);opacity:1;color:#09090B;background-color:#FDE047;border-color:rgba(255,255,255,.7)}55%{transform:scale(1.06) translateY(-4px);opacity:1;color:#09090B;background-color:#FDE047;border-color:rgba(255,255,255,.7)}100%{transform:scale(1);opacity:.72;color:#F8FAFC;background-color:rgba(9,9,11,.84);border-color:rgba(255,255,255,.16)}}
-@keyframes hf-hook-show{0%{opacity:0;transform:translateY(34px) scale(.78)}9%{opacity:1;transform:translateY(-2px) scale(1.04)}15%{opacity:1;transform:translateY(0) scale(1)}86%{opacity:1;transform:translateY(0) scale(1)}100%{opacity:0;transform:translateY(-8px) scale(.98)}}
-@keyframes hf-progress-fill{0%{width:0%}100%{width:100%}}
-@keyframes hf-event-show{0%{opacity:0;transform:translateY(26px) scale(.86)}12%{opacity:1;transform:translateY(-3px) scale(1.03)}18%{opacity:1;transform:translateY(0) scale(1)}85%{opacity:1;transform:translateY(0) scale(1)}100%{opacity:0;transform:translateY(-8px) scale(.98)}}
-@keyframes hf-event-emoji{0%{opacity:0;transform:translateY(10px) scale(.55)}16%{opacity:1;transform:translateY(-4px) scale(1.12)}24%{opacity:1;transform:translateY(0) scale(1)}84%{opacity:1;transform:translateY(0) scale(1)}100%{opacity:0;transform:translateY(-8px) scale(.9)}}
 """
+    script = _timeline_script(manifest)
     return (
         "<!doctype html>\n"
         '<html lang="ru">\n'
         "<head>\n"
         '<meta charset="utf-8">\n'
         "<title>boCut HyperFrames Overlay</title>\n"
+        '<script src="./vendor/gsap.min.js"></script>\n'
         f"<style>{css}</style>\n"
         "</head>\n"
         "<body>\n"
@@ -546,14 +625,20 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
         f"{progress_html}\n"
         f'<div id="hf-events" class="hf-layer">{"".join(event_html)}</div>\n'
         "</div>\n"
-        f'<script type="application/json" id="hf-manifest">{manifest_json}</script>\n'
+        f"{script}\n"
+        f'<script type="application/json" id="hf-manifest">{_safe_json_for_script(manifest)}</script>\n'
         "</body>\n"
         "</html>\n"
     )
 
 
-def write_composition(project_dir: Path | str, manifest: dict[str, Any]) -> dict[str, Path]:
-    """Пишет index.html и manifest.json в папку проекта HyperFrames."""
+def write_composition(
+    project_dir: Path | str,
+    manifest: dict[str, Any],
+    *,
+    gsap_source: Path | str | None = None,
+) -> dict[str, Path]:
+    """Пишет index.html, manifest.json и локальный vendor/gsap.min.js."""
     root = Path(project_dir)
     root.mkdir(parents=True, exist_ok=True)
     html_path = root / "index.html"
@@ -563,4 +648,17 @@ def write_composition(project_dir: Path | str, manifest: dict[str, Any]) -> dict
         json.dumps(manifest, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    return {"html": html_path, "manifest": manifest_path, "project_dir": root}
+    out: dict[str, Path] = {
+        "html": html_path,
+        "manifest": manifest_path,
+        "project_dir": root,
+    }
+    if gsap_source is not None:
+        src = Path(gsap_source)
+        if src.is_file():
+            vendor_dir = root / "vendor"
+            vendor_dir.mkdir(parents=True, exist_ok=True)
+            dst = vendor_dir / "gsap.min.js"
+            shutil.copy2(src, dst)
+            out["gsap"] = dst
+    return out

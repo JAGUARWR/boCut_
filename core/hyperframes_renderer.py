@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,55 @@ from core.hyperframes_templates import (
 )
 
 MAX_MUSIC_CLIP_DURATION = 59.0
+SLOW_MOTION_MIN_SECONDS = 35.0
+SLOW_MOTION_CLIP_FACTOR = 1.8
+
+
+def slow_motion_threshold(clip_duration: float) -> float:
+    """Порог «долгого» рендера оверлея: max(35 с, длительность клипа * 1.8)."""
+    return max(SLOW_MOTION_MIN_SECONDS, max(0.0, float(clip_duration or 0.0)) * SLOW_MOTION_CLIP_FACTOR)
+
+
+def make_slow_motion_hint(
+    render_sec: float,
+    clip_duration: float,
+    *,
+    timed_out: bool = False,
+    clip_index: int | None = None,
+    threshold_sec: float | None = None,
+) -> dict[str, Any] | None:
+    """Структурированная подсказка для UI/лога/ИИ при медленном рендере HF."""
+    sec = max(0.0, float(render_sec or 0.0))
+    clip_dur = max(0.0, float(clip_duration or 0.0))
+    threshold = float(
+        threshold_sec if threshold_sec is not None else slow_motion_threshold(clip_dur)
+    )
+    if not timed_out and sec <= threshold:
+        return None
+    if timed_out:
+        message = (
+            f"Моушн-графика не успела отрендериться за {sec:.0f} с (таймаут) на клип. "
+            "Для ускорения на этом ПК можно отключить её — субтитры останутся."
+        )
+    else:
+        message = (
+            f"Моушн-графика рендерилась {sec:.0f} с на клип. "
+            "Для ускорения на этом ПК можно отключить её — субтитры останутся."
+        )
+    hint: dict[str, Any] = {
+        "type": "hyperframes_slow",
+        "severity": "warning",
+        "action": "disable_hyperframes",
+        "message": message,
+        "hf_render_sec": round(sec, 2),
+        "clip_duration": round(clip_dur, 2),
+        "threshold_sec": round(threshold, 2),
+        "ratio": round(sec / max(0.1, clip_dur), 2),
+        "timed_out": bool(timed_out),
+    }
+    if clip_index is not None:
+        hint["clip_index"] = int(clip_index)
+    return hint
 
 
 def _f(value: Any, default: float = 0.0) -> float:
@@ -208,16 +258,33 @@ def render_overlay(
         title=title,
     )
     if not manifest_has_layers(manifest):
-        return {"ok": False, "skipped": True, "reason": "no_layers", "manifest": manifest}
+        return {
+            "ok": False,
+            "skipped": True,
+            "reason": "no_layers",
+            "manifest": manifest,
+            "hf_render_sec": 0.0,
+            "slow": False,
+            "timed_out": False,
+            "slow_motion_hint": None,
+        }
 
     work = Path(out_dir)
     project_dir = work / "project"
     work.mkdir(parents=True, exist_ok=True)
-    paths = write_composition(project_dir, manifest)
+    gsap_source = hyperframes_manager.find_gsap_bundle(
+        Path(root) if root is not None else None
+    )
+    paths = write_composition(project_dir, manifest, gsap_source=gsap_source)
     output_path = work / "overlay.webm"
+    clip_duration = float(manifest["duration"])
     render_timeout = timeout
     if render_timeout is None:
-        render_timeout = max(180.0, min(1800.0, float(manifest["duration"]) * 12.0))
+        render_timeout = max(180.0, min(1800.0, clip_duration * 12.0))
+    started = time.monotonic()
+    result: dict[str, Any] | None = None
+    error_detail = ""
+    timed_out = False
     try:
         result = hyperframes_manager.render_project(
             project_dir,
@@ -233,11 +300,19 @@ def render_overlay(
     except runtime.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - вызывающий код откатится на ASS
-        detail = " ".join(str(exc).split())[:300]
-        log(f"HyperFrames overlay не отрендерен: {detail}")
+        error_detail = " ".join(str(exc).split())[:300]
+        timed_out = isinstance(exc, hyperframes_manager.HyperframesTimeoutError)
+    render_sec = max(0.0, time.monotonic() - started)
+    hint = make_slow_motion_hint(render_sec, clip_duration, timed_out=timed_out)
+    if result is None:
+        log(f"HyperFrames overlay не отрендерен: {error_detail}")
         return {
             "ok": False,
-            "error": detail,
+            "error": error_detail,
+            "timed_out": timed_out,
+            "hf_render_sec": round(render_sec, 2),
+            "slow": bool(hint),
+            "slow_motion_hint": hint,
             "manifest": manifest,
             "manifest_path": str(paths["manifest"]),
             "project_dir": str(project_dir),
@@ -246,7 +321,7 @@ def render_overlay(
         "ok": True,
         "path": str(result["path"]),
         "bytes": int(result.get("bytes") or 0),
-        "duration": float(manifest["duration"]),
+        "duration": clip_duration,
         "fps": int(manifest["fps"]),
         "width": int(manifest["width"]),
         "height": int(manifest["height"]),
@@ -254,6 +329,10 @@ def render_overlay(
         "manifest": manifest,
         "manifest_path": str(paths["manifest"]),
         "project_dir": str(project_dir),
+        "hf_render_sec": round(render_sec, 2),
+        "slow": bool(hint),
+        "timed_out": False,
+        "slow_motion_hint": hint,
     }
 
 

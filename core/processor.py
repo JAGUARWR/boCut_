@@ -2116,6 +2116,7 @@ def render_clips(
     hyperframes_hooks: list[str] | None = None,
     hyperframes_hook_duration: float = 3.2,
     hyperframes_work_dir: Path | None = None,
+    on_hyperframes_stats: Callable[[dict], None] | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -2377,6 +2378,18 @@ def render_clips(
         hf_overlay_path: Path | None = None
         hf_clip_dir: Path | None = None
         if hf_enabled:
+
+            def _emit_hf_stat(stat: dict) -> None:
+                if on_hyperframes_stats is None:
+                    return
+                try:
+                    on_hyperframes_stats(stat)
+                except Exception:
+                    pass
+
+            hf_started = time.monotonic()
+            hf_rendered_dur = float(render_segment.duration)
+            hf_res: dict | None = None
             try:
                 from core import hyperframes_renderer
 
@@ -2411,6 +2424,7 @@ def render_clips(
                     plan_active=plan_active,
                     music_active=bool(music_file),
                 )
+                hf_rendered_dur = float(mapped_hf["duration"])
                 hf_clip_dir = hf_work_root / f"clip_{index + 1:03d}_{uuid.uuid4().hex[:8]}"
                 hf_clip_dir.mkdir(parents=True, exist_ok=True)
                 with hf_lock:
@@ -2418,7 +2432,7 @@ def render_clips(
                         raise CancelledError("Рендер отменён пользователем")
                     hf_res = hyperframes_renderer.render_overlay(
                         out_dir=hf_clip_dir,
-                        duration=float(mapped_hf["duration"]),
+                        duration=hf_rendered_dur,
                         fps=_RENDER_FPS,
                         style=hyperframes_style,
                         words=mapped_hf["words"],
@@ -2438,6 +2452,22 @@ def render_clips(
                         f"Клип {index + 1}: HyperFrames-оверлей не создан — "
                         "рендер с обычными субтитрами"
                     )
+                hf_elapsed = max(0.0, time.monotonic() - hf_started)
+                hint = hf_res.get("slow_motion_hint")
+                stat = {
+                    "clip_index": index + 1,
+                    "hf_render_sec": round(float(hf_res.get("hf_render_sec", hf_elapsed) or 0.0), 2),
+                    "clip_dur": round(hf_rendered_dur, 2),
+                    "hf_render_ratio": round(hf_elapsed / max(0.1, hf_rendered_dur), 2),
+                    "slow": bool(hint),
+                    "timed_out": bool(hf_res.get("timed_out")),
+                    "fallback": hf_overlay_path is None and not bool(hf_res.get("skipped")),
+                    "skipped": bool(hf_res.get("skipped")),
+                    "slow_motion_hint": hint,
+                }
+                if hint:
+                    log(f"Клип {index + 1}: {hint.get('message')}")
+                _emit_hf_stat(stat)
             except CancelledError:
                 if hf_clip_dir is not None:
                     shutil.rmtree(hf_clip_dir, ignore_errors=True)
@@ -2448,6 +2478,29 @@ def render_clips(
                     f"({str(exc)[:160]}) — рендер с обычными субтитрами"
                 )
                 hf_overlay_path = None
+                hf_elapsed = max(0.0, time.monotonic() - hf_started)
+                try:
+                    from core import hyperframes_renderer
+
+                    hint = hyperframes_renderer.make_slow_motion_hint(
+                        hf_elapsed, hf_rendered_dur
+                    )
+                    stat = {
+                        "clip_index": index + 1,
+                        "hf_render_sec": round(hf_elapsed, 2),
+                        "clip_dur": round(hf_rendered_dur, 2),
+                        "hf_render_ratio": round(hf_elapsed / max(0.1, hf_rendered_dur), 2),
+                        "slow": bool(hint),
+                        "timed_out": False,
+                        "fallback": True,
+                        "skipped": False,
+                        "slow_motion_hint": hint,
+                    }
+                    if hint:
+                        log(f"Клип {index + 1}: {hint.get('message')}")
+                    _emit_hf_stat(stat)
+                except Exception:
+                    pass
         # Staged-файл рядом с выходом: при сбое старый MP4 остаётся доступен.
         # Отменённый воркер ещё может удалять свой файл при старте повторного рендера.
         staged = out_dir / f".staged_{index + 1:03d}_{uuid.uuid4().hex[:10]}.mp4"

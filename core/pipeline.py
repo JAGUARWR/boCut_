@@ -271,7 +271,7 @@ class JobConfig:
     music_file: str | None = None
     music_volume: float = 0.25
     music_fade_out: bool = True
-    hf_enabled: bool = False
+    hf_enabled: bool = True
     hf_subtitle_style: str = "pop"
     hf_ai_overlays: bool = False
     hf_progress_bar: bool = False
@@ -641,6 +641,9 @@ def _run_job_impl(
         cp.update(updates)
         if on_checkpoint is not None:
             on_checkpoint(dict(cp))
+
+    # Подсказки о медленном HyperFrames-рендере относятся к текущему запуску.
+    _emit_cp(hyperframes_stats=[], slow_motion_hint=None)
 
     job_temp = Path(work_dir) if work_dir is not None else paths.TEMP_DIR
     job_temp.mkdir(parents=True, exist_ok=True)
@@ -1339,7 +1342,7 @@ def _run_job_impl(
     # в итоговой шкале клипа внутри render_clips. Здесь готовим только сырые
     # локальные тайминги слов и AI-сценарий (по одному разу, с graceful fallback).
     hf_ready = False
-    if bool(getattr(config, "hf_enabled", False)):
+    if bool(getattr(config, "hf_enabled", True)):
         try:
             from core import hyperframes_manager
 
@@ -1606,6 +1609,16 @@ def _run_job_impl(
     on_progress("Рендер клипов…", 0.8)
     render_target_dir = config.clips_dir if config.clips_dir is not None else config.out_dir
     render_target_dir.mkdir(parents=True, exist_ok=True)
+    hf_stats_buf: list[dict] = []
+
+    def _on_hf_stats(stat: dict) -> None:
+        hf_stats_buf.append(dict(stat))
+        hint = stat.get("slow_motion_hint")
+        payload: dict = {"hyperframes_stats": hf_stats_buf[-50:]}
+        if isinstance(hint, dict):
+            payload["slow_motion_hint"] = hint
+        _emit_cp(**payload)
+
     results = render_clips(
         config.ffmpeg,
         video_path,
@@ -1659,6 +1672,7 @@ def _run_job_impl(
         hyperframes_hooks=hf_hooks if hf_ready else None,
         hyperframes_hook_duration=float(getattr(config, "hook_duration_sec", 3.2) or 3.2),
         hyperframes_work_dir=job_temp / "hyperframes",
+        on_hyperframes_stats=_on_hf_stats,
     )
     return JobResult(paths=results, metas=metas, temp_files=temp_files, duration=duration)
 
