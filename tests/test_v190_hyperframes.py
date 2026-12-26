@@ -1,11 +1,14 @@
 """Офлайн-тесты v1.9.0: HyperFrames-менеджер, AI-сценарий, шаблоны и FFmpeg-композитинг."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,11 +18,15 @@ from PIL import Image, ImageDraw
 
 from core import (
     ai,
+    ai_assistant,
+    hardware,
     hyperframes_renderer,
     hyperframes_script,
     hyperframes_templates,
     paths,
+    pipeline,
     processor,
+    runtime,
     splitter,
 )
 from core import (
@@ -30,6 +37,40 @@ from studio.server import config_bridge
 ROOT = Path(__file__).resolve().parents[1]
 FFMPEG = ROOT / "tools" / "ffmpeg.exe"
 FFPROBE = ROOT / "tools" / "ffprobe.exe"
+
+
+def _fake_hw(*, cores: int = 8, ram: float = 16.0, encoders: list[str] | None = None,
+             gpu: str = "Test GPU"):
+    return SimpleNamespace(
+        cpu_physical_cores=cores,
+        cpu_logical_cores=cores * 2,
+        ram_total_gb=ram,
+        encoders=list(encoders if encoders is not None else ["h264_nvenc", "libx264"]),
+        gpu_name=gpu,
+    )
+
+
+def _make_fake_runtime(root: Path, *, version: str = "0.10.75", with_gsap: bool = True) -> Path:
+    root = Path(root)
+    node = root / "node" / "node.exe"
+    node.parent.mkdir(parents=True, exist_ok=True)
+    node.write_bytes(b"fake-node")
+    pkg = root / "runtime" / "node_modules" / "hyperframes"
+    (pkg / "bin").mkdir(parents=True, exist_ok=True)
+    (pkg / "bin" / "hyperframes.mjs").write_text("// cli\n", encoding="utf-8")
+    (pkg / "package.json").write_text(
+        json.dumps({"version": version, "bin": {"hyperframes": "bin/hyperframes.mjs"}}),
+        encoding="utf-8",
+    )
+    if with_gsap:
+        gsap = pkg / "dist" / "vendor" / "npm" / "gsap@3.14.2" / "dist" / "gsap.min.js"
+        gsap.parent.mkdir(parents=True, exist_ok=True)
+        gsap.write_text("// local gsap\n", encoding="utf-8")
+    (root / hf_manager.MANIFEST_NAME).write_text(
+        json.dumps({"node_version": "22.19.0", "hyperframes_version": version}),
+        encoding="utf-8",
+    )
+    return root
 
 
 class TestHyperframesManager(unittest.TestCase):
@@ -74,26 +115,16 @@ class TestHyperframesManager(unittest.TestCase):
             with (
                 mock.patch.object(hf_manager, "find_system_browser", return_value=None),
                 mock.patch.object(hf_manager, "detect_system_node", return_value=None),
+                mock.patch.object(hardware, "detect_hardware", return_value=_fake_hw()),
                 mock.patch.dict(os.environ, {"BOCUT_BROWSER_PATH": ""}, clear=False),
             ):
                 st0 = hf_manager.get_status(root)
                 self.assertFalse(st0["installed"])
                 self.assertFalse(st0["ready"])
+                self.assertEqual(st0["runtime_source"], "none")
+                self.assertEqual(st0["cache_dir"], str(hf_manager.cache_root()))
 
-                node_dir = root / "node"
-                node_dir.mkdir(parents=True)
-                (node_dir / "node.exe").write_bytes(b"fake-node")
-                pkg = root / "runtime" / "node_modules" / "hyperframes"
-                (pkg / "bin").mkdir(parents=True)
-                (pkg / "bin" / "hyperframes.mjs").write_text("// cli", encoding="utf-8")
-                (pkg / "package.json").write_text(
-                    json.dumps({"version": "0.10.75", "bin": {"hyperframes": "bin/hyperframes.mjs"}}),
-                    encoding="utf-8",
-                )
-                (root / hf_manager.MANIFEST_NAME).write_text(
-                    json.dumps({"node_version": "22.19.0", "hyperframes_version": "0.10.75"}),
-                    encoding="utf-8",
-                )
+                _make_fake_runtime(root)
                 with mock.patch.object(
                     hf_manager,
                     "find_system_browser",
@@ -106,6 +137,8 @@ class TestHyperframesManager(unittest.TestCase):
             self.assertEqual(st1["hyperframes_version"], "0.10.75")
             self.assertEqual(st1["browser_kind"], "edge")
             self.assertTrue(st1["using_system_browser"])
+            self.assertEqual(st1["performance_advice"]["status"], "ok")
+            self.assertEqual(st1["cache_dir"], str(hf_manager.cache_root()))
 
     def test_install_cancel_cleans_staging_and_preserves_old_install(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -146,6 +179,205 @@ class TestHyperframesManager(unittest.TestCase):
             self.assertTrue(res.get("cancelled"))
             self.assertFalse(root.exists())
             self.assertEqual(list(Path(td).glob(".hyperframes_tmp_*")), [])
+
+
+    def test_bundled_runtime_auto_detected_user_override_and_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            app_dir = base / "Program Files" / "boCut Studio"
+            data_dir = base / "Данные пользователя"
+            bundled = _make_fake_runtime(app_dir / "tools" / "hyperframes")
+            edge = base / "Program Files" / "Edge" / "msedge.exe"
+            edge.parent.mkdir(parents=True)
+            edge.write_bytes(b"fake-edge")
+            user_root = data_dir / "tools" / "hyperframes"
+            env = {
+                "BOCUT_DATA_DIR": str(data_dir),
+                "BOCUT_HYPERFRAMES_DIR": "",
+                "BOCUT_BROWSER_PATH": "",
+            }
+            with (
+                mock.patch.object(runtime, "app_dir", return_value=app_dir),
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(hf_manager, "detect_system_node", return_value=None),
+                mock.patch.object(hardware, "detect_hardware", return_value=_fake_hw()),
+                mock.patch.object(
+                    hf_manager,
+                    "find_system_browser",
+                    return_value=hf_manager._browser_entry_for_path(edge, source="system"),
+                ),
+            ):
+                st = hf_manager.get_status()
+                self.assertTrue(st["installed"])
+                self.assertTrue(st["ready"])
+                self.assertEqual(st["runtime_source"], "bundled")
+                self.assertTrue(st["bundled"])
+                self.assertEqual(Path(st["install_dir"]), bundled)
+                self.assertEqual(Path(st["user_install_dir"]), user_root)
+                self.assertEqual(Path(st["cache_dir"]), data_dir / "cache" / "hyperframes")
+                self.assertEqual(hf_manager.install_root(), user_root)
+                self.assertNotEqual(hf_manager.install_root(), bundled)
+
+                # Пользовательский override имеет приоритет над встроенным.
+                _make_fake_runtime(user_root)
+                st_user = hf_manager.get_status()
+                self.assertEqual(st_user["runtime_source"], "user")
+                self.assertEqual(Path(st_user["install_dir"]), user_root)
+                self.assertTrue(st_user["bundled_available"])
+                removed = hf_manager.remove_hyperframes()
+                self.assertTrue(removed["removed"])
+                self.assertTrue((bundled / "node" / "node.exe").is_file())
+                st_back = hf_manager.get_status()
+                self.assertEqual(st_back["runtime_source"], "bundled")
+                # Повторное удаление не трогает встроенный бандл.
+                again = hf_manager.remove_hyperframes()
+                self.assertFalse(again["removed"])
+                self.assertTrue((bundled / "node" / "node.exe").is_file())
+
+    def test_performance_advice_weak_pc_vs_ok(self) -> None:
+        weak = hf_manager.build_performance_advice(
+            _fake_hw(cores=4, ram=8.0, encoders=["libx264"], gpu="")
+        )
+        self.assertEqual(weak["status"], "weak_pc")
+        self.assertTrue(weak["weak"])
+        self.assertIn("4 ядра", weak["reason"])
+        self.assertIn("8 ГБ RAM", weak["reason"])
+        self.assertIn("без GPU-кодирования", weak["reason"])
+        self.assertIn("отключить", weak["reason"])
+        ok = hf_manager.build_performance_advice(
+            _fake_hw(cores=8, ram=16.0, encoders=["h264_nvenc", "libx264"])
+        )
+        self.assertEqual(ok["status"], "ok")
+        self.assertFalse(ok["weak"])
+        self.assertIn("подходит", ok["reason"])
+
+    def test_readonly_bundled_render_uses_external_cache_and_cyrillic_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            app_dir = base / "Program Files" / "boCut Studio"
+            data_dir = base / "Данные пользователя"
+            bundled = _make_fake_runtime(app_dir / "tools" / "hyperframes")
+            edge = base / "msedge.exe"
+            edge.write_bytes(b"fake-edge")
+            env = {
+                "BOCUT_DATA_DIR": str(data_dir),
+                "BOCUT_HYPERFRAMES_DIR": "",
+                "BOCUT_BROWSER_PATH": "",
+                "GEMINI_API_KEY": "super-secret-key",
+                "BOCUT_API_TOKEN": "super-secret-token",
+            }
+            project = base / "Проект с пробелами и кириллицей"
+            project.mkdir()
+            (project / "index.html").write_text("<html></html>", encoding="utf-8")
+            output = base / "Готовый оверлей.webm"
+            captured: dict = {}
+            markers: list[list[str]] = []
+
+            def fake_run(cmd, **kwargs):
+                captured["cmd"] = cmd
+                captured["kwargs"] = kwargs
+                out = Path(cmd[cmd.index("--output") + 1])
+                out.write_bytes(b"x" * 128)
+                return 0, ""
+
+            before = {p.relative_to(bundled) for p in bundled.rglob("*")}
+            with (
+                mock.patch.object(runtime, "app_dir", return_value=app_dir),
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(hf_manager, "detect_system_node", return_value=None),
+                mock.patch.object(hardware, "detect_hardware", return_value=_fake_hw()),
+                mock.patch.object(
+                    hf_manager,
+                    "find_system_browser",
+                    return_value=hf_manager._browser_entry_for_path(edge, source="system"),
+                ),
+                mock.patch.object(hf_manager, "_run_cancellable", side_effect=fake_run),
+                mock.patch.object(
+                    hf_manager,
+                    "_kill_processes_for_markers",
+                    side_effect=lambda ms: markers.append(list(ms)) or 0,
+                ),
+            ):
+                res = hf_manager.render_project(
+                    project, output, fps=30, quality="draft", ffmpeg=FFMPEG, ffprobe=FFPROBE
+                )
+            self.assertTrue(res["ok"])
+            self.assertTrue(output.is_file())
+            after = {p.relative_to(bundled) for p in bundled.rglob("*")}
+            self.assertEqual(before, after, "рендер не должен писать в read-only бандл")
+            kwargs = captured["kwargs"]
+            env_extra = kwargs["env_extra"]
+            cache = data_dir / "cache" / "hyperframes"
+            self.assertEqual(Path(env_extra["HYPERFRAMES_CACHE_DIR"]), cache)
+            self.assertEqual(Path(env_extra["HYPERFRAMES_EXTRACT_CACHE_DIR"]), cache / "extract")
+            self.assertEqual(Path(env_extra["NPM_CONFIG_CACHE"]), cache / "npm-cache")
+            self.assertTrue(str(env_extra["TMP"]).startswith(str(cache)))
+            self.assertTrue(str(env_extra["LOCALAPPDATA"]).startswith(str(cache)))
+            self.assertNotIn("super-secret-key", " ".join(env_extra.values()))
+            self.assertNotIn("super-secret-token", " ".join(env_extra.values()))
+            self.assertEqual(Path(kwargs["cwd"]), project.resolve())
+            # Аргументы передаются списком, кириллица/пробелы не ломаются.
+            self.assertIn(str(project.resolve()), captured["cmd"])
+            self.assertIn(str(output.resolve()), captured["cmd"])
+            # Временный профиль/каталог рендера удалён, маркер передан уборщику.
+            self.assertTrue(markers)
+            self.assertEqual(list((cache / "tmp").glob("render_*")), [])
+
+    def test_render_timeout_cleans_temp_and_kills_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            app_dir = base / "app"
+            data_dir = base / "data"
+            _make_fake_runtime(app_dir / "tools" / "hyperframes")
+            edge = base / "msedge.exe"
+            edge.write_bytes(b"fake-edge")
+            markers: list[list[str]] = []
+            project = base / "project"
+            project.mkdir()
+            output = base / "out.webm"
+            env = {
+                "BOCUT_DATA_DIR": str(data_dir),
+                "BOCUT_HYPERFRAMES_DIR": "",
+                "BOCUT_BROWSER_PATH": "",
+            }
+            with (
+                mock.patch.object(runtime, "app_dir", return_value=app_dir),
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(hf_manager, "detect_system_node", return_value=None),
+                mock.patch.object(hardware, "detect_hardware", return_value=_fake_hw()),
+                mock.patch.object(
+                    hf_manager,
+                    "find_system_browser",
+                    return_value=hf_manager._browser_entry_for_path(edge, source="system"),
+                ),
+                mock.patch.object(
+                    hf_manager,
+                    "_run_cancellable",
+                    side_effect=hf_manager.HyperframesTimeoutError("timeout"),
+                ),
+                mock.patch.object(
+                    hf_manager,
+                    "_kill_processes_for_markers",
+                    side_effect=lambda ms: markers.append(list(ms)) or 0,
+                ),
+            ):
+                with self.assertRaises(hf_manager.HyperframesTimeoutError):
+                    hf_manager.render_project(
+                        project, output, ffmpeg=FFMPEG, ffprobe=FFPROBE
+                    )
+            self.assertTrue(markers)
+            cache = data_dir / "cache" / "hyperframes"
+            self.assertEqual(list((cache / "tmp").glob("render_*")), [])
+
+    def test_run_cancellable_timeout_kills_process_and_raises_timeout(self) -> None:
+        started = time.monotonic()
+        with self.assertRaises(hf_manager.HyperframesTimeoutError):
+            hf_manager._run_cancellable(
+                [sys.executable, "-c", "import time; time.sleep(10)"],
+                timeout=0.4,
+                keep_proxy_env=False,
+            )
+        self.assertLess(time.monotonic() - started, 8.0)
 
 
 class TestHyperframesScript(unittest.TestCase):
@@ -318,12 +550,21 @@ class TestHyperframesTemplatesAndRenderer(unittest.TestCase):
                 self.assertIn("background:transparent!important", html)
                 self.assertIn(f"hf-style-{style}", html)
                 self.assertIn("hf-progress-fill", html)
-                self.assertIn("hf-hook-show", html)
-                self.assertIn("hf-phrase-show", html)
-                self.assertIn(f"hf-word-{style}", html)
+                self.assertIn("./vendor/gsap.min.js", html)
+                self.assertIn("gsap.timeline({ paused: true })", html)
+                self.assertIn("window.__timelines['bocut_hf']", html)
+                self.assertNotIn("@keyframes", html)
+                self.assertNotIn("animation-name", html)
+                self.assertNotIn("filter:drop-shadow", html)
+                self.assertNotIn("cdn.", html.lower())
                 self.assertNotIn("window.addEventListener", html)
-                paths_written = hyperframes_templates.write_composition(Path(td) / style, manifest)
+                gsap_src = Path(td) / "gsap.min.js"
+                gsap_src.write_text("// local gsap\n", encoding="utf-8")
+                paths_written = hyperframes_templates.write_composition(
+                    Path(td) / style, manifest, gsap_source=gsap_src
+                )
                 self.assertTrue(paths_written["html"].is_file())
+                self.assertTrue((Path(td) / style / "vendor" / "gsap.min.js").is_file())
                 saved = json.loads(paths_written["manifest"].read_text(encoding="utf-8"))
                 self.assertEqual(saved["style"], style)
 
@@ -350,6 +591,92 @@ class TestHyperframesTemplatesAndRenderer(unittest.TestCase):
         self.assertNotIn("</script><script>", html)
         self.assertIn("слово", html)
         self.assertNotIn("<b>", html)
+
+    def test_slow_motion_hint_for_long_render_and_timeout(self) -> None:
+        normal = hyperframes_renderer.make_slow_motion_hint(20.0, 20.0)
+        self.assertIsNone(normal)
+        hint = hyperframes_renderer.make_slow_motion_hint(48.0, 10.0)
+        self.assertIsNotNone(hint)
+        self.assertEqual(hint["type"], "hyperframes_slow")
+        self.assertEqual(hint["action"], "disable_hyperframes")
+        self.assertIn("48", hint["message"])
+        self.assertIn("отключить", hint["message"])
+        self.assertAlmostEqual(hint["ratio"], 4.8, places=2)
+        timed = hyperframes_renderer.make_slow_motion_hint(12.0, 10.0, timed_out=True)
+        self.assertIsNotNone(timed)
+        self.assertTrue(timed["timed_out"])
+        self.assertIn("таймаут", timed["message"])
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "overlay"
+            manifest_words = [{"word": "Тест", "start": 0.0, "end": 0.5}]
+            with mock.patch.object(
+                hf_manager,
+                "render_project",
+                side_effect=hf_manager.HyperframesTimeoutError("timed out"),
+            ):
+                res = hyperframes_renderer.render_overlay(
+                    out_dir=out_dir,
+                    duration=10.0,
+                    words=manifest_words,
+                    timeout=1.0,
+                )
+            self.assertFalse(res["ok"])
+            self.assertTrue(res["timed_out"])
+            self.assertTrue(res["slow"])
+            self.assertEqual(res["slow_motion_hint"]["action"], "disable_hyperframes")
+            self.assertIn("таймаут", res["slow_motion_hint"]["message"])
+
+            with (
+                mock.patch.object(
+                    hf_manager,
+                    "render_project",
+                    return_value={"ok": True, "path": str(Path(td) / "x.webm"), "bytes": 100},
+                ),
+                mock.patch.object(
+                    hyperframes_renderer.time,
+                    "monotonic",
+                    side_effect=[100.0, 148.0],
+                ),
+            ):
+                slow_res = hyperframes_renderer.render_overlay(
+                    out_dir=Path(td) / "overlay2",
+                    duration=10.0,
+                    words=manifest_words,
+                )
+            self.assertTrue(slow_res["ok"])
+            self.assertTrue(slow_res["slow"])
+            self.assertIn("48", slow_res["slow_motion_hint"]["message"])
+
+    def test_default_enabled_and_explicit_false_respected(self) -> None:
+        defaults = config_bridge.default_studio_config()
+        self.assertTrue(defaults["hf_enabled"])
+        self.assertTrue(
+            pipeline.JobConfig.__dataclass_fields__["hf_enabled"].default is True
+        )
+        self.assertTrue(
+            config_bridge.merge_studio_config({}, {})["hf_enabled"]
+        )
+        old_false = {"hf_enabled": False, "clip_len": 30.0}
+        merged_false = config_bridge.merge_studio_config(old_false, {})
+        self.assertFalse(merged_false["hf_enabled"])
+        override_false = config_bridge.merge_studio_config(
+            {"hf_enabled": True}, {"hf_enabled": False}
+        )
+        self.assertFalse(override_false["hf_enabled"])
+        sysinfo = SimpleNamespace(ffmpeg="ffmpeg", ffprobe="ffprobe", encoder="libx264")
+        job_per_clip_off = config_bridge.build_job_config(
+            "input.mp4",
+            {"hf_enabled": True},
+            sysinfo,
+            Path("out"),
+            overrides={"hf_enabled": False},
+        )
+        self.assertFalse(job_per_clip_off.hf_enabled)
+        job_default = config_bridge.build_job_config(
+            "input.mp4", {"clip_len": 15.0}, sysinfo, Path("out")
+        )
+        self.assertTrue(job_default.hf_enabled)
 
     def test_timeline_mapping_pause_uniquify_and_music_cap(self) -> None:
         mapped = hyperframes_renderer.map_clip_timeline(
@@ -425,7 +752,7 @@ class TestHyperframesTemplatesAndRenderer(unittest.TestCase):
 
     def test_config_bridge_forwards_hyperframes_fields(self) -> None:
         defaults = config_bridge.default_studio_config()
-        self.assertFalse(defaults["hf_enabled"])
+        self.assertTrue(defaults["hf_enabled"])
         self.assertEqual(defaults["hf_subtitle_style"], "pop")
         merged = config_bridge.merge_studio_config(
             {},
@@ -613,9 +940,117 @@ class TestHyperframesFFmpegComposite(unittest.TestCase):
         self.assertIn("[hf_ov]", graph)
         self.assertTrue(graph.endswith("[vout]"))
 
+    def test_graceful_fallback_to_ass_when_runtime_not_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "in.mp4"
+            src.write_bytes(b"x" * 1024)
+            ass = root / "sub.ass"
+            ass.write_text("[Events]\n", encoding="utf-8")
+            captured: list[list[str]] = []
+
+            def fake_render_clip(self, cmd, duration, **kwargs):
+                captured.append(list(cmd))
+                out = Path(cmd[-1])
+                out.write_bytes(b"x" * 20000)
+                return out
+
+            with (
+                mock.patch.object(processor, "has_audio_stream", return_value=False),
+                mock.patch.object(processor, "has_video_stream", return_value=True),
+                mock.patch.object(processor, "measure_loudness", return_value=None),
+                mock.patch.object(processor, "_prepare_ascii_subtitle", return_value=(ass, None)),
+                mock.patch.object(processor, "_safe_ascii_fonts_dir", return_value=None),
+                mock.patch.object(hf_manager, "is_ready", return_value=False),
+                mock.patch.object(processor.Renderer, "render_clip", autospec=True, side_effect=fake_render_clip),
+            ):
+                logs: list[str] = []
+                processor.render_clips(
+                    "ffmpeg",
+                    str(src),
+                    [splitter.Segment(0.0, 1.0)],
+                    root / "out",
+                    "center",
+                    "libx264",
+                    subtitle_paths=[ass],
+                    hyperframes_enabled=True,
+                    hyperframes_words=[[{"word": "Тест", "start": 0.0, "end": 0.8}]],
+                    log=logs.append,
+                )
+            self.assertEqual(len(captured), 1)
+            joined = " ".join(captured[0])
+            self.assertIn("ass=", joined)
+            self.assertNotIn("overlay=x=0:y=0:format=rgb:alpha=straight", joined)
+            self.assertTrue(any("не готова" in line for line in logs))
+
+    def test_processor_emits_hyperframes_stats_and_slow_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "in.mp4"
+            src.write_bytes(b"x" * 1024)
+            ass = root / "sub.ass"
+            ass.write_text("[Events]\n", encoding="utf-8")
+            hint = hyperframes_renderer.make_slow_motion_hint(48.0, 10.0, timed_out=True)
+            stats_seen: list[dict] = []
+            logs: list[str] = []
+
+            def fake_overlay(**kwargs):
+                return {
+                    "ok": False,
+                    "error": "timeout",
+                    "timed_out": True,
+                    "hf_render_sec": 48.0,
+                    "slow": True,
+                    "slow_motion_hint": hint,
+                }
+
+            def fake_render_clip(self, cmd, duration, **kwargs):
+                out = Path(cmd[-1])
+                out.write_bytes(b"x" * 20000)
+                return out
+
+            with (
+                mock.patch.object(processor, "has_audio_stream", return_value=False),
+                mock.patch.object(processor, "has_video_stream", return_value=True),
+                mock.patch.object(processor, "measure_loudness", return_value=None),
+                mock.patch.object(processor, "_prepare_ascii_subtitle", return_value=(ass, None)),
+                mock.patch.object(processor, "_safe_ascii_fonts_dir", return_value=None),
+                mock.patch.object(hf_manager, "is_ready", return_value=True),
+                mock.patch.object(
+                    hyperframes_renderer, "render_overlay", side_effect=fake_overlay
+                ),
+                mock.patch.object(
+                    processor.Renderer, "render_clip", autospec=True, side_effect=fake_render_clip
+                ),
+            ):
+                processor.render_clips(
+                    "ffmpeg",
+                    str(src),
+                    [splitter.Segment(0.0, 4.0)],
+                    root / "out",
+                    "center",
+                    "libx264",
+                    subtitle_paths=[ass],
+                    hyperframes_enabled=True,
+                    hyperframes_words=[[{"word": "Тест", "start": 0.0, "end": 0.8}]],
+                    log=logs.append,
+                    on_hyperframes_stats=stats_seen.append,
+                )
+            self.assertEqual(len(stats_seen), 1)
+            stat = stats_seen[0]
+            self.assertEqual(stat["clip_index"], 1)
+            self.assertTrue(stat["slow"])
+            self.assertTrue(stat["timed_out"])
+            self.assertTrue(stat["fallback"])
+            self.assertEqual(stat["hf_render_sec"], 48.0)
+            self.assertIn("clip_dur", stat)
+            self.assertIn("hf_render_ratio", stat)
+            self.assertEqual(stat["slow_motion_hint"]["action"], "disable_hyperframes")
+            self.assertTrue(any("таймаут" in line for line in logs))
+
 
 class TestHyperframesApi(unittest.TestCase):
-    def test_status_install_cancel_remove_endpoints(self) -> None:
+    def test_status_install_cancel_remove_endpoints_and_auth(self) -> None:
         from fastapi.testclient import TestClient
 
         from studio.server.app import create_app
@@ -623,8 +1058,9 @@ class TestHyperframesApi(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
+            db = StudioDB(root / "studio.db")
             app = create_app(
-                db=StudioDB(root / "studio.db"),
+                db=db,
                 web_dist=root / "no_dist",
                 api_token="hf-test-token",
                 server_port=8765,
@@ -639,14 +1075,17 @@ class TestHyperframesApi(unittest.TestCase):
                 "error": "",
                 "browser_found": False,
                 "install_dir": str(root),
+                "performance_advice": {"status": "ok", "reason": "ok"},
             }
+            state = dict(fake_status)
+
+            def fake_start(force=False):
+                state["installing"] = True
+                return {"ok": True, "started": True, **state}
+
             with (
-                mock.patch.object(hf_manager, "get_status", return_value=dict(fake_status)),
-                mock.patch.object(
-                    hf_manager,
-                    "start_install",
-                    return_value={"ok": True, "started": True, **fake_status, "installing": True},
-                ) as start,
+                mock.patch.object(hf_manager, "get_status", side_effect=lambda: dict(state)),
+                mock.patch.object(hf_manager, "start_install", side_effect=fake_start) as start,
                 mock.patch.object(
                     hf_manager,
                     "cancel_install",
@@ -658,19 +1097,262 @@ class TestHyperframesApi(unittest.TestCase):
                     return_value={"ok": True, "removed": False, **fake_status},
                 ),
             ):
+                # Без X-API-Token все /api/hyperframes/* закрыты middleware.
+                unauth = TestClient(app)
+                for method, path in (
+                    ("GET", "/api/hyperframes/status"),
+                    ("POST", "/api/hyperframes/install"),
+                    ("POST", "/api/hyperframes/cancel"),
+                    ("DELETE", "/api/hyperframes"),
+                ):
+                    rr = unauth.request(method, path)
+                    self.assertEqual(rr.status_code, 401, f"{method} {path}")
+
                 r = client.get("/api/hyperframes/status")
                 self.assertEqual(r.status_code, 200)
                 self.assertFalse(r.json()["installed"])
+                self.assertEqual(r.json()["performance_advice"]["status"], "ok")
                 r = client.post("/api/hyperframes/install", json={"force": True})
                 self.assertEqual(r.status_code, 200)
                 self.assertTrue(r.json().get("started"))
                 start.assert_called_once_with(force=True)
+                # Повторный параллельный install → 409, второй запуск не происходит.
+                r2 = client.post("/api/hyperframes/install", json={"force": True})
+                self.assertEqual(r2.status_code, 409)
+                self.assertEqual(start.call_count, 1)
+                state["installing"] = False
                 r = client.post("/api/hyperframes/cancel")
                 self.assertEqual(r.status_code, 200)
                 cancel.assert_called_once()
                 r = client.delete("/api/hyperframes")
                 self.assertEqual(r.status_code, 200)
                 self.assertTrue(r.json().get("ok"))
+
+            # Один клик «Отключить моушн-графику» из подсказки проекта.
+            proj = db.create_project(
+                "Тест",
+                "in.mp4",
+                "video",
+                {"hf_enabled": True, "clip_len": 30},
+                project_id="p_hf_disable",
+            )
+            hint = hyperframes_renderer.make_slow_motion_hint(48.0, 10.0)
+            db.update_project(
+                proj["id"],
+                checkpoint={"slow_motion_hint": hint, "hyperframes_stats": [{"hf_render_sec": 48}]},
+            )
+            detail = client.get(f"/api/projects/{proj['id']}")
+            self.assertEqual(detail.status_code, 200)
+            self.assertEqual(
+                detail.json()["project"]["slow_motion_hint"]["action"],
+                "disable_hyperframes",
+            )
+            r = client.post(f"/api/projects/{proj['id']}/hyperframes/disable")
+            self.assertEqual(r.status_code, 200)
+            body = r.json()
+            self.assertTrue(body["ok"])
+            self.assertFalse(body["project"]["config"]["hf_enabled"])
+            self.assertIsNone(body["project"]["slow_motion_hint"])
+            self.assertFalse(db.get_project(proj["id"])["config"]["hf_enabled"])
+
+    def test_status_endpoint_reports_weak_pc_advice(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from studio.server.app import create_app
+        from studio.server.db import StudioDB
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            db = StudioDB(base / "studio.db")
+            app = create_app(
+                db=db,
+                web_dist=base / "no_dist",
+                api_token="hf-test-token",
+                server_port=8765,
+            )
+            client = TestClient(app, headers={"X-API-Token": "hf-test-token"})
+            app_dir = base / "app"
+            _make_fake_runtime(app_dir / "tools" / "hyperframes")
+            edge = base / "msedge.exe"
+            edge.write_bytes(b"fake-edge")
+            env = {
+                "BOCUT_DATA_DIR": str(base / "data"),
+                "BOCUT_HYPERFRAMES_DIR": "",
+                "BOCUT_BROWSER_PATH": "",
+            }
+            with (
+                mock.patch.object(runtime, "app_dir", return_value=app_dir),
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(hf_manager, "detect_system_node", return_value=None),
+                mock.patch.object(
+                    hf_manager,
+                    "find_system_browser",
+                    return_value=hf_manager._browser_entry_for_path(edge, source="system"),
+                ),
+                mock.patch.object(
+                    hardware,
+                    "detect_hardware",
+                    return_value=_fake_hw(cores=4, ram=8.0, encoders=["libx264"], gpu=""),
+                ),
+            ):
+                r = client.get("/api/hyperframes/status")
+            self.assertEqual(r.status_code, 200)
+            data = r.json()
+            self.assertTrue(data["ready"])
+            self.assertEqual(data["runtime_source"], "bundled")
+            self.assertEqual(data["performance_advice"]["status"], "weak_pc")
+            self.assertIn("4 ядра", data["performance_advice"]["reason"])
+
+    def test_ai_diagnose_context_and_disable_hyperframes_action(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from studio.server.app import create_app
+        from studio.server.db import StudioDB
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            db = StudioDB(base / "studio.db")
+            app = create_app(
+                db=db,
+                web_dist=base / "no_dist",
+                api_token="hf-test-token",
+                server_port=8765,
+            )
+            client = TestClient(app, headers={"X-API-Token": "hf-test-token"})
+            proj = db.create_project(
+                "Медленный рендер",
+                "in.mp4",
+                "video",
+                {"hf_enabled": True},
+                project_id="p_ai_hf",
+            )
+            hint = hyperframes_renderer.make_slow_motion_hint(48.0, 10.0)
+            db.update_project(
+                proj["id"],
+                checkpoint={
+                    "slow_motion_hint": hint,
+                    "hyperframes_stats": [{"clip_index": 1, "hf_render_sec": 48.0, "clip_dur": 10.0}],
+                },
+            )
+            seen: dict = {}
+
+            def fake_diag(error, logs, system_info, **kwargs):
+                seen["system_info"] = json.loads(system_info)
+                return {
+                    "title": "Медленный рендер",
+                    "explanation": "Отключите моушн-графику",
+                    "actions": ["disable_hyperframes"],
+                    "remaining": 10,
+                    "limit": 12,
+                }
+
+            with (
+                mock.patch.object(ai_assistant, "diagnose_error", side_effect=fake_diag),
+                mock.patch.object(ai_assistant, "is_enabled", return_value=True),
+                mock.patch.object(hardware, "detect_hardware", return_value=_fake_hw()),
+            ):
+                r = client.post(
+                    "/api/ai/diagnose",
+                    json={"job_id": proj["id"], "error": "рендер замедлился"},
+                )
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.json()["actions"], ["disable_hyperframes"])
+                hf_ctx = seen["system_info"]["hyperframes"]
+                self.assertTrue(hf_ctx["project_enabled"])
+                self.assertEqual(hf_ctx["slow_motion_hint"]["action"], "disable_hyperframes")
+                self.assertEqual(hf_ctx["hf_render_sec_max"], 48.0)
+                self.assertIn("disable_hyperframes", hf_ctx.get("recommendation", ""))
+
+                act = client.post(
+                    "/api/ai/action",
+                    json={"action_id": "disable_hyperframes", "job_id": proj["id"]},
+                )
+                self.assertEqual(act.status_code, 200)
+                self.assertTrue(act.json()["ok"])
+                saved = db.get_project(proj["id"])
+                self.assertFalse(saved["config"]["hf_enabled"])
+                self.assertIsNone(saved["checkpoint"].get("slow_motion_hint"))
+
+    def test_prepare_bundle_prune_offline_and_installer_wiring(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "prepare_hyperframes_bundle",
+            ROOT / "scripts" / "prepare_hyperframes_bundle.py",
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "bundle"
+            # Node: должен остаться только node.exe.
+            (root / "node" / "npm").mkdir(parents=True)
+            (root / "node" / "node_modules" / "npm").mkdir(parents=True)
+            (root / "node" / "node.exe").write_bytes(b"MZ" + b"0" * 100)
+            (root / "node" / "npm" / "npm-cli.js").write_text("// npm", encoding="utf-8")
+            (root / "node" / "npx.cmd").write_text("@echo npx", encoding="utf-8")
+            (root / "node" / "README.md").write_text("docs", encoding="utf-8")
+            # Runtime: остаются node_modules с нужным кодом и локальным GSAP.
+            pkg = root / "runtime" / "node_modules" / "hyperframes"
+            (pkg / "bin").mkdir(parents=True)
+            (pkg / "bin" / "hyperframes.mjs").write_text("// cli", encoding="utf-8")
+            (pkg / "package.json").write_text('{"version":"0.10.75"}', encoding="utf-8")
+            (pkg / "README.md").write_text("docs", encoding="utf-8")
+            (pkg / "dist").mkdir()
+            (pkg / "dist" / "index.js").write_text("// runtime", encoding="utf-8")
+            (pkg / "dist" / "index.js.map").write_text("{}", encoding="utf-8")
+            (pkg / "dist" / "index.d.ts").write_text("export {};", encoding="utf-8")
+            (pkg / "test").mkdir()
+            (pkg / "test" / "x.test.js").write_text("// test", encoding="utf-8")
+            gsap = pkg / "dist" / "vendor" / "npm" / "gsap@3.14.2" / "dist" / "gsap.min.js"
+            gsap.parent.mkdir(parents=True)
+            gsap.write_text("// local gsap", encoding="utf-8")
+            dep = root / "runtime" / "node_modules" / "left-pad"
+            (dep / "test").mkdir(parents=True)
+            (dep / "index.js").write_text("module.exports=1;", encoding="utf-8")
+            (dep / "test" / "index.test.js").write_text("// test", encoding="utf-8")
+            (dep / "index.js.map").write_text("{}", encoding="utf-8")
+            (root / "runtime" / "node_modules" / "npm").mkdir(parents=True)
+            (root / "runtime" / "node_modules" / "npm" / "index.js").write_text("// npm", encoding="utf-8")
+            (root / "runtime" / "node_modules" / ".bin").mkdir(parents=True)
+            (root / "runtime" / "node_modules" / ".bin" / "hyperframes.cmd").write_text("x", encoding="utf-8")
+            (root / "runtime" / "package.json").write_text("{}", encoding="utf-8")
+            (root / "runtime" / "package-lock.json").write_text("{}", encoding="utf-8")
+            (root / "downloads").mkdir()
+            (root / "downloads" / "node.zip").write_bytes(b"zip")
+            (root / "npm-cache").mkdir()
+            stats = mod.prune_bundle(root)
+            self.assertGreater(stats["removed_bytes"], 0)
+            self.assertTrue((root / "node" / "node.exe").is_file())
+            self.assertFalse((root / "node" / "npm").exists())
+            self.assertFalse((root / "node" / "npx.cmd").exists())
+            self.assertFalse((root / "node" / "README.md").exists())
+            self.assertTrue((pkg / "bin" / "hyperframes.mjs").is_file())
+            self.assertTrue((pkg / "package.json").is_file())
+            self.assertTrue((pkg / "dist" / "index.js").is_file())
+            self.assertTrue(gsap.is_file(), "локальный GSAP должен сохраняться")
+            self.assertTrue((dep / "index.js").is_file())
+            self.assertFalse((pkg / "README.md").exists())
+            self.assertFalse((pkg / "dist" / "index.js.map").exists())
+            self.assertFalse((pkg / "dist" / "index.d.ts").exists())
+            self.assertFalse((pkg / "test").exists())
+            self.assertFalse((dep / "test").exists())
+            self.assertFalse((root / "runtime" / "node_modules" / "npm").exists())
+            self.assertFalse((root / "runtime" / "node_modules" / ".bin").exists())
+            self.assertFalse((root / "runtime" / "package-lock.json").exists())
+            self.assertFalse((root / "downloads").exists())
+            self.assertFalse((root / "npm-cache").exists())
+
+        iss = (ROOT / "packaging" / "installer.iss").read_text(encoding="utf-8")
+        iss_update = (ROOT / "packaging" / "installer-update.iss").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github" / "workflows" / "release-win.yml").read_text(encoding="utf-8")
+        build_release = (ROOT / "build" / "build_release.py").read_text(encoding="utf-8")
+        for text in (iss, iss_update):
+            self.assertIn("{#HyperframesDir}", text)
+            self.assertIn("{app}\\tools\\hyperframes", text)
+            self.assertIn("InstallDelete", text)
+        self.assertIn("prepare_hyperframes_bundle.py", workflow)
+        self.assertIn("/DHyperframesDir=", workflow)
+        self.assertIn("prepare_hyperframes_bundle.py", build_release)
+        self.assertIn("build_hyperframes/", (ROOT / ".gitignore").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
