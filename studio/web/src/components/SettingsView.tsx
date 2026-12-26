@@ -6,6 +6,7 @@ import type { UpdateController } from "../hooks/useUpdateStatus";
 import { HelpTip } from "./HelpTip";
 import { CudaCard } from "./CudaCard";
 import { VulkanCard } from "./VulkanCard";
+import { HyperframesCard } from "./HyperframesCard";
 import { UI_SCALE_OPTIONS, useUiScale } from "../utils/uiScale";
 
 interface Props {
@@ -1412,6 +1413,12 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh, update 
         {/* Ускорение речи на GPU (NVIDIA CUDA / AMD-Intel Vulkan) */}
         <CudaCard />
         <VulkanCard
+          onChanged={async () => {
+            await onHealthRefresh(true);
+            await load();
+          }}
+        />
+        <HyperframesCard
           onChanged={async () => {
             await onHealthRefresh(true);
             await load();

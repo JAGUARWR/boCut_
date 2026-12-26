@@ -99,6 +99,11 @@ const FALLBACK_CONFIG: StudioConfig = {
   hook_size: 64,
   hook_color: "#FFFFFF",
   hook_y: 220,
+  hf_enabled: false,
+  hf_subtitle_style: "pop",
+  hf_ai_overlays: false,
+  hf_progress_bar: false,
+  hf_overlay_events: null,
 };
 
 export default function App() {

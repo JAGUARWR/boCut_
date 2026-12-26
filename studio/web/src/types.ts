@@ -113,6 +113,45 @@ export interface AudioTrackInfo {
   label: string;
 }
 
+export interface HyperframesOverlayEvent {
+  type: "stat_card" | "callout" | "emoji_pop";
+  start_sec: number;
+  duration_sec: number;
+  title?: string;
+  text?: string;
+  value?: string;
+  emoji?: string;
+  position?: "top_left" | "top_right" | "mid_left" | "mid_right";
+}
+
+export interface HyperframesStatus {
+  installed?: boolean;
+  ready?: boolean;
+  installing?: boolean;
+  progress_pct?: number;
+  stage?: string;
+  error?: string;
+  cancelled?: boolean;
+  finished?: boolean;
+  install_dir?: string;
+  node_version?: string;
+  node?: { path?: string; version?: string; source?: string; supported?: boolean } | null;
+  system_node?: { path?: string; version?: string; source?: string; supported?: boolean } | null;
+  hyperframes_version?: string;
+  browser?: { name?: string; kind?: string; path?: string; source?: string } | null;
+  browser_found?: boolean;
+  browser_path?: string;
+  browser_name?: string;
+  browser_kind?: string;
+  browser_source?: string;
+  using_system_browser?: boolean;
+  package?: string;
+  ok?: boolean;
+  started?: boolean;
+  already_running?: boolean;
+  already_ready?: boolean;
+}
+
 export interface StudioConfig {
   source_mode: "video" | "stream_vod" | "movies";
   mode: "local" | "ai" | "duration" | "loudness" | "timecodes";
@@ -208,6 +247,11 @@ export interface StudioConfig {
   overlay_scale?: number;
   overlay_start?: number | null;
   overlay_end?: number | null;
+  hf_enabled?: boolean;
+  hf_subtitle_style?: "pop" | "neon" | "plate";
+  hf_ai_overlays?: boolean;
+  hf_progress_bar?: boolean;
+  hf_overlay_events?: HyperframesOverlayEvent[] | null;
   max_quality?: "720p" | "1080p" | "max";
   auto_vod_minutes?: number;
   render_workers?: number;

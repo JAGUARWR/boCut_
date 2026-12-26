@@ -35,6 +35,7 @@ import {
   uniquifyLabel,
 } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
+import { HyperframesControls } from "./HyperframesControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
 import { MusicControls } from "./MusicControls";
@@ -1186,6 +1187,12 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </span>
                     </span>
                   </label>
+
+                  <HyperframesControls
+                    value={draft}
+                    fallback={draft}
+                    onChange={patch}
+                  />
 
                   <HookControls
                     mode="wizard"
