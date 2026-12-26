@@ -17,6 +17,7 @@ import type {
   DownloaderProbeResult,
   DownloaderTask,
   HealthInfo,
+  HyperframesStatus,
   LiveCapture,
   ModelsListResponse,
   Preset,
@@ -699,6 +700,21 @@ export const api = {
   cudaInstall: () => req<CudaStatus>("/api/cuda/install", { method: "POST" }),
   vulkanStatus: () => req<VulkanStatus>("/api/vulkan/status"),
   vulkanInstall: () => req<VulkanStatus>("/api/vulkan/install", { method: "POST" }),
+  hyperframesStatus: () => req<HyperframesStatus>("/api/hyperframes/status"),
+  hyperframesInstall: (force = false) =>
+    req<HyperframesStatus>("/api/hyperframes/install", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  hyperframesCancel: () =>
+    req<HyperframesStatus>("/api/hyperframes/cancel", { method: "POST" }),
+  hyperframesRemove: () =>
+    req<HyperframesStatus>("/api/hyperframes", { method: "DELETE" }),
+  disableProjectHyperframes: (projectId: string) =>
+    req<{ ok: boolean; project: Project }>(
+      `/api/projects/${encodeURIComponent(projectId)}/hyperframes/disable`,
+      { method: "POST" }
+    ),
   downloaderProbe: (url: string) =>
     req<DownloaderProbeResult>("/api/downloader/probe", {
       method: "POST",

@@ -470,6 +470,19 @@ def _banner_input_args(path: str, ffprobe: str | None = None, loop: bool = True)
     return ["-i", path]  # прочие статичные изображения
 
 
+def _alpha_overlay_input_args(path: Path | str, ffprobe: str | None = None) -> list[str]:
+    """Вход прозрачного WebM/видео-оверлея: родной libvpx-декодер сохраняет альфу."""
+    ext = Path(path).suffix.lower()
+    args: list[str] = []
+    if ext in _BANNER_VIDEO_EXTS:
+        codec = _probe_banner_codec(str(path), ffprobe)
+        if codec == "vp9":
+            args += ["-c:v", "libvpx-vp9"]
+        elif codec == "vp8":
+            args += ["-c:v", "libvpx"]
+    return args + ["-i", str(path)]
+
+
 def _escape_filter_path(path) -> str:
     """Путь к файлу внутри filter_complex: прямые слэши, двоеточие экранируется.
 
@@ -926,6 +939,8 @@ def build_filter_complex(
     overlay_scale: float = 0.65,
     overlay_start: float | None = None,
     overlay_end: float | None = None,
+    hyperframes_overlay_path: str | None = None,
+    hyperframes_input_idx: int | None = None,
 ) -> str:
     """Собирает graph фильтров для кадра 1080x1920."""
     eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
@@ -1193,7 +1208,25 @@ def build_filter_complex(
         parts.append(f"{last}{post}[u_post]")
         last = "[u_post]"
 
-    if subtitles:
+    # Прозрачный слой HyperFrames ставится ПОСЛЕ скорости/FPS уникализации,
+    # чтобы кинетические субтитры/плашки жили в итоговой шкале клипа и не
+    # искажались микро-зумом. ASS при наличии HF-слоя отключается (без дублей).
+    hf_idx = (
+        int(hyperframes_input_idx)
+        if (hyperframes_overlay_path and hyperframes_input_idx is not None)
+        else None
+    )
+    if hf_idx is not None:
+        parts.append(
+            f"[{hf_idx}:v]format=rgba,fps={_RENDER_FPS},setpts=PTS-STARTPTS[hf_src]"
+        )
+        parts.append(
+            f"{last}[hf_src]overlay=x=0:y=0:format=rgb:alpha=straight:"
+            "eof_action=pass:shortest=0[hf_ov]"
+        )
+        last = "[hf_ov]"
+
+    if subtitles and hf_idx is None:
         ass = f"{last}ass={_escape_filter_path(subtitles)}"
         if fonts_dir:
             ass += f":fontsdir={_escape_filter_path(fonts_dir)}"
@@ -1471,6 +1504,7 @@ def build_command(
     music_file: str | None = None,
     music_volume: float = 0.25,
     music_fade_out: bool = True,
+    hyperframes_overlay_path: str | None = None,
 ) -> list[str]:
     ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
     if not Path(ffprobe).is_file():
@@ -1556,6 +1590,18 @@ def build_command(
         args += ["-i", str(candidate)]
         next_idx += 1
 
+    hf_idx: int | None = None
+    if hyperframes_overlay_path:
+        hf_candidate = Path(hyperframes_overlay_path)
+        try:
+            hf_ok = hf_candidate.is_file() and hf_candidate.stat().st_size > 0
+        except OSError:
+            hf_ok = False
+        if hf_ok:
+            hf_idx = next_idx
+            args += _alpha_overlay_input_args(hf_candidate, ffprobe)
+            next_idx += 1
+
     music_idx: int | None = None
     if music_active and music_path is not None:
         music_idx = next_idx
@@ -1593,6 +1639,8 @@ def build_command(
         overlay_scale=overlay_scale,
         overlay_start=overlay_start,
         overlay_end=overlay_end,
+        hyperframes_overlay_path=str(hf_candidate) if hf_idx is not None else None,
+        hyperframes_input_idx=hf_idx,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
     source_has_audio = bool(has_audio)
@@ -2060,6 +2108,15 @@ def render_clips(
     music_file: str | None = None,
     music_volume: float = 0.25,
     music_fade_out: bool = True,
+    hyperframes_enabled: bool = False,
+    hyperframes_style: str = "pop",
+    hyperframes_progress_bar: bool = False,
+    hyperframes_words: list[list[dict]] | None = None,
+    hyperframes_events: list[list[dict]] | None = None,
+    hyperframes_hooks: list[str] | None = None,
+    hyperframes_hook_duration: float = 3.2,
+    hyperframes_work_dir: Path | None = None,
+    on_hyperframes_stats: Callable[[dict], None] | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -2080,6 +2137,26 @@ def render_clips(
     if music_file and paths.resolve_music_path(str(music_file).strip(), must_exist=True) is None:
         log(f"Фоновая музыка «{music_file}» не найдена — рендер без музыки")
         music_file = None
+    hf_enabled = bool(hyperframes_enabled)
+    if hf_enabled:
+        try:
+            from core import hyperframes_manager
+
+            if not hyperframes_manager.is_ready():
+                log(
+                    "Моушн-графика HyperFrames не готова (нужны установленный модуль "
+                    "и Edge/Chrome) — рендер с обычными субтитрами"
+                )
+                hf_enabled = False
+        except Exception as exc:
+            log(f"Моушн-графика HyperFrames недоступна ({exc}) — обычный рендер")
+            hf_enabled = False
+    hf_lock = threading.Lock()
+    hf_work_root = (
+        Path(hyperframes_work_dir)
+        if hyperframes_work_dir is not None
+        else (paths.TEMP_DIR / "hyperframes")
+    )
     if banner is not None:
         bpath = Path(banner.path)
         ext = bpath.suffix.lower()
@@ -2298,6 +2375,132 @@ def render_clips(
             if on_measured_loudness is not None:
                 on_measured_loudness(index, measured)
         audio_filter = build_audio_filter(measured, render_segment.duration)
+        hf_overlay_path: Path | None = None
+        hf_clip_dir: Path | None = None
+        if hf_enabled:
+
+            def _emit_hf_stat(stat: dict) -> None:
+                if on_hyperframes_stats is None:
+                    return
+                try:
+                    on_hyperframes_stats(stat)
+                except Exception:
+                    pass
+
+            hf_started = time.monotonic()
+            hf_rendered_dur = float(render_segment.duration)
+            hf_res: dict | None = None
+            try:
+                from core import hyperframes_renderer
+
+                raw_hf_words: list[dict] = []
+                if hyperframes_words and index < len(hyperframes_words):
+                    raw_hf_words = list(hyperframes_words[index] or [])
+                raw_hf_events: list[dict] = []
+                if hyperframes_events and index < len(hyperframes_events):
+                    raw_hf_events = list(hyperframes_events[index] or [])
+                hf_hook = ""
+                if hyperframes_hooks and index < len(hyperframes_hooks):
+                    hf_hook = str(hyperframes_hooks[index] or "")
+                pause_window = (
+                    plan_i
+                    if (
+                        banner_i is not None
+                        and plan_i is not None
+                        and getattr(banner_i, "pause_video", False)
+                    )
+                    else None
+                )
+                timeline_plan = _timeline_plan(uniq_plan, _pause_duration(banner_i, plan_i))
+                plan_active = bool(timeline_plan is not None and timeline_plan.active)
+                mapped_hf = hyperframes_renderer.map_clip_timeline(
+                    raw_hf_words,
+                    raw_hf_events,
+                    clip_duration=render_segment.duration,
+                    pause_window=pause_window,
+                    trim_start=timeline_plan.trim_start if plan_active and timeline_plan else 0.0,
+                    trim_end=timeline_plan.trim_end if plan_active and timeline_plan else 0.0,
+                    speed=timeline_plan.speed if plan_active and timeline_plan else 1.0,
+                    plan_active=plan_active,
+                    music_active=bool(music_file),
+                )
+                hf_rendered_dur = float(mapped_hf["duration"])
+                hf_clip_dir = hf_work_root / f"clip_{index + 1:03d}_{uuid.uuid4().hex[:8]}"
+                hf_clip_dir.mkdir(parents=True, exist_ok=True)
+                with hf_lock:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise CancelledError("Рендер отменён пользователем")
+                    hf_res = hyperframes_renderer.render_overlay(
+                        out_dir=hf_clip_dir,
+                        duration=hf_rendered_dur,
+                        fps=_RENDER_FPS,
+                        style=hyperframes_style,
+                        words=mapped_hf["words"],
+                        events=mapped_hf["events"],
+                        hook_text=hf_hook,
+                        hook_duration=hyperframes_hook_duration,
+                        progress_bar=hyperframes_progress_bar,
+                        cancel_event=cancel_event,
+                        ffmpeg=ffmpeg,
+                        ffprobe=ffprobe_bin,
+                        log=log,
+                    )
+                if hf_res.get("ok") and Path(str(hf_res.get("path") or "")).is_file():
+                    hf_overlay_path = Path(str(hf_res["path"]))
+                elif not hf_res.get("skipped"):
+                    log(
+                        f"Клип {index + 1}: HyperFrames-оверлей не создан — "
+                        "рендер с обычными субтитрами"
+                    )
+                hf_elapsed = max(0.0, time.monotonic() - hf_started)
+                hint = hf_res.get("slow_motion_hint")
+                stat = {
+                    "clip_index": index + 1,
+                    "hf_render_sec": round(float(hf_res.get("hf_render_sec", hf_elapsed) or 0.0), 2),
+                    "clip_dur": round(hf_rendered_dur, 2),
+                    "hf_render_ratio": round(hf_elapsed / max(0.1, hf_rendered_dur), 2),
+                    "slow": bool(hint),
+                    "timed_out": bool(hf_res.get("timed_out")),
+                    "fallback": hf_overlay_path is None and not bool(hf_res.get("skipped")),
+                    "skipped": bool(hf_res.get("skipped")),
+                    "slow_motion_hint": hint,
+                }
+                if hint:
+                    log(f"Клип {index + 1}: {hint.get('message')}")
+                _emit_hf_stat(stat)
+            except CancelledError:
+                if hf_clip_dir is not None:
+                    shutil.rmtree(hf_clip_dir, ignore_errors=True)
+                raise
+            except Exception as exc:
+                log(
+                    f"Клип {index + 1}: моушн-графика не применена "
+                    f"({str(exc)[:160]}) — рендер с обычными субтитрами"
+                )
+                hf_overlay_path = None
+                hf_elapsed = max(0.0, time.monotonic() - hf_started)
+                try:
+                    from core import hyperframes_renderer
+
+                    hint = hyperframes_renderer.make_slow_motion_hint(
+                        hf_elapsed, hf_rendered_dur
+                    )
+                    stat = {
+                        "clip_index": index + 1,
+                        "hf_render_sec": round(hf_elapsed, 2),
+                        "clip_dur": round(hf_rendered_dur, 2),
+                        "hf_render_ratio": round(hf_elapsed / max(0.1, hf_rendered_dur), 2),
+                        "slow": bool(hint),
+                        "timed_out": False,
+                        "fallback": True,
+                        "skipped": False,
+                        "slow_motion_hint": hint,
+                    }
+                    if hint:
+                        log(f"Клип {index + 1}: {hint.get('message')}")
+                    _emit_hf_stat(stat)
+                except Exception:
+                    pass
         # Staged-файл рядом с выходом: при сбое старый MP4 остаётся доступен.
         # Отменённый воркер ещё может удалять свой файл при старте повторного рендера.
         staged = out_dir / f".staged_{index + 1:03d}_{uuid.uuid4().hex[:10]}.mp4"
@@ -2316,12 +2519,18 @@ def render_clips(
             uniq_sub: Path | None = None
             tmp_sub_cleanup: Path | None = None
             try:
-                if uniq_plan is not None and uniq_plan.active and raw_sub is not None:
-                    uniq_sub = out_dir / f".uniq_sub_{index:03d}_{uuid.uuid4().hex[:6]}.ass"
-                    ass_plan = _timeline_plan(uniq_plan, _pause_duration(banner_i, plan_i))
-                    uniquifier.adjust_ass_file(raw_sub, ass_plan, uniq_sub)
-                safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(uniq_sub or raw_sub)
-                safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
+                if hf_overlay_path is not None:
+                    # Кинетические субтитры/хук HyperFrames уже в прозрачном слое:
+                    # стандартный ASS-фильтр автоматически отключается.
+                    safe_sub = None
+                    safe_fonts = None
+                else:
+                    if uniq_plan is not None and uniq_plan.active and raw_sub is not None:
+                        uniq_sub = out_dir / f".uniq_sub_{index:03d}_{uuid.uuid4().hex[:6]}.ass"
+                        ass_plan = _timeline_plan(uniq_plan, _pause_duration(banner_i, plan_i))
+                        uniquifier.adjust_ass_file(raw_sub, ass_plan, uniq_sub)
+                    safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(uniq_sub or raw_sub)
+                    safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
                 # Пользовательский мультивыбор приоритетнее одиночного пресета
                 # во всех режимах, а не только в full_retention.
                 clip_ret_video = resolve_retention_video_for_clip(
@@ -2356,6 +2565,9 @@ def render_clips(
                     music_file=music_file,
                     music_volume=music_volume,
                     music_fade_out=music_fade_out,
+                    hyperframes_overlay_path=(
+                        str(hf_overlay_path) if hf_overlay_path is not None else None
+                    ),
                 )
                 renderer.render_clip(
                     cmd, render_segment.duration, progress=clip_progress,
@@ -2373,21 +2585,25 @@ def render_clips(
                     safe_unlink(uniq_sub)
 
         try:
-            _attempt_render_with_fallback(
-                attempt_fn=_attempt_render,
-                active_encoder=active_encoder,
-                active_preset=active_preset,
-                state=state,
-                lock=lock,
-                clip_index=index,
-                log=log,
-            )
-            if cancel_event is not None and cancel_event.is_set():
-                raise CancelledError("Рендер отменён пользователем")
-            finalize_clip(staged, out_path)
-        except BaseException:
-            safe_unlink(staged)
-            raise
+            try:
+                _attempt_render_with_fallback(
+                    attempt_fn=_attempt_render,
+                    active_encoder=active_encoder,
+                    active_preset=active_preset,
+                    state=state,
+                    lock=lock,
+                    clip_index=index,
+                    log=log,
+                )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CancelledError("Рендер отменён пользователем")
+                finalize_clip(staged, out_path)
+            except BaseException:
+                safe_unlink(staged)
+                raise
+        finally:
+            if hf_clip_dir is not None:
+                shutil.rmtree(hf_clip_dir, ignore_errors=True)
         with lock:
             results[index] = out_path
             state["done"] += 1

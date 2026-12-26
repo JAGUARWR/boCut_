@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core import hardware, paths, retention_bg, time_range
+from core.hyperframes_templates import normalize_style_id
 from core.pipeline import JobConfig
 from core.processor import MAX_MUSIC_CLIP_DURATION, BannerSettings, SplitSettings
 from utils import env_file
@@ -138,6 +139,11 @@ def default_studio_config() -> dict:
         "hook_duration_sec": 3.5,
         "hook_max_width_pct": 84,
         "hook_uppercase": False,
+        "hf_enabled": True,
+        "hf_subtitle_style": "pop",         # pop | neon | plate
+        "hf_ai_overlays": False,            # AI-плашки через Gemini Flash (core.ai)
+        "hf_progress_bar": False,           # тонкий прогресс-бар удержания
+        "hf_overlay_events": None,          # список AI-плашек per-clip overrides
     }
 
 
@@ -403,6 +409,14 @@ def _normalize_config_types(cfg: dict, *, explicit_retention_enabled: bool | Non
     vol = _as_float(cfg.get("music_volume"), 0.25)
     cfg["music_volume"] = max(0.05, min(1.0, float(vol if vol is not None else 0.25)))
     cfg["music_fade_out"] = bool(_as_bool(cfg.get("music_fade_out"), True))
+    cfg["hf_subtitle_style"] = normalize_style_id(cfg.get("hf_subtitle_style"))
+    raw_hf_events = cfg.get("hf_overlay_events")
+    if isinstance(raw_hf_events, list):
+        cfg["hf_overlay_events"] = [
+            dict(ev) for ev in raw_hf_events[:20] if isinstance(ev, dict)
+        ]
+    else:
+        cfg["hf_overlay_events"] = None
     if cfg.get("music_file"):
         for key, default in (("clip_len", 45.0), ("movie_part_len", 75.0)):
             val = _as_float(cfg.get(key), default)
@@ -431,7 +445,14 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
             # а не «оставить значение из базы».
             if (
                 v is not None
-                or k in ("subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end", "music_file")
+                or k in (
+                    "subtitle_y_pct",
+                    "overlay_image_path",
+                    "overlay_start",
+                    "overlay_end",
+                    "music_file",
+                    "hf_overlay_events",
+                )
                 or k in RETENTION_KEYS
             ):
                 cfg[k] = v
@@ -824,6 +845,15 @@ def build_job_config(
         music_file=music_file,
         music_volume=music_volume,
         music_fade_out=music_fade_out,
+        hf_enabled=_as_bool(cfg.get("hf_enabled"), True),
+        hf_subtitle_style=normalize_style_id(cfg.get("hf_subtitle_style")),
+        hf_ai_overlays=_as_bool(cfg.get("hf_ai_overlays"), False),
+        hf_progress_bar=_as_bool(cfg.get("hf_progress_bar"), False),
+        hf_overlay_events=(
+            cfg.get("hf_overlay_events")
+            if isinstance(cfg.get("hf_overlay_events"), list)
+            else None
+        ),
         movie_autocrop=is_movies and bool(cfg.get("movie_autocrop", True)),
         movie_split_mode=str(cfg.get("movie_split_mode") or "parts") if is_movies else "highlights",
         movie_part_len=movie_part_len,

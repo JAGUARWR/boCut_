@@ -30,6 +30,8 @@ import {
   retentionValidationError,
 } from "../utils/configNorm";
 import { BannerControls } from "./BannerControls";
+import { HyperframesControls } from "./HyperframesControls";
+import { HyperframesEventsEditor } from "./HyperframesEventsEditor";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
 import { MusicControls } from "./MusicControls";
@@ -116,7 +118,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [activeTab, setActiveTab] = useState<"text" | "subs" | "frame" | "hook">("text");
+  const [activeTab, setActiveTab] = useState<"text" | "subs" | "frame" | "hook" | "motion">("text");
   const [reloadTick, setReloadTick] = useState(0);
   const initialSnapshotRef = useRef<string>("");
 
@@ -642,12 +644,22 @@ export const ClipEditorModal: React.FC<Props> = ({
   const karaokeMode = previewSubStyle === "Караоке";
   const loadFailed = !loading && !initialSnapshotRef.current && Boolean(error);
   const previewSubSize = Math.max(56, Math.min(136, Math.round(Number(previewConfig.sub_size ?? 96))));
-  const tabs: Array<{ id: "text" | "subs" | "frame" | "hook"; label: string; hint: string }> = [
+  const tabs: Array<{ id: "text" | "subs" | "frame" | "hook" | "motion"; label: string; hint: string }> = [
     { id: "text", label: "Текст и слова", hint: "Время и правка слов" },
     { id: "subs", label: "Стиль субтитров", hint: "Шрифт, цвета и эффекты" },
     { id: "frame", label: "Кадр и фон", hint: "Режим, вебка и залипалка" },
     { id: "hook", label: "Хук и картинка", hint: "Текст и изображение" },
+    { id: "motion", label: "Моушн-графика", hint: "HyperFrames и AI-плашки" },
   ];
+  const hfEvents = Array.isArray(overrides.hf_overlay_events)
+    ? overrides.hf_overlay_events
+    : Array.isArray(safeGlobal.hf_overlay_events)
+      ? safeGlobal.hf_overlay_events
+      : [];
+  const hfEnabledForClip =
+    overrides.hf_enabled !== undefined
+      ? Boolean(overrides.hf_enabled)
+      : safeGlobal.hf_enabled !== false;
   const subtitleLabelState = (enabled: boolean) => (enabled ? " · вкл" : " · выкл");
 
   return (
@@ -815,6 +827,24 @@ export const ClipEditorModal: React.FC<Props> = ({
                     );
                   })}
                 </div>
+
+                <label className="flex items-center gap-2 text-[12.5px] text-[#D4D4D8] cursor-pointer px-0.5">
+                  <input
+                    type="checkbox"
+                    checked={hfEnabledForClip}
+                    onChange={(e) =>
+                      setOverrides((prev) => ({ ...prev, hf_enabled: e.target.checked }))
+                    }
+                    className="rounded accent-[#E4E4E7]"
+                    data-testid="clip-hf-enabled-toggle"
+                  />
+                  <span>
+                    Моушн-графика (HyperFrames) для этого клипа
+                    <span className="ml-1.5 text-[#71717A]">
+                      {hfEnabledForClip ? "· вкл" : "· выкл (останутся классические субтитры)"}
+                    </span>
+                  </span>
+                </label>
 
                 <div className="space-y-3">
                   {activeTab === "text" && (
@@ -1817,6 +1847,30 @@ export const ClipEditorModal: React.FC<Props> = ({
                           setOverrides((prev) => ({ ...prev, hook_text: hook, hook_enabled: true }))
                         }
                       />
+                    </>
+                  )}
+
+                  {activeTab === "motion" && (
+                    <>
+                      <HyperframesControls
+                        value={overrides}
+                        fallback={safeGlobal}
+                        onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                      />
+                      <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-2">
+                        <HyperframesEventsEditor
+                          events={hfEvents}
+                          duration={durationSec}
+                          disabled={saving}
+                          onChange={(next) =>
+                            setOverrides((prev) => ({ ...prev, hf_overlay_events: next }))
+                          }
+                        />
+                        <p className="text-[12px] text-slate-500 leading-relaxed">
+                          Моушн-графика и плашки применяются при перерендере клипа. После
+                          изменений нажмите «Перерендерить» внизу окна.
+                        </p>
+                      </div>
                     </>
                   )}
                 </div>

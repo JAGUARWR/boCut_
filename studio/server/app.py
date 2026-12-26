@@ -96,6 +96,7 @@ AI_ACTION_LABELS: dict[str, str] = {
     "switch_cpu_render": "Переключить рендер на CPU",
     "clear_cache": "Очистить временный кэш",
     "disable_retention": "Выключить залипалку",
+    "disable_hyperframes": "Отключить моушн-графику",
     "change_storage_dir": "Сменить папку хранения (вручную в настройках)",
     "retry_job": "Перезапустить задачу",
 }
@@ -104,6 +105,7 @@ AI_SAFE_ACTIONS = frozenset({
     "switch_cpu_render",
     "clear_cache",
     "disable_retention",
+    "disable_hyperframes",
     "retry_job",
 })
 _YTDLP_UPDATE_LOCK = threading.Lock()
@@ -748,10 +750,17 @@ def create_app(
                 return
             job_copy = dict(job)
         try:
+            proj_ctx = None
+            pid_ctx = str(job_copy.get("project_id") or "").strip()
+            if pid_ctx:
+                try:
+                    proj_ctx = studio_db.get_project(pid_ctx)
+                except Exception:
+                    proj_ctx = None
             res = ai_assistant.diagnose_error(
                 str(job_copy.get("error_text") or ""),
                 list(job_copy.get("logs") or []),
-                json.dumps(_ai_system_info(), ensure_ascii=False),
+                json.dumps(_ai_system_info(proj_ctx), ensure_ascii=False),
                 app_version=runtime.APP_VERSION,
                 proxy_url=_ai_proxy_url(),
             )
@@ -1204,7 +1213,8 @@ def create_app(
         if extra_overrides:
             for k, v in extra_overrides.items():
                 if v is not None or k in (
-                    "subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end", "music_file"
+                    "subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end",
+                    "music_file", "hf_overlay_events",
                 ):
                     ov[k] = v
         return merge_studio_config(base, ov)
@@ -3204,7 +3214,58 @@ def create_app(
     def _ai_proxy_url() -> str:
         return ai_assistant.resolve_proxy_url(os.environ.get("AI_PROXY_URL"))
 
-    def _ai_system_info() -> dict[str, Any]:
+    def _ai_hyperframes_context(proj: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Контекст HyperFrames для ИИ-диагностики (включённость, скорость, совет)."""
+        ctx: dict[str, Any] = {"enabled_default": True}
+        try:
+            from core import hyperframes_manager
+
+            st = hyperframes_manager.get_status()
+            ctx.update(
+                {
+                    "installed": bool(st.get("installed")),
+                    "ready": bool(st.get("ready")),
+                    "runtime_source": str(st.get("runtime_source") or ""),
+                    "performance_advice": st.get("performance_advice"),
+                }
+            )
+        except Exception:
+            pass
+        if isinstance(proj, dict):
+            cfg = proj.get("config") if isinstance(proj.get("config"), dict) else {}
+            cp = proj.get("checkpoint") if isinstance(proj.get("checkpoint"), dict) else {}
+            stats = cp.get("hyperframes_stats") if isinstance(cp.get("hyperframes_stats"), list) else []
+            max_sec = 0.0
+            for item in stats:
+                if isinstance(item, dict):
+                    try:
+                        max_sec = max(max_sec, float(item.get("hf_render_sec") or 0.0))
+                    except (TypeError, ValueError):
+                        continue
+            ctx.update(
+                {
+                    "project_enabled": bool(cfg.get("hf_enabled", True)),
+                    "subtitle_style": str(cfg.get("hf_subtitle_style") or "pop"),
+                    "slow_motion_hint": cp.get("slow_motion_hint"),
+                    "hf_render_sec_max": round(max_sec, 2),
+                    "stats": stats[-10:],
+                }
+            )
+            if ctx.get("project_enabled"):
+                ctx["recommendation"] = (
+                    "Если рендер замедлен или упал по таймауту, рекомендуй отключить "
+                    "моушн-графику HyperFrames (действие disable_hyperframes) — "
+                    "классические ASS-субтитры останутся и рендер ускорится."
+                )
+            if isinstance(cp.get("slow_motion_hint"), dict):
+                ctx["recommendation"] = (
+                    "Моушн-графика уже замедлила рендер (slow_motion_hint): рекомендуй "
+                    "отключить её (действие disable_hyperframes) — классические "
+                    "ASS-субтитры останутся, рендер ускорится."
+                )
+        return ctx
+
+    def _ai_system_info(proj: dict[str, Any] | None = None) -> dict[str, Any]:
         info: dict[str, Any] = {
             "os": platform.platform(),
             "python": platform.python_version(),
@@ -3225,6 +3286,7 @@ def create_app(
             info["free_storage_gb"] = round(paths.free_gb(paths.STORAGE_ROOT), 2)
         except Exception:
             info["free_storage_gb"] = 0
+        info["hyperframes"] = _ai_hyperframes_context(proj)
         return info
 
     def _raise_ai_error(exc: Exception) -> None:
@@ -3373,23 +3435,24 @@ def create_app(
         logs = [str(x)[:2000] for x in raw_logs]
         if sum(len(x) for x in logs) > MAX_AI_LOG_CHARS:
             logs = logs[-max(1, MAX_AI_LOG_LINES // 2):]
+        proj_ctx: dict[str, Any] | None = None
         if req.job_id:
-            proj = studio_db.get_project(req.job_id)
-            if not proj:
+            proj_ctx = studio_db.get_project(req.job_id)
+            if not proj_ctx:
                 raise HTTPException(status_code=404, detail="Задача не найдена")
             if hasattr(manager, "get_logs"):
                 job_logs = manager.get_logs(req.job_id)
                 if isinstance(job_logs, list) and job_logs:
                     logs = [str(x)[:2000] for x in job_logs[-MAX_AI_LOG_LINES:]]
             if not error_text:
-                error_text = str(proj.get("error_text") or proj.get("stage") or "").strip()[:MAX_AI_ERROR_CHARS]
+                error_text = str(proj_ctx.get("error_text") or proj_ctx.get("stage") or "").strip()[:MAX_AI_ERROR_CHARS]
         if not error_text and not logs:
             raise HTTPException(status_code=400, detail="Нет текста ошибки для разбора")
         try:
             return ai_assistant.diagnose_error(
                 error_text,
                 logs,
-                json.dumps(_ai_system_info(), ensure_ascii=False),
+                json.dumps(_ai_system_info(proj_ctx), ensure_ascii=False),
                 app_version=runtime.APP_VERSION,
                 proxy_url=_ai_proxy_url(),
             )
@@ -3454,6 +3517,27 @@ def create_app(
             return {
                 "ok": True, "action_id": action, "safe": True,
                 "message": "Залипалка выключена в конфиге задачи",
+            }
+
+        if action == "disable_hyperframes":
+            if not job_id:
+                return {
+                    "ok": True,
+                    "action_id": action,
+                    "safe": True,
+                    "message": "Моушн-графика будет выключена в настройках нового проекта",
+                }
+            proj = studio_db.get_project(job_id)
+            if not proj:
+                raise HTTPException(status_code=404, detail="Задача не найдена")
+            cfg = dict(proj.get("config") or {})
+            cfg["hf_enabled"] = False
+            cp = dict(proj.get("checkpoint") or {})
+            cp["slow_motion_hint"] = None
+            studio_db.update_project(job_id, config=cfg, checkpoint=cp)
+            return {
+                "ok": True, "action_id": action, "safe": True,
+                "message": "Моушн-графика выключена — останутся классические субтитры",
             }
 
         if action == "change_storage_dir":
@@ -3693,6 +3777,65 @@ def create_app(
 
         threading.Thread(target=_worker, name="vulkan-install", daemon=True).start()
         return {"ok": True, "started": True, **vulkan_status()}
+
+    @app.get("/api/hyperframes/status")
+    def hyperframes_status() -> dict:
+        """Статус локального рантайма моушн-графики HyperFrames."""
+        from core import hyperframes_manager
+
+        return hyperframes_manager.get_status()
+
+    @app.post("/api/hyperframes/install")
+    def hyperframes_install(payload: dict[str, Any] | None = Body(default=None)) -> dict:
+        """Запускает установку портативного Node + HyperFrames в фоне."""
+        from core import hyperframes_manager
+
+        st = hyperframes_manager.get_status()
+        if st.get("installing"):
+            raise HTTPException(
+                status_code=409,
+                detail="Установка модуля моушн-графики уже выполняется",
+            )
+        force = bool(payload.get("force")) if isinstance(payload, dict) else False
+        if st.get("ready") and not force:
+            return {"ok": True, "already_ready": True, **st}
+        res = hyperframes_manager.start_install(force=force)
+        if res.get("already_running"):
+            raise HTTPException(
+                status_code=409,
+                detail="Установка модуля моушн-графики уже выполняется",
+            )
+        return res
+
+    @app.post("/api/hyperframes/cancel")
+    def hyperframes_cancel() -> dict:
+        """Отменяет текущую установку модуля моушн-графики."""
+        from core import hyperframes_manager
+
+        return {"ok": True, **hyperframes_manager.cancel_install()}
+
+    @app.delete("/api/hyperframes")
+    def hyperframes_remove() -> dict:
+        """Удаляет установленный рантайм HyperFrames."""
+        from core import hyperframes_manager
+
+        try:
+            return hyperframes_manager.remove_hyperframes()
+        except hyperframes_manager.HyperframesError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/projects/{project_id}/hyperframes/disable")
+    def disable_project_hyperframes(project_id: str) -> dict:
+        """Один клик «Отключить моушн-графику» для проекта (из подсказки)."""
+        proj = studio_db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        cfg = dict(proj.get("config") or {})
+        cfg["hf_enabled"] = False
+        cp = dict(proj.get("checkpoint") or {})
+        cp["slow_motion_hint"] = None
+        updated = studio_db.update_project(project_id, config=cfg, checkpoint=cp)
+        return {"ok": True, "project": _enrich_proj(updated or proj)}
 
     # ------------------------------------------------------ horizontal editor
     @app.post("/api/horizontal/source", status_code=202)

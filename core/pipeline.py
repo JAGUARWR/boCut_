@@ -271,6 +271,11 @@ class JobConfig:
     music_file: str | None = None
     music_volume: float = 0.25
     music_fade_out: bool = True
+    hf_enabled: bool = True
+    hf_subtitle_style: str = "pop"
+    hf_ai_overlays: bool = False
+    hf_progress_bar: bool = False
+    hf_overlay_events: list[dict] | None = None
     movie_autocrop: bool = False
     movie_split_mode: str = "highlights"  # highlights | parts
     movie_part_len: float = 75.0
@@ -636,6 +641,9 @@ def _run_job_impl(
         cp.update(updates)
         if on_checkpoint is not None:
             on_checkpoint(dict(cp))
+
+    # Подсказки о медленном HyperFrames-рендере относятся к текущему запуску.
+    _emit_cp(hyperframes_stats=[], slow_motion_hint=None)
 
     job_temp = Path(work_dir) if work_dir is not None else paths.TEMP_DIR
     job_temp.mkdir(parents=True, exist_ok=True)
@@ -1330,6 +1338,88 @@ def _run_job_impl(
     elif config.subs_enabled:
         log("Речь не распознана - субтитры пропущены")
 
+    # HyperFrames: прозрачный слой (кинетические субтитры/хук/плашки) рендерится
+    # в итоговой шкале клипа внутри render_clips. Здесь готовим только сырые
+    # локальные тайминги слов и AI-сценарий (по одному разу, с graceful fallback).
+    hf_ready = False
+    if bool(getattr(config, "hf_enabled", True)):
+        try:
+            from core import hyperframes_manager
+
+            hf_ready = bool(hyperframes_manager.is_ready())
+            if not hf_ready:
+                log(
+                    "Моушн-графика HyperFrames не готова (установите модуль и "
+                    "проверьте Edge/Chrome) — рендер с обычными субтитрами"
+                )
+        except Exception as exc:
+            log(f"Моушн-графика HyperFrames недоступна ({exc}) — обычный рендер")
+            hf_ready = False
+    hf_all_words_list: list[list[dict]] = []
+    for _i, seg in enumerate(segments):
+        local_words: list[dict] = []
+        if words:
+            for w in words:
+                if getattr(w, "hidden", False):
+                    continue
+                if w.start < seg.end and w.end > seg.start:
+                    text_w = "***" if getattr(w, "censored", False) else str(w.text)
+                    if not text_w.strip():
+                        continue
+                    local_words.append(
+                        {
+                            "word": text_w,
+                            "start": round(max(0.0, float(w.start) - seg.start), 3),
+                            "end": round(
+                                max(0.05, min(float(seg.duration), float(w.end) - seg.start)),
+                                3,
+                            ),
+                        }
+                    )
+        hf_all_words_list.append(local_words)
+    # Кинетические субтитры HyperFrames уважают общий тумблер субтитров:
+    # при «Выкл» рендерятся только хук/прогресс-бар/AI-плашки.
+    hf_words_list = hf_all_words_list if config.subs_enabled else [[] for _ in segments]
+    hf_hooks: list[str] = []
+    for i in range(len(segments)):
+        hook_payload = build_hook_payload(config, str(metas[i].get("hook_text") or ""))
+        hf_hooks.append(str(hook_payload.get("text") or "") if hook_payload else "")
+    hf_events_list: list[list[dict]] = [[] for _ in segments]
+    if hf_ready and bool(getattr(config, "hf_ai_overlays", False)):
+        try:
+            from core import hyperframes_script as hf_script
+        except Exception as exc:
+            log(f"AI-плашки HyperFrames недоступны ({exc})")
+            hf_script = None  # type: ignore[assignment]
+        if hf_script is not None:
+            ai_cfg = ai.load_config()
+            if not ai.has_key(ai_cfg):
+                log("AI-ключ не задан — AI-плашки HyperFrames пропущены")
+            else:
+                on_progress("AI-плашки HyperFrames…", 0.79)
+                for i, seg in enumerate(segments):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise runtime.CancelledError("Отменено пользователем")
+                    hook_i = hf_hooks[i] if i < len(hf_hooks) else ""
+                    events = hf_script.generate_overlay_events(
+                        str(metas[i].get("text") or ""),
+                        hf_all_words_list[i] if i < len(hf_all_words_list) else [],
+                        float(seg.duration),
+                        title=str(metas[i].get("title") or ""),
+                        hook_text=hook_i,
+                        hook_duration=(
+                            max(2.5, min(3.5, float(getattr(config, "hook_duration_sec", 3.2) or 3.2)))
+                            if hook_i
+                            else 0.0
+                        ),
+                        cfg=ai_cfg,
+                        log=log,
+                        cancel_event=cancel_event,
+                    )
+                    hf_events_list[i] = events
+                    if events:
+                        metas[i]["hf_overlay_events"] = events
+
     clip_sources = None
     if config.is_url and effective_source_mode == "stream":
         # Шаг 2: видео только фрагментами ±2 с вокруг выбранных клипов.
@@ -1519,6 +1609,16 @@ def _run_job_impl(
     on_progress("Рендер клипов…", 0.8)
     render_target_dir = config.clips_dir if config.clips_dir is not None else config.out_dir
     render_target_dir.mkdir(parents=True, exist_ok=True)
+    hf_stats_buf: list[dict] = []
+
+    def _on_hf_stats(stat: dict) -> None:
+        hf_stats_buf.append(dict(stat))
+        hint = stat.get("slow_motion_hint")
+        payload: dict = {"hyperframes_stats": hf_stats_buf[-50:]}
+        if isinstance(hint, dict):
+            payload["slow_motion_hint"] = hint
+        _emit_cp(**payload)
+
     results = render_clips(
         config.ffmpeg,
         video_path,
@@ -1564,6 +1664,15 @@ def _run_job_impl(
         music_file=getattr(config, "music_file", None),
         music_volume=getattr(config, "music_volume", 0.25),
         music_fade_out=getattr(config, "music_fade_out", True),
+        hyperframes_enabled=hf_ready,
+        hyperframes_style=str(getattr(config, "hf_subtitle_style", "pop") or "pop"),
+        hyperframes_progress_bar=bool(getattr(config, "hf_progress_bar", False)),
+        hyperframes_words=hf_words_list if hf_ready else None,
+        hyperframes_events=hf_events_list if hf_ready else None,
+        hyperframes_hooks=hf_hooks if hf_ready else None,
+        hyperframes_hook_duration=float(getattr(config, "hook_duration_sec", 3.2) or 3.2),
+        hyperframes_work_dir=job_temp / "hyperframes",
+        on_hyperframes_stats=_on_hf_stats,
     )
     return JobResult(paths=results, metas=metas, temp_files=temp_files, duration=duration)
 
