@@ -206,13 +206,13 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
   const qualities = probeData?.qualities?.length ? probeData.qualities : DEFAULT_QUALITIES;
 
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-[#09090B] text-[#F4F4F5] p-6">
-      <div className="max-w-4xl mx-auto space-y-5">
+    <div className="flex-1 h-full overflow-y-auto bg-bg0 text-text">
+      <div className="max-w-4xl mx-auto p-6 space-y-5">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-lg font-semibold text-white tracking-tight">Загрузчик медиа</h1>
-            <p className="text-[13px] text-[#A1A1AA] mt-0.5">
+            <h1 className="ui-page-title">Скачиватель</h1>
+            <p className="ui-page-subtitle">
               Быстрое скачивание видео, музыки (MP3 с обложкой) и превью по ссылке без нарезки.
             </p>
           </div>
@@ -223,7 +223,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                 setActionError(e instanceof Error ? e.message : "Не удалось открыть папку загрузок");
               });
             }}
-            className="px-3 py-2 rounded-xl bg-[#18181B] hover:bg-[#222228] border border-white/[0.1] text-[13px] font-medium text-[#E4E4E7] inline-flex items-center gap-1.5 transition"
+            className="px-3 py-2 rounded-xl bg-card hover:bg-raised border border-line-strong text-[13px] font-medium text-cta-hover inline-flex items-center gap-1.5 transition"
             title={downloadsDir || "Открыть папку загрузок"}
           >
             <FolderOpen className="w-3.5 h-3.5" />
@@ -232,10 +232,10 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
         </div>
 
         {/* URL Input Card */}
-        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-4">
+        <section className="ui-card p-4 space-y-4">
           <div className="flex flex-col sm:flex-row gap-2">
             <div className="relative flex-1">
-              <Link2 className="w-4 h-4 text-[#A1A1AA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Link2 className="w-4 h-4 text-text2 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="url"
                 value={url}
@@ -253,14 +253,14 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                   }
                 }}
                 placeholder="Вставьте ссылку YouTube, Twitch, VK Video, Kick, TikTok и др.…"
-                className="w-full bg-[#09090B] border border-white/[0.08] focus:border-white/[0.2] rounded-xl pl-9 pr-3 py-2.5 text-[13px] text-[#F4F4F5] placeholder:text-[#9CA3AF] outline-none transition"
+                className="w-full bg-bg0 border border-line focus:border-accent/60 rounded-xl pl-9 pr-3 py-2.5 text-[13px] text-text placeholder:text-text2 outline-none transition"
               />
             </div>
             <button
               type="button"
               disabled={probing || !url.trim()}
               onClick={() => void handleProbe()}
-              className="px-4 py-2.5 rounded-xl bg-[#18181B] hover:bg-[#222228] border border-white/[0.12] text-[13px] font-medium text-[#F4F4F5] inline-flex items-center justify-center gap-1.5 disabled:opacity-45 transition shrink-0"
+              className="px-4 py-2.5 rounded-xl bg-card hover:bg-raised border border-line text-[13px] font-medium text-text inline-flex items-center justify-center gap-1.5 disabled:opacity-45 transition shrink-0"
             >
               {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
               {probing ? "Проверка…" : "Проверить"}
@@ -268,16 +268,16 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
           </div>
 
           {probeError && (
-            <div className="text-[13px] text-[#E8A0A0] bg-[#18181B] border border-white/[0.07] rounded-xl px-3 py-2">
+            <div className="text-[13px] text-danger bg-card border border-line rounded-xl px-3 py-2">
               {probeError}
             </div>
           )}
 
           {/* Probed Media Preview */}
           {probeData && (
-            <div className="flex flex-col sm:flex-row gap-3.5 p-3 rounded-xl bg-[#09090B] border border-white/[0.07]">
+            <div className="flex flex-col sm:flex-row gap-3.5 p-3 rounded-xl bg-bg0 border border-line">
               {probeData.thumbnail ? (
-                <div className="w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-[#18181B] shrink-0">
+                <div className="w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-card shrink-0">
                   <img
                     src={probeData.thumbnail}
                     alt={probeData.title}
@@ -285,25 +285,25 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                   />
                 </div>
               ) : (
-                <div className="w-full sm:w-44 aspect-video rounded-lg bg-[#18181B] flex items-center justify-center text-[#A1A1AA] shrink-0">
+                <div className="w-full sm:w-44 aspect-video rounded-lg bg-card flex items-center justify-center text-text2 shrink-0">
                   <Video className="w-6 h-6" />
                 </div>
               )}
               <div className="min-w-0 flex-1 flex flex-col justify-between gap-2">
                 <div>
-                  <div className="text-sm font-medium text-white line-clamp-2">{probeData.title}</div>
+                  <div className="text-sm font-medium text-text line-clamp-2">{probeData.title}</div>
                   {probeData.uploader && (
-                    <div className="text-[13px] text-[#A1A1AA] mt-1 truncate">{probeData.uploader}</div>
+                    <div className="text-[13px] text-text2 mt-1 truncate">{probeData.uploader}</div>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#9CA3AF]">
+                <div className="flex flex-wrap items-center gap-2 text-[13px] text-text2">
                   {probeData.duration > 0 && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18181B] border border-white/[0.07] tabular-nums">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-card border border-line tabular-nums">
                       <Clock className="w-3 h-3" />
                       {fmtDuration(probeData.duration)}
                     </span>
                   )}
-                  <span className="px-2 py-0.5 rounded bg-[#18181B] border border-white/[0.07]">
+                  <span className="px-2 py-0.5 rounded bg-card border border-line">
                     Доступно качеств: {Math.max(1, qualities.length - 1)}
                   </span>
                 </div>
@@ -314,11 +314,11 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
           {/* Options Row: Quality + Optional Filename */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[13px] text-[#A1A1AA] mb-1">Качество видео</label>
+              <label className="block text-[13px] text-text2 mb-1">Качество видео</label>
               <select
                 value={quality}
                 onChange={(e) => setQuality(e.target.value)}
-                className="w-full bg-[#09090B] border border-white/[0.08] rounded-xl px-3 py-2 text-[13px] text-[#F4F4F5] outline-none"
+                className="w-full bg-bg0 border border-line rounded-xl px-3 py-2 text-[13px] text-text outline-none"
               >
                 {qualities.map((q) => (
                   <option key={q.id} value={q.id}>
@@ -328,50 +328,50 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
               </select>
             </div>
             <div>
-              <label className="block text-[13px] text-[#A1A1AA] mb-1">Имя файла (опционально)</label>
+              <label className="block text-[13px] text-text2 mb-1">Имя файла (опционально)</label>
               <input
                 type="text"
                 value={filename}
                 onChange={(e) => setFilename(e.target.value)}
                 placeholder="Оставьте пустым для названия из ролика"
-                className="w-full bg-[#09090B] border border-white/[0.08] rounded-xl px-3 py-2 text-[13px] text-[#F4F4F5] placeholder:text-[#9CA3AF] outline-none"
+                className="w-full bg-bg0 border border-line rounded-xl px-3 py-2 text-[13px] text-text placeholder:text-text2 outline-none"
               />
             </div>
           </div>
 
           {/* Collapsible Time Range */}
-          <div className="rounded-xl bg-[#09090B] border border-white/[0.07] overflow-hidden">
+          <div className="rounded-xl bg-bg0 border border-line overflow-hidden">
             <button
               type="button"
               onClick={() => setTrimOpen((v) => !v)}
-              className="w-full px-3 py-2 flex items-center justify-between text-[13px] text-[#D4D4D8] hover:bg-white/[0.03] transition"
+              className="w-full px-3 py-2 flex items-center justify-between text-[13px] text-text2 hover:bg-raised transition"
             >
               <span className="inline-flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-[#9CA3AF]" />
+                <Clock className="w-3.5 h-3.5 text-text2" />
                 Обрезка по времени (опционально)
               </span>
-              {trimOpen ? <ChevronUp className="w-3.5 h-3.5 text-[#9CA3AF]" /> : <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF]" />}
+              {trimOpen ? <ChevronUp className="w-3.5 h-3.5 text-text2" /> : <ChevronDown className="w-3.5 h-3.5 text-text2" />}
             </button>
             {trimOpen && (
-              <div className="px-3 pb-3 pt-1 grid grid-cols-2 gap-3 border-t border-white/[0.06]">
+              <div className="px-3 pb-3 pt-1 grid grid-cols-2 gap-3 border-t border-line">
                 <div>
-                  <label className="block text-[12.5px] text-[#9CA3AF] mb-1">От (например 00:30 или 1:05:00)</label>
+                  <label className="block text-[12.5px] text-text2 mb-1">От (например 00:30 или 1:05:00)</label>
                   <input
                     type="text"
                     value={startTime}
                     onChange={(e) => setStartTime(e.target.value)}
                     placeholder="00:00"
-                    className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[13px] font-mono text-[#F4F4F5] placeholder:text-[#9CA3AF] outline-none"
+                    className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[13px] font-mono text-text placeholder:text-text2 outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-[#9CA3AF] mb-1">До (например 01:45)</label>
+                  <label className="block text-[12.5px] text-text2 mb-1">До (например 01:45)</label>
                   <input
                     type="text"
                     value={endTime}
                     onChange={(e) => setEndTime(e.target.value)}
                     placeholder="Конец"
-                    className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[13px] font-mono text-[#F4F4F5] placeholder:text-[#9CA3AF] outline-none"
+                    className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[13px] font-mono text-text placeholder:text-text2 outline-none"
                   />
                 </div>
               </div>
@@ -384,7 +384,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
               type="button"
               disabled={startingMode !== null || !url.trim()}
               onClick={() => void handleStart("video")}
-              className="px-4 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 transition"
+              className="px-4 py-2.5 rounded-xl bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 transition"
             >
               {startingMode === "video" ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -397,7 +397,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
               type="button"
               disabled={startingMode !== null || !url.trim()}
               onClick={() => void handleStart("audio")}
-              className="px-4 py-2.5 rounded-xl bg-[#18181B] hover:bg-[#222228] border border-white/[0.12] text-[#F4F4F5] text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-45 transition"
+              className="px-4 py-2.5 rounded-xl bg-card hover:bg-raised border border-line text-text text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-45 transition"
             >
               {startingMode === "audio" ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -410,7 +410,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
               type="button"
               disabled={startingMode !== null || !url.trim()}
               onClick={() => void handleStart("thumbnail")}
-              className="px-4 py-2.5 rounded-xl bg-[#18181B] hover:bg-[#222228] border border-white/[0.1] text-[#D4D4D8] text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-45 transition"
+              className="px-4 py-2.5 rounded-xl bg-card hover:bg-raised border border-line-strong text-text2 text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-45 transition"
             >
               {startingMode === "thumbnail" ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -422,25 +422,25 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
           </div>
 
           {actionError && (
-            <div className="text-[13px] text-[#E8A0A0] bg-[#18181B] border border-white/[0.07] rounded-xl px-3 py-2">
+            <div className="text-[13px] text-danger bg-card border border-line rounded-xl px-3 py-2">
               {actionError}
             </div>
           )}
         </section>
 
         {/* Downloads Queue / History */}
-        <section className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+        <section className="ui-card p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">Загрузки ({tasks.length})</h2>
+            <h2 className="text-sm font-semibold text-text">Загрузки ({tasks.length})</h2>
             {downloadsDir && (
-              <span className="text-[13px] text-[#A1A1AA] truncate max-w-md" title={downloadsDir}>
+              <span className="text-[13px] text-text2 truncate max-w-md" title={downloadsDir}>
                 {downloadsDir}
               </span>
             )}
           </div>
 
           {tasks.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-[#A1A1AA]">
+            <div className="py-8 text-center text-[13px] text-text2">
               Здесь появятся активные и завершённые скачивания.
             </div>
           ) : (
@@ -452,26 +452,26 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                 return (
                   <div
                     key={t.id}
-                    className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3 space-y-2"
+                    className="rounded-xl bg-bg0 border border-line p-3 space-y-2"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="px-1.5 py-0.5 rounded bg-[#18181B] border border-white/[0.08] text-[12.5px] font-medium text-[#E4E4E7] shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-card border border-line text-[12.5px] font-medium text-cta-hover shrink-0">
                             {modeLabel} · {t.quality}
                           </span>
-                          <span className="text-[13px] font-medium text-[#F4F4F5] truncate" title={t.title}>
+                          <span className="text-[13px] font-medium text-text truncate" title={t.title}>
                             {t.title}
                           </span>
                         </div>
-                        <div className="text-[13px] text-[#A1A1AA] mt-1 flex flex-wrap items-center gap-2 tabular-nums">
+                        <div className="text-[13px] text-text2 mt-1 flex flex-wrap items-center gap-2 tabular-nums">
                           <span>{t.stage}</span>
                           {active && pct > 0 && <span>· {pct}%</span>}
                           {t.speed && <span>· {t.speed}</span>}
                           {t.eta && <span>· ETA {t.eta}</span>}
                         </div>
                         {t.error && (
-                          <div className="text-[13px] text-[#E8A0A0] mt-1 break-words">{t.error}</div>
+                          <div className="text-[13px] text-danger mt-1 break-words">{t.error}</div>
                         )}
                         {t.error && (
                           <AiDiagnosisCard
@@ -494,7 +494,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                                   setActionError(e instanceof Error ? e.message : "Не удалось отменить загрузку");
                                 });
                             }}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] text-[#E4E4E7] inline-flex items-center gap-1 transition"
+                            className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] text-cta-hover inline-flex items-center gap-1 transition"
                           >
                             <X className="w-3 h-3" />
                             Отмена
@@ -508,7 +508,7 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                                 setActionError(e instanceof Error ? e.message : "Не удалось открыть папку");
                               });
                             }}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] text-[#E4E4E7] inline-flex items-center gap-1 transition"
+                            className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] text-cta-hover inline-flex items-center gap-1 transition"
                           >
                             <FolderOpen className="w-3 h-3" />
                             Открыть папку
@@ -518,9 +518,9 @@ export const DownloaderView: React.FC<{ aiEnabled?: boolean }> = ({ aiEnabled = 
                     </div>
 
                     {active && (
-                      <div className="h-[3px] w-full rounded-full bg-[#27272A] overflow-hidden">
+                      <div className="h-[3px] w-full rounded-full bg-raised overflow-hidden">
                         <div
-                          className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+                          className="h-full bg-cta transition-[width] duration-300"
                           style={{ width: `${pct}%` }}
                         />
                       </div>

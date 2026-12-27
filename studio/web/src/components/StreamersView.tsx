@@ -15,7 +15,6 @@ import {
   Scissors,
   Square,
   Trash2,
-  Wifi,
   WifiOff,
   X,
 } from "lucide-react";
@@ -606,15 +605,15 @@ export const StreamersView: React.FC<Props> = ({
   const retentions = assets?.retention_presets || [];
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-[#09090B]">
-      <div className="max-w-5xl mx-auto space-y-5">
+    <div className="flex-1 overflow-y-auto bg-bg0">
+      <div className="max-w-5xl mx-auto p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h1 className="text-lg font-bold text-white flex items-center gap-2">
-              <Radio className="w-5 h-5 text-[#F4F4F5]" />
-              Отслеживание стримеров
+            <h1 className="ui-page-title flex items-center gap-2">
+              <Radio className="w-5 h-5 text-accent" />
+              Стримеры
             </h1>
-            <p className="text-[13px] text-slate-400 mt-0.5">
+            <p className="ui-page-subtitle">
               Проверка новых VOD и прямых эфиров YouTube и Twitch, захват онлайн-стрима и нарезка в один клик
             </p>
           </div>
@@ -622,7 +621,7 @@ export const StreamersView: React.FC<Props> = ({
             type="button"
             disabled={checkingAll || streamers.length === 0}
             onClick={handleCheckAll}
-            className="px-3.5 py-2 rounded-xl bg-[#18181B] hover:bg-[#222226] border border-white/[0.09] text-[#E4E4E7] disabled:opacity-45 text-[13px] font-medium inline-flex items-center gap-1.5 transition"
+            className="px-3.5 py-2 rounded-xl bg-card hover:bg-raised border border-line text-cta-hover disabled:opacity-45 text-[13px] font-medium inline-flex items-center gap-1.5 transition"
           >
             {checkingAll ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -633,28 +632,28 @@ export const StreamersView: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#111113] border border-white/[0.07] px-3.5 py-2.5">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-slate-400 tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-bg1 border border-line px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-text2 tabular-nums">
             <span>Отслеживается: {streamers.length}</span>
-            <span className="text-slate-600">·</span>
-            <span className={liveCount > 0 ? "text-red-300 font-medium" : ""}>
+            <span className="text-text3">·</span>
+            <span className={liveCount > 0 ? "text-danger font-medium" : ""}>
               В эфире: {liveCount}
             </span>
-            <span className="text-slate-600">·</span>
-            <span className={activeCaptureCount > 0 ? "text-[#F4F4F5] font-medium" : ""}>
+            <span className="text-text3">·</span>
+            <span className={activeCaptureCount > 0 ? "text-text font-medium" : ""}>
               Идёт захват: {activeCaptureCount}
             </span>
           </div>
-          <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#09090B] p-0.5 text-[12.5px]">
+          <div className="inline-flex rounded-lg border border-line bg-bg0 p-0.5 text-[12.5px]">
             <button
               type="button"
               onClick={() => setFilter("all")}
               aria-pressed={filter === "all"}
               className={`px-2.5 py-1 rounded-md transition-colors ${
-                filter === "all"
-                  ? "bg-[#18181B] text-[#F4F4F5]"
-                  : "text-slate-400 hover:text-[#F4F4F5]"
-              }`}
+ filter === "all"
+ ? "bg-card text-text"
+ : "text-text2 hover:text-text"
+ }`}
             >
               Все
             </button>
@@ -663,10 +662,10 @@ export const StreamersView: React.FC<Props> = ({
               onClick={() => setFilter("live")}
               aria-pressed={filter === "live"}
               className={`px-2.5 py-1 rounded-md transition-colors ${
-                filter === "live"
-                  ? "bg-[#18181B] text-[#F4F4F5]"
-                  : "text-slate-400 hover:text-[#F4F4F5]"
-              }`}
+ filter === "live"
+ ? "bg-card text-text"
+ : "text-text2 hover:text-text"
+ }`}
             >
               В эфире
             </button>
@@ -674,13 +673,13 @@ export const StreamersView: React.FC<Props> = ({
         </div>
 
         {error && (
-          <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-4 py-2.5 text-[13px] text-[#E57373]">
+          <div className="rounded-xl bg-card border border-danger/30 px-4 py-2.5 text-[13px] text-danger">
             {error}
           </div>
         )}
         {notice && (
-          <div className="rounded-xl bg-[#18181B] border border-white/[0.12] px-4 py-2.5 text-[13px] text-[#D4D4D8] flex items-center gap-2">
-            <Check className="w-3.5 h-3.5 text-[#6EE7B7] shrink-0" />
+          <div className="rounded-xl bg-card border border-line px-4 py-2.5 text-[13px] text-text2 flex items-center gap-2">
+            <Check className="w-3.5 h-3.5 text-success shrink-0" />
             <span>{notice}</span>
           </div>
         )}
@@ -688,15 +687,15 @@ export const StreamersView: React.FC<Props> = ({
         {/* Add streamer form */}
         <form
           onSubmit={handleAdd}
-          className="rounded-2xl bg-[#111113] border border-white/[0.07] p-4 space-y-3.5"
+          className="rounded-2xl bg-bg1 border border-line p-4 space-y-3.5"
         >
-          <div className="text-[13px] font-semibold text-slate-200 flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5 text-[#F4F4F5]" />
+          <div className="text-[13px] font-semibold text-text flex items-center gap-1.5">
+            <Plus className="w-3.5 h-3.5 text-text" />
             Добавить стримера
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-2">
-              <label className="block text-[12.5px] text-slate-400 mb-1">
+              <label className="block text-[12.5px] text-text2 mb-1">
                 Ссылка на канал (YouTube @handle/channel или Twitch)
               </label>
               <input
@@ -708,16 +707,16 @@ export const StreamersView: React.FC<Props> = ({
                   if (formError) setFormError("");
                 }}
                 placeholder="https://www.twitch.tv/streamer или https://www.youtube.com/@channel"
-                className={`w-full px-3 py-2 rounded-xl bg-[#09090B] border text-[13px] text-white focus:outline-none ${
-                  formError ? "border-[#E57373]/60" : "border-white/[0.07] focus:border-white/[0.16]"
-                }`}
+                className={`w-full px-3 py-2 rounded-xl bg-bg0 border text-[13px] text-text focus:outline-none ${
+ formError ? "border-danger/60" : "border-line focus:border-accent"
+ }`}
               />
               {formError && (
-                <div className="mt-1 text-[12.5px] text-[#E57373]">{formError}</div>
+                <div className="mt-1 text-[12.5px] text-danger">{formError}</div>
               )}
             </div>
             <div>
-              <label className="block text-[12.5px] text-slate-400 mb-1">
+              <label className="block text-[12.5px] text-text2 mb-1">
                 Имя (необязательно)
               </label>
               <input
@@ -725,18 +724,18 @@ export const StreamersView: React.FC<Props> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Автоопределение"
-                className="w-full px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white focus:outline-none focus:border-white/[0.16]"
+                className="w-full px-3 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text focus:outline-none focus:border-accent"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
-              <label className="block text-[12.5px] text-slate-400 mb-1">Базовый пресет</label>
+              <label className="block text-[12.5px] text-text2 mb-1">Базовый пресет</label>
               <select
                 value={selectedPresetId}
                 onChange={(e) => handleSelectPreset(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
               >
                 <option value="__current__">Текущие из Студии</option>
                 {presets.map((p) => (
@@ -747,7 +746,7 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[12.5px] text-slate-400 mb-1">Компоновка 9:16</label>
+              <label className="block text-[12.5px] text-text2 mb-1">Компоновка 9:16</label>
               <select
                 value={cropMode}
                 onChange={(e) => {
@@ -755,7 +754,7 @@ export const StreamersView: React.FC<Props> = ({
                   setCropMode(mode);
                   if (!isRetentionMode(mode)) setRetentionPreset("");
                 }}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
               >
                 {CROP_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
@@ -765,11 +764,11 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[12.5px] text-slate-400 mb-1">Баннер</label>
+              <label className="block text-[12.5px] text-text2 mb-1">Баннер</label>
               <select
                 value={bannerFile}
                 onChange={(e) => setBannerFile(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
               >
                 <option value="">Без баннера</option>
                 {banners.map((b) => (
@@ -780,12 +779,12 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[12.5px] text-slate-400 mb-1">Залипалка низ</label>
+              <label className="block text-[12.5px] text-text2 mb-1">Залипалка низ</label>
               <select
                 value={isRetentionMode(cropMode) ? retentionPreset : ""}
                 disabled={!isRetentionMode(cropMode)}
                 onChange={(e) => setRetentionPreset(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white disabled:opacity-40"
+                className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text disabled:opacity-40"
               >
                 <option value="">Без залипалки</option>
                 {retentions.map((r) => (
@@ -799,7 +798,7 @@ export const StreamersView: React.FC<Props> = ({
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
-              <label className="block text-[12.5px] text-slate-400 mb-1">Клипов</label>
+              <label className="block text-[12.5px] text-text2 mb-1">Клипов</label>
               <input
                 type="number"
                 min={1}
@@ -807,18 +806,18 @@ export const StreamersView: React.FC<Props> = ({
                 value={clipCount}
                 onChange={(e) => setClipCount(Number(e.target.value) || 5)}
                 title="Количество клипов"
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
               />
             </div>
             <div>
-              <label className="block text-[12.5px] text-slate-400 mb-1">
+              <label className="block text-[12.5px] text-text2 mb-1">
                 Интервал проверки
               </label>
               <select
                 value={intervalMin}
                 onChange={(e) => setIntervalMin(Number(e.target.value))}
                 title="Интервал проверки (мин)"
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
               >
                 <option value={15}>15 мин</option>
                 <option value={30}>30 мин</option>
@@ -827,13 +826,13 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[12.5px] text-slate-400 mb-1">
+              <label className="block text-[12.5px] text-text2 mb-1">
                 Захват эфира (мин)
               </label>
               <select
                 value={liveCaptureMinutes}
                 onChange={(e) => setLiveCaptureMinutes(Number(e.target.value))}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
               >
                 {CAPTURE_MINUTES_OPTIONS.map((m) => (
                   <option key={m} value={m}>
@@ -843,21 +842,21 @@ export const StreamersView: React.FC<Props> = ({
               </select>
             </div>
             <div className="flex flex-col justify-end gap-1.5 pb-0.5">
-              <label className="inline-flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={notifyLive}
                   onChange={(e) => setNotifyLive(e.target.checked)}
-                  className="accent-[#E4E4E7] rounded"
+                  className="accent-cta-hover rounded"
                 />
                 Уведомлять о выходе в эфир
               </label>
-              <label className="inline-flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={autoCaptureLive}
                   onChange={(e) => setAutoCaptureLive(e.target.checked)}
-                  className="accent-[#E4E4E7] rounded"
+                  className="accent-cta-hover rounded"
                 />
                 Автозахват эфира
               </label>
@@ -865,19 +864,19 @@ export const StreamersView: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <label className="inline-flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
               <input
                 type="checkbox"
                 checked={autoStart}
                 onChange={(e) => setAutoStart(e.target.checked)}
-                className="accent-[#E4E4E7] rounded"
+                className="accent-cta-hover rounded"
               />
               Автоматически запускать нарезку при появлении нового VOD
             </label>
             <button
               type="submit"
               disabled={adding || !url.trim()}
-              className="px-4 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-45 text-[13px] font-semibold inline-flex items-center gap-1.5 transition"
+              className="px-4 py-2 rounded-xl bg-cta hover:bg-cta-hover text-cta-ink disabled:opacity-45 text-[13px] font-semibold inline-flex items-center gap-1.5 transition"
             >
               {adding ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -891,11 +890,11 @@ export const StreamersView: React.FC<Props> = ({
 
         {/* Streamers cards */}
         {loading ? (
-          <div className="py-12 text-center text-[13px] text-slate-500">
+          <div className="py-12 text-center text-[13px] text-text3">
             Загрузка списка стримеров…
           </div>
         ) : visibleStreamers.length === 0 ? (
-          <div className="rounded-2xl bg-[#111113] border border-white/[0.07] p-10 text-center text-[13px] text-slate-500">
+          <div className="rounded-2xl bg-bg1 border border-line p-10 text-center text-[13px] text-text3">
             {streamers.length === 0
               ? "Пока нет отслеживаемых каналов. Добавьте ссылку на YouTube- или Twitch-стримера выше."
               : "Сейчас нет каналов в эфире. Переключите фильтр на «Все»."}
@@ -934,81 +933,71 @@ export const StreamersView: React.FC<Props> = ({
               return (
                 <div
                   key={st.id}
-                  className={`rounded-2xl bg-[#111113] border p-4 space-y-3 ${
-                    isLive
-                      ? "border-red-400/25"
-                      : st.new_vod_found
-                      ? "border-white/[0.12]"
-                      : "border-white/[0.07]"
-                  } ${enabled ? "" : "opacity-70"}`}
+                  className={`rounded-2xl bg-bg1 border p-4 space-y-3 ${
+ isLive
+ ? "border-danger/25"
+ : st.new_vod_found
+ ? "border-line"
+ : "border-line"
+ } ${enabled ? "" : "opacity-70"}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span
-                          className={`text-[11.5px] px-2 py-0.5 rounded-full font-semibold uppercase ${
-                            st.platform === "twitch"
-                              ? "bg-white/[0.06] text-[#9CA3AF] border border-white/[0.12]"
-                              : "bg-red-500/15 text-[#E57373] border border-white/[0.07]"
-                          }`}
+                          className={`text-[11.5px] px-2 py-0.5 rounded-md font-medium bg-card text-text2 border border-line`}
                         >
                           {st.platform}
                         </span>
                         {isLive ? (
-                          <span className="animate-pulse inline-flex items-center gap-1.5 text-[11.5px] px-2 py-0.5 rounded-full font-bold uppercase bg-red-500/20 text-red-200 border border-red-400/45">
-                            <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] px-2 py-0.5 rounded-md font-medium bg-danger/10 text-danger border border-danger/30">
+                            <span className="ui-status-dot" data-tone="danger" />
                             В ЭФИРЕ
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-[11.5px] px-2 py-0.5 rounded-full bg-white/[0.04] text-slate-400 border border-white/[0.07]">
+                          <span className="inline-flex items-center gap-1 text-[11.5px] px-2 py-0.5 rounded-md bg-card text-text2 border border-line">
                             <WifiOff className="w-3 h-3" />
                             Офлайн
                           </span>
                         )}
                         {!enabled && (
-                          <span className="inline-flex items-center gap-1 text-[11.5px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-200 border border-amber-400/25">
+                          <span className="inline-flex items-center gap-1 text-[11.5px] px-2 py-0.5 rounded-md font-medium bg-warning/10 text-warning border border-warning/25">
                             <Pause className="w-3 h-3" />
                             Пауза
                           </span>
                         )}
                         {st.new_vod_found && (
-                          <span className="text-[11.5px] px-2 py-0.5 rounded-full bg-[#18181B] text-[#D4D4D8] border border-white/[0.12] font-semibold">
+                          <span className="inline-flex items-center text-[11.5px] px-2 py-0.5 rounded-md bg-accent/10 text-accent-strong border border-accent/30 font-medium">
                             Новый VOD
                           </span>
                         )}
                       </div>
-                      <h3 className="text-sm font-semibold text-white truncate mt-1.5">{st.name}</h3>
-                      <div className="text-[12.5px] text-slate-500 truncate mt-0.5">{st.url}</div>
+                      <h3 className="text-sm font-semibold text-text truncate mt-1.5">{st.name}</h3>
+                      <div className="text-[12.5px] text-text3 truncate mt-0.5">{st.url}</div>
                     </div>
-                    {isLive && (
-                      <span className="shrink-0 inline-flex items-center gap-1 text-[12px] text-red-300 bg-red-500/10 border border-red-400/20 px-2 py-1 rounded-lg">
-                        <Wifi className="w-3 h-3" />
-                        LIVE
-                      </span>
-                    )}
                   </div>
 
                   {isLive && (
-                    <div className="rounded-xl bg-[#160C10] border border-red-400/20 px-3 py-2 text-[12.5px] text-red-100">
-                      <div className="truncate font-medium" title={st.live_title || ""}>
+                    <div className="rounded-lg bg-danger/10 border border-danger/25 px-3 py-2 text-[12.5px]">
+                      <div className="truncate font-medium text-text" title={st.live_title || ""}>
                         {st.live_title || "Прямой эфир"}
                       </div>
                       {st.live_checked_at && (
-                        <div className="text-[11.5px] text-red-200/60 mt-0.5">
+                        <div className="text-[11.5px] text-text3 mt-0.5">
                           Проверка эфира: {formatDate(st.live_checked_at)}
                         </div>
                       )}
                     </div>
                   )}
 
-                  <div className="rounded-xl bg-[#09090B] border border-white/[0.07] px-3 py-2 text-[12.5px] space-y-1">
-                    <div className="text-slate-300 truncate">
+                  <div className="rounded-xl bg-bg0 border border-line px-3 py-2 text-[12.5px] space-y-1">
+                    <div className="text-text2 truncate">
                       Последний VOD:{" "}
-                      <span className="text-slate-200 font-medium">
+                      <span className="text-text font-medium">
                         {st.last_vod_title || "ещё не проверялся"}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 text-slate-500 text-[11.5px]">
+                    <div className="flex items-center justify-between gap-2 text-text3 text-[11.5px]">
                       <span className="inline-flex items-center gap-1">
                         <Clock className="w-3 h-3" />
                         Проверен: {formatDate(st.last_checked_at)}
@@ -1016,35 +1005,35 @@ export const StreamersView: React.FC<Props> = ({
                       <span>Каждые {st.check_interval_min} мин</span>
                     </div>
                     {st.last_error && (
-                      <div className="text-[#E57373] truncate" title={st.last_error}>
+                      <div className="text-danger truncate" title={st.last_error}>
                         Ошибка: {st.last_error}
                       </div>
                     )}
                   </div>
 
                   {activeCap && (
-                    <div className="rounded-xl bg-[#0D1210] border border-emerald-400/25 p-3 space-y-2">
+                    <div className="rounded-lg bg-success/10 border border-success/25 p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-emerald-200">
-                          <Radio className="w-3.5 h-3.5 animate-pulse" />
+                        <span className="inline-flex items-center gap-1.5 font-medium text-success">
+                          <Radio className="w-3.5 h-3.5" />
                           {activeCap.status === "finalizing"
                             ? "Финализация захвата…"
                             : activeCap.status === "starting"
                             ? "Подключение к эфиру…"
                             : "Идёт захват эфира"}
                         </span>
-                        <span className="tabular-nums text-[#F4F4F5] font-semibold">
+                        <span className="tabular-nums text-text font-semibold">
                           {formatClock(liveElapsed)} / {formatClock(activeCap.target_sec)}
                         </span>
                       </div>
-                      <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                      <div className="h-1.5 w-full rounded-full bg-raised overflow-hidden">
                         <div
-                          className="h-full bg-emerald-400/80 transition-[width] duration-500"
+                          className="h-full bg-success/80 transition-[width] duration-500"
                           style={{ width: `${Math.round(liveProgress * 100)}%` }}
                         />
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11.5px] text-slate-400 tabular-nums">
+                        <span className="text-[11.5px] text-text2 tabular-nums">
                           Записано: {formatBytes(liveBytes)}
                           {activeCap.live_title ? ` · ${activeCap.live_title}` : ""}
                         </span>
@@ -1053,7 +1042,7 @@ export const StreamersView: React.FC<Props> = ({
                             type="button"
                             disabled={Boolean(captureBusy[`stop:${activeCap.capture_id}`]) || activeCap.status === "finalizing"}
                             onClick={() => void handleStopCapture(activeCap)}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-400/90 hover:bg-emerald-300 text-[#06100B] text-[12px] font-semibold inline-flex items-center gap-1 disabled:opacity-50 transition"
+                            className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-success/35 text-success text-[12px] font-medium inline-flex items-center gap-1 disabled:opacity-50 transition-colors"
                           >
                             {captureBusy[`stop:${activeCap.capture_id}`] ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
@@ -1066,7 +1055,7 @@ export const StreamersView: React.FC<Props> = ({
                             type="button"
                             disabled={Boolean(captureBusy[`cancel:${activeCap.capture_id}`])}
                             onClick={() => void handleCancelCapture(activeCap)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12px] text-slate-300 inline-flex items-center gap-1 disabled:opacity-50 transition"
+                            className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12px] text-text2 inline-flex items-center gap-1 disabled:opacity-50 transition"
                           >
                             {captureBusy[`cancel:${activeCap.capture_id}`] ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
@@ -1081,9 +1070,9 @@ export const StreamersView: React.FC<Props> = ({
                   )}
 
                   {isLive && !activeCap && (
-                    <div className="rounded-xl bg-[#0F1218] border border-white/[0.08] p-3 space-y-2">
+                    <div className="rounded-xl bg-bg1 border border-line p-3 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[12px] text-slate-400">Захват эфира</span>
+                        <span className="text-[12px] text-text2">Захват эфира</span>
                         <div className="flex flex-wrap items-center gap-1">
                           {minuteOptions.map((m) => (
                             <button
@@ -1093,10 +1082,10 @@ export const StreamersView: React.FC<Props> = ({
                                 setCaptureMinutes((prev) => ({ ...prev, [st.id]: m }))
                               }
                               className={`px-2 py-1 rounded-md text-[11.5px] border transition-colors ${
-                                currentMinutes === m
-                                  ? "bg-[#18181B] border-white/[0.2] text-[#F4F4F5]"
-                                  : "bg-transparent border-white/[0.07] text-slate-400 hover:text-[#F4F4F5]"
-                              }`}
+ currentMinutes === m
+ ? "bg-card border-accent/60 text-text"
+ : "bg-transparent border-line text-text2 hover:text-text"
+ }`}
                             >
                               {m}м
                             </button>
@@ -1107,7 +1096,7 @@ export const StreamersView: React.FC<Props> = ({
                         type="button"
                         disabled={startingCapture || !enabled}
                         onClick={() => void handleStartCapture(st)}
-                        className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 transition"
+                        className="w-full px-3 py-2 rounded-lg bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 transition"
                         title={!enabled ? "Отслеживание на паузе" : undefined}
                       >
                         {startingCapture ? (
@@ -1121,8 +1110,8 @@ export const StreamersView: React.FC<Props> = ({
                   )}
 
                   {confirmsDelete ? (
-                    <div className="rounded-xl bg-[#1A1113] border border-[#E57373]/30 p-3 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[12.5px] text-[#FCA5A5]">
+                    <div className="rounded-lg bg-danger/10 border border-danger/30 p-3 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12.5px] text-danger">
                         Удалить стримера «{st.name}»?
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -1130,7 +1119,7 @@ export const StreamersView: React.FC<Props> = ({
                           type="button"
                           disabled={busyKey === `delete:${st.id}`}
                           onClick={() => void handleDeleteConfirmed(st)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#E57373] hover:bg-[#ef8b8b] text-[#1A0A0A] text-[12px] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                          className="px-2.5 py-1.5 rounded-lg bg-danger/15 hover:bg-danger/25 border border-danger/40 text-danger text-[12px] font-medium inline-flex items-center gap-1 disabled:opacity-50 transition-colors"
                         >
                           {busyKey === `delete:${st.id}` ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -1142,7 +1131,7 @@ export const StreamersView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setDeleteConfirmId(null)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] border border-white/[0.08] text-[12px] text-slate-300"
+                          className="px-2.5 py-1.5 rounded-lg bg-card border border-line text-[12px] text-text2"
                         >
                           Отмена
                         </button>
@@ -1155,7 +1144,7 @@ export const StreamersView: React.FC<Props> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleCheckOne(st.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-slate-200 inline-flex items-center gap-1 disabled:opacity-50 transition"
+                          className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-text inline-flex items-center gap-1 disabled:opacity-50 transition"
                         >
                           {busyKey === `check:${st.id}` ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -1173,7 +1162,7 @@ export const StreamersView: React.FC<Props> = ({
                               ? "Нарезать последний сохранённый VOD"
                               : "VOD ещё не найден — сначала проверьте канал"
                           }
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-slate-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                          className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-text inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition"
                         >
                           {busyKey === `cut:${st.id}` ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -1188,7 +1177,7 @@ export const StreamersView: React.FC<Props> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => openEdit(st)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-slate-200 inline-flex items-center gap-1 disabled:opacity-50 transition"
+                          className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-text inline-flex items-center gap-1 disabled:opacity-50 transition"
                         >
                           <Pencil className="w-3 h-3" />
                           Изменить
@@ -1198,7 +1187,7 @@ export const StreamersView: React.FC<Props> = ({
                           disabled={busy}
                           onClick={() => void handleToggleEnabled(st)}
                           title={enabled ? "Поставить отслеживание на паузу" : "Возобновить отслеживание"}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-slate-200 inline-flex items-center gap-1 disabled:opacity-50 transition"
+                          className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-text inline-flex items-center gap-1 disabled:opacity-50 transition"
                         >
                           {busyKey === `pause:${st.id}` ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -1218,7 +1207,7 @@ export const StreamersView: React.FC<Props> = ({
                               ? "Сначала остановите или отмените захват эфира"
                               : "Удалить стримера"
                           }
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-[#E57373] hover:bg-[#18181B] disabled:opacity-40 disabled:cursor-not-allowed transition"
+                          className="p-1.5 rounded-lg text-text3 hover:text-danger hover:bg-card disabled:opacity-40 disabled:cursor-not-allowed transition"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1232,29 +1221,29 @@ export const StreamersView: React.FC<Props> = ({
         )}
 
         {recentCompletedCaptures.length > 0 && (
-          <div className="rounded-2xl bg-[#111113] border border-white/[0.07] p-3.5 space-y-2">
-            <div className="text-[12.5px] font-medium text-slate-300">
+          <div className="rounded-2xl bg-bg1 border border-line p-3.5 space-y-2">
+            <div className="text-[12.5px] font-medium text-text2">
               Последние захваты эфира
             </div>
             <div className="space-y-1.5">
               {recentCompletedCaptures.map((cap) => (
                 <div
                   key={cap.capture_id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#09090B] border border-white/[0.06] px-3 py-2"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-bg0 border border-line px-3 py-2"
                 >
                   <div className="min-w-0">
-                    <div className="text-[12.5px] text-[#F4F4F5] truncate">
+                    <div className="text-[12.5px] text-text truncate">
                       {cap.streamer_name || "Эфир"}
                       {cap.live_title ? ` — ${cap.live_title}` : ""}
                     </div>
-                    <div className="text-[11.5px] text-slate-500 truncate">
+                    <div className="text-[11.5px] text-text3 truncate">
                       {cap.project_title || cap.project_id}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void openProjectById(cap.project_id)}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12px] text-slate-200 inline-flex items-center gap-1 transition"
+                    className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12px] text-text inline-flex items-center gap-1 transition"
                   >
                     <ExternalLink className="w-3 h-3" />
                     Открыть проект
@@ -1278,37 +1267,37 @@ export const StreamersView: React.FC<Props> = ({
             ref={dialogRef} role="dialog"
             aria-modal="true"
             aria-label="Изменить настройки стримера"
-            className="w-full max-w-2xl max-h-[calc(var(--ui-vh)-32px)] overflow-y-auto rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl"
+            className="w-full max-w-2xl max-h-[calc(var(--ui-vh)-32px)] overflow-y-auto rounded-2xl border border-line-strong bg-bg1 shadow-none"
           >
-            <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-2">
+            <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-sm font-semibold text-white truncate">
+                <div className="text-sm font-semibold text-text truncate">
                   Изменить стримера: {editing.name}
                 </div>
-                <div className="text-[12px] text-slate-500 truncate">{editing.url}</div>
+                <div className="text-[12px] text-text3 truncate">{editing.url}</div>
               </div>
               <button
                 type="button"
                 onClick={() => setEditing(null)}
                 aria-label="Закрыть редактирование"
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333]"
+                className="p-1 rounded-lg text-text2 hover:text-text hover:bg-raised"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="p-4 space-y-3.5">
               {editError && (
-                <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-3 py-2 text-[12.5px] text-[#E57373]">
+                <div className="rounded-xl bg-card border border-danger/30 px-3 py-2 text-[12.5px] text-danger">
                   {editError}
                 </div>
               )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[12.5px] text-slate-400 mb-1">Пресет</label>
+                  <label className="block text-[12.5px] text-text2 mb-1">Пресет</label>
                   <select
                     value={editPresetId}
                     onChange={(e) => handleEditPresetSelect(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                    className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
                   >
                     <option value="__custom__">Свои настройки стримера</option>
                     {presets.map((p) => (
@@ -1319,7 +1308,7 @@ export const StreamersView: React.FC<Props> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-slate-400 mb-1">Компоновка 9:16</label>
+                  <label className="block text-[12.5px] text-text2 mb-1">Компоновка 9:16</label>
                   <select
                     value={editCropMode}
                     onChange={(e) => {
@@ -1327,7 +1316,7 @@ export const StreamersView: React.FC<Props> = ({
                       setEditCropMode(mode);
                       if (!isRetentionMode(mode)) setEditRetentionPreset("");
                     }}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                    className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
                   >
                     {CROP_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -1337,11 +1326,11 @@ export const StreamersView: React.FC<Props> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-slate-400 mb-1">Баннер</label>
+                  <label className="block text-[12.5px] text-text2 mb-1">Баннер</label>
                   <select
                     value={editBannerFile}
                     onChange={(e) => setEditBannerFile(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                    className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
                   >
                     <option value="">Без баннера</option>
                     {banners.map((b) => (
@@ -1352,12 +1341,12 @@ export const StreamersView: React.FC<Props> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-slate-400 mb-1">Залипалка низ</label>
+                  <label className="block text-[12.5px] text-text2 mb-1">Залипалка низ</label>
                   <select
                     value={isRetentionMode(editCropMode) ? editRetentionPreset : ""}
                     disabled={!isRetentionMode(editCropMode)}
                     onChange={(e) => setEditRetentionPreset(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white disabled:opacity-40"
+                    className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text disabled:opacity-40"
                   >
                     <option value="">Без залипалки</option>
                     {retentions.map((r) => (
@@ -1368,24 +1357,24 @@ export const StreamersView: React.FC<Props> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-slate-400 mb-1">Клипов</label>
+                  <label className="block text-[12.5px] text-text2 mb-1">Клипов</label>
                   <input
                     type="number"
                     min={1}
                     max={200}
                     value={editClipCount}
                     onChange={(e) => setEditClipCount(Number(e.target.value) || 5)}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                    className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
                   />
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-slate-400 mb-1">
+                  <label className="block text-[12.5px] text-text2 mb-1">
                     Интервал проверки
                   </label>
                   <select
                     value={editIntervalMin}
                     onChange={(e) => setEditIntervalMin(Number(e.target.value))}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                    className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
                   >
                     <option value={15}>15 мин</option>
                     <option value={30}>30 мин</option>
@@ -1394,13 +1383,13 @@ export const StreamersView: React.FC<Props> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-slate-400 mb-1">
+                  <label className="block text-[12.5px] text-text2 mb-1">
                     Захват эфира (мин)
                   </label>
                   <select
                     value={editLiveMinutes}
                     onChange={(e) => setEditLiveMinutes(Number(e.target.value))}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] text-[13px] text-white"
+                    className="w-full px-2.5 py-2 rounded-xl bg-bg0 border border-line text-[13px] text-text"
                   >
                     {Array.from(new Set([...CAPTURE_MINUTES_OPTIONS, editLiveMinutes]))
                       .sort((a, b) => a - b)
@@ -1412,39 +1401,39 @@ export const StreamersView: React.FC<Props> = ({
                   </select>
                 </div>
                 <div className="space-y-1.5 pt-1">
-                  <label className="flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+                  <label className="flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={editEnabled}
                       onChange={(e) => setEditEnabled(e.target.checked)}
-                      className="accent-[#E4E4E7] rounded"
+                      className="accent-cta-hover rounded"
                     />
                     Отслеживание включено
                   </label>
-                  <label className="flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+                  <label className="flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={editAutoStart}
                       onChange={(e) => setEditAutoStart(e.target.checked)}
-                      className="accent-[#E4E4E7] rounded"
+                      className="accent-cta-hover rounded"
                     />
                     Автозапуск нарезки нового VOD
                   </label>
-                  <label className="flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+                  <label className="flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={editNotifyLive}
                       onChange={(e) => setEditNotifyLive(e.target.checked)}
-                      className="accent-[#E4E4E7] rounded"
+                      className="accent-cta-hover rounded"
                     />
                     Уведомлять о выходе в эфир
                   </label>
-                  <label className="flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+                  <label className="flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={editAutoCaptureLive}
                       onChange={(e) => setEditAutoCaptureLive(e.target.checked)}
-                      className="accent-[#E4E4E7] rounded"
+                      className="accent-cta-hover rounded"
                     />
                     Автозахват эфира при выходе в эфир
                   </label>
@@ -1454,7 +1443,7 @@ export const StreamersView: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setEditing(null)}
-                  className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-200 transition"
+                  className="px-3.5 py-2 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text transition"
                 >
                   Отмена
                 </button>
@@ -1462,7 +1451,7 @@ export const StreamersView: React.FC<Props> = ({
                   type="button"
                   disabled={editSaving}
                   onClick={() => void handleSaveEdit()}
-                  className="px-4 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 transition"
+                  className="px-4 py-2 rounded-lg bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 transition"
                 >
                   {editSaving ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -72,16 +72,16 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
 
   return (
     <section
-      className="bg-[#111113] border border-white/[0.07] rounded-2xl p-4 space-y-3"
+      className="bg-bg1 border border-line rounded-2xl p-4 space-y-3"
       data-testid="hyperframes-card"
     >
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+          <h2 className="text-sm font-semibold text-text flex items-center gap-2">
             <Film className="w-4 h-4" />
             Моушн-графика (HyperFrames)
           </h2>
-          <p className="text-[13px] text-[#A1A1AA] mt-1 leading-snug">
+          <p className="text-[13px] text-text2 mt-1 leading-snug">
             Кинетические субтитры, анимированный хук, прогресс-бар и AI-плашки рендерятся
             прозрачным оверлеем и накладываются на видео FFmpeg. Встроенный модуль уже
             готов к работе и использует системный Microsoft Edge (или Chrome).
@@ -92,7 +92,7 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
             <button
               type="button"
               onClick={() => void ctrl.cancel()}
-              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] text-zinc-200"
+              className="px-3 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] text-text2"
             >
               Отменить установку
             </button>
@@ -100,7 +100,7 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
             <button
               type="button"
               onClick={() => void handleInstall(installed)}
-              className="px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="px-3.5 py-2 rounded-lg bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
               disabled={ctrl.loading}
             >
               {ctrl.loading ? (
@@ -116,7 +116,7 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
             <button
               type="button"
               onClick={() => void handleInstall(true)}
-              className="px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="px-3.5 py-2 rounded-lg bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
               disabled={ctrl.loading}
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -128,14 +128,14 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
               type="button"
               onClick={() => void handleRemove()}
               disabled={ctrl.busy}
-              className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] border border-white/[0.1] text-[13px] text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="px-3 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] text-text2 inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Удалить
             </button>
           )}
           {ready && !installing && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#18181B] border border-white/[0.12] text-[13px] text-[#F3F4F6]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-card border border-line text-[13px] text-text">
               <CheckCircle2 className="w-3.5 h-3.5" />
               {bundledReady ? "Встроен и готов" : "Готово"}
             </span>
@@ -143,9 +143,9 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6 gap-y-1 text-[13px] text-[#A1A1AA] tabular-nums">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6 gap-y-1 text-[13px] text-text2 tabular-nums">
         <div>
-          <span className="text-[#71717A]">Статус: </span>
+          <span className="text-text3">Статус: </span>
           {installed
             ? ready
               ? bundledReady
@@ -157,7 +157,7 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
               : "не установлен"}
         </div>
         <div>
-          <span className="text-[#71717A]">Браузер: </span>
+          <span className="text-text3">Браузер: </span>
           {browserFound ? (
             <span title={browserPath}>
               {browserName}
@@ -168,7 +168,7 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
           )}
         </div>
         <div>
-          <span className="text-[#71717A]">Node.js: </span>
+          <span className="text-text3">Node.js: </span>
           {nodeVersion ? (
             <span title={status?.node?.path || ""}>
               v{nodeVersion.replace(/^v/i, "")}
@@ -179,11 +179,11 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
           )}
         </div>
         <div>
-          <span className="text-[#71717A]">HyperFrames: </span>
+          <span className="text-text3">HyperFrames: </span>
           {hfVersion || (status?.package ? String(status.package) : "—")}
         </div>
         {installDir && (
-          <div className="lg:col-span-2 truncate font-mono text-[12px] text-[#71717A]" title={installDir}>
+          <div className="lg:col-span-2 truncate font-mono text-[12px] text-text3" title={installDir}>
             {installDir}
           </div>
         )}
@@ -192,10 +192,10 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
       {adviceText && (
         <div
           className={`text-[12.5px] leading-snug rounded-lg px-2.5 py-1.5 border ${
-            advice?.status === "weak_pc" || advice?.weak
-              ? "text-[#FCD34D] bg-amber-500/[0.06] border-amber-400/20"
-              : "text-[#A1A1AA] bg-[#09090B] border-white/[0.06]"
-          }`}
+ advice?.status === "weak_pc" || advice?.weak
+ ? "text-warning bg-warning/[0.06] border-warning/20"
+ : "text-text2 bg-bg0 border-line"
+ }`}
           data-testid="hf-performance-advice"
         >
           {adviceText}
@@ -204,13 +204,13 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
 
       {installing && (
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[13px] text-[#A1A1AA]">
+          <div className="flex items-center justify-between text-[13px] text-text2">
             <span className="truncate">{stage || "Подготовка установки модуля моушн-графики…"}</span>
-            <span className="tabular-nums text-[#F3F4F6]">{pct}%</span>
+            <span className="tabular-nums text-text">{pct}%</span>
           </div>
-          <div className="h-[3px] w-full rounded-full bg-[#27272A] overflow-hidden">
+          <div className="h-[3px] w-full rounded-full bg-raised overflow-hidden">
             <div
-              className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+              className="h-full bg-cta transition-[width] duration-300"
               style={{ width: `${pct}%` }}
             />
           </div>
@@ -218,13 +218,13 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
       )}
 
       {err && (
-        <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#E8A0A0]">
+        <div className="flex flex-wrap items-center gap-2 text-[13px] text-danger">
           <span className="min-w-0 break-words">{err}</span>
           {!installing && !installed && (
             <button
               type="button"
               onClick={() => void handleInstall(false)}
-              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18181B] border border-white/[0.08] text-[#D4D4D8]"
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-card border border-line text-text2"
             >
               <RefreshCw className="w-3 h-3" />
               Повторить
@@ -234,7 +234,7 @@ export const HyperframesCard: React.FC<Props> = ({ onChanged, config, onConfigPa
       )}
 
       {config && onConfigPatch && (
-        <div className="pt-1 border-t border-white/[0.06]">
+        <div className="pt-1 border-t border-line">
           <HyperframesControls
             compact
             value={config}
