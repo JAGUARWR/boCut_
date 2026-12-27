@@ -109,19 +109,21 @@ export const MusicControls: React.FC<Props> = ({
 
   return (
     <div
-      className={`rounded-xl bg-[#09090B] border border-white/[0.07] ${
-        compact ? "p-2.5 space-y-2" : "p-3 space-y-2.5"
-      }`}
+      className={`rounded-xl bg-bg0 border border-line ${
+ compact ? "p-2.5 space-y-2" : "p-3 space-y-2.5"
+ }`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Music className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
-          <span className="text-[13px] font-medium text-[#F4F4F5] truncate">Фоновая музыка</span>
+          <Music className="w-3.5 h-3.5 text-text2 shrink-0" />
+          <span className="text-[13px] font-medium text-text truncate">
+            {compact ? "Музыка" : "Фоновая музыка"}
+          </span>
         </div>
         <label
-          className={`px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[12.5px] text-[#F4F4F5] inline-flex items-center gap-1.5 shrink-0 transition-colors ${
-            disabled || busy ? "opacity-50 pointer-events-none" : "cursor-pointer"
-          }`}
+          className={`px-2.5 py-1 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-text inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+ disabled || busy ? "opacity-50 pointer-events-none" : "cursor-pointer"
+ }`}
           title="Загрузить MP3, WAV, M4A, AAC, OGG или FLAC"
         >
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
@@ -147,7 +149,7 @@ export const MusicControls: React.FC<Props> = ({
           value={musicFile}
           disabled={disabled || busy}
           onChange={(e) => onChange({ music_file: e.target.value || null })}
-          className="min-w-0 flex-1 bg-[#111113] border border-white/[0.07] rounded-lg px-2.5 py-1.5 text-[13px] text-[#F4F4F5] disabled:opacity-50"
+          className={`min-w-0 flex-1 bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[13px] text-text disabled:opacity-50 focus:border-accent focus:outline-none ${compact ? "!px-2" : ""}`}
         >
           <option value="">Без музыки</option>
           {trackList.map((t) => (
@@ -162,16 +164,16 @@ export const MusicControls: React.FC<Props> = ({
           onClick={() => void handleDelete()}
           title="Удалить выбранный трек"
           aria-label="Удалить выбранный трек"
-          className="p-1.5 rounded-lg bg-[#18181B] hover:bg-[#2A1D21] border border-white/[0.07] text-[#E57373] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+          className="p-1.5 rounded-lg bg-card hover:bg-danger border border-line text-danger disabled:opacity-35 disabled:pointer-events-none transition-colors"
         >
           <Trash2 className="w-3.5 h-3.5" />
         </button>
       </div>
 
       <div>
-        <div className="flex items-center justify-between text-[12.5px] text-[#A1A1AA] mb-1">
-          <span>Громкость музыки</span>
-          <span className="tabular-nums text-[#F3F4F6]">{volumePct}%</span>
+        <div className="flex items-center justify-between text-[12.5px] text-text2 mb-1">
+          <span>{compact ? "Громкость" : "Громкость музыки"}</span>
+          <span className="tabular-nums text-text">{volumePct}%</span>
         </div>
         <input
           type="range"
@@ -182,25 +184,25 @@ export const MusicControls: React.FC<Props> = ({
           value={volumePct}
           disabled={disabled}
           onChange={(e) => onChange({ music_volume: Number(e.target.value) / 100 })}
-          className="w-full accent-[#F4F4F5]"
+          className="w-full accent-text"
         />
       </div>
 
       {musicFile && (
         <>
-          <label className="flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
             <input
               type="checkbox"
               checked={fadeOut}
               disabled={disabled}
               onChange={(e) => onChange({ music_fade_out: e.target.checked })}
-              className="rounded accent-[#F4F4F5]"
+              className="rounded accent-text"
             />
             Плавное затухание в конце клипа
           </label>
           <div
             role="note"
-            className="rounded-lg border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-1.5 text-[12px] leading-snug text-[#FBBF24]"
+            className="rounded-lg border border-warning/20 bg-warning/[0.06] px-2.5 py-1.5 text-[12px] leading-snug text-warning"
           >
             {MAX_MUSIC_DURATION_HINT}
           </div>
@@ -208,7 +210,7 @@ export const MusicControls: React.FC<Props> = ({
       )}
 
       {error && (
-        <div role="alert" className="text-[12px] text-[#E57373] leading-snug break-words">
+        <div role="alert" className="text-[12px] text-danger leading-snug break-words">
           {error}
         </div>
       )}
