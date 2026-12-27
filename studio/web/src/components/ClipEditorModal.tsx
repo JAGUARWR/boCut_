@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { useDialog } from "../hooks/useDialog";
+import { ScreenFocusEditor } from "./ScreenFocusEditor";
 import { WebcamPickerModal } from "./WebcamPickerModal";
 import { subtitleCues } from "../utils/clipPreview";
 import { api } from "../api";
@@ -59,6 +60,7 @@ function cropPreviewKey(cfg: Partial<StudioConfig>): string {
   return JSON.stringify({
     crop_mode: cfg.crop_mode ?? null,
     webcam_region: cfg.webcam_region,
+    screen_region: cfg.screen_region ?? null,
     webcam_locked: cfg.webcam_locked,
     retention_enabled: cfg.retention_enabled ?? null,
     retention_preset: cfg.retention_preset ?? null,
@@ -88,6 +90,9 @@ function parseMmSsDec(raw: string): number | null {
   const v = Number(clean);
   return Number.isFinite(v) && v >= 0 ? Number(v.toFixed(3)) : null;
 }
+
+const CLIP_MIN_DURATION_SEC = 3;
+const CLIP_BOUNDARY_ADJUST_LIMIT_SEC = 60;
 
 export const ClipEditorModal: React.FC<Props> = ({
   clipId,
@@ -224,7 +229,7 @@ export const ClipEditorModal: React.FC<Props> = ({
         setSourceVideoUrl(data.source_video_url);
         setProjectId(String(data.clip.project_id || ""));
         setOverlayPreviewUrl(data.overlay_image_url || null);
-        // Для живого превью (цвета/субтитры/слои) предпочитаем исходник ±10 с:
+        // Для живого превью (цвета/субтитры/слои) предпочитаем исходник ±60 с:
         // готовый MP4 уже содержит запечённые эффекты и не отражает новые правки.
         setUseSourceVideo(Boolean(data.source_video_url));
         initialBoundsRef.current = { start: data.start_sec, end: data.end_sec };
@@ -279,7 +284,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   }, [overridesCropKey, videoUrl, sourceVideoUrl]);
 
   // Сдвинули границы клипа — готовое видео больше не соответствует
-  // выбранному диапазону, переключаемся на исходник ±10 с.
+  // выбранному диапазону, переключаемся на исходник ±60 с.
   useEffect(() => {
     if (!videoUrl || !sourceVideoUrl) return;
     const bounds = initialBoundsRef.current;
@@ -343,15 +348,43 @@ export const ClipEditorModal: React.FC<Props> = ({
     const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
     const t = Number((minStart + ratio * (maxEnd - minStart)).toFixed(2));
     if (dragEdge === "left") {
-      const next = Math.min(t, endSec - 1);
+      const next = Math.min(t, endSec - CLIP_MIN_DURATION_SEC);
       const clamped = Math.max(minStart, next);
       setStartSec(clamped);
       setStartText(fmtMmSsDec(clamped));
     } else {
-      const next = Math.max(t, startSec + 1);
+      const next = Math.max(t, startSec + CLIP_MIN_DURATION_SEC);
       const clamped = Math.min(maxEnd, next);
       setEndSec(clamped);
       setEndText(fmtMmSsDec(clamped));
+    }
+  };
+
+  const nudgeBoundary = (edge: "left" | "right", delta: number) => {
+    if (edge === "left") {
+      const next = Math.max(minStart, Math.min(endSec - CLIP_MIN_DURATION_SEC, startSec + delta));
+      setStartSec(Number(next.toFixed(3)));
+      setStartText(fmtMmSsDec(next));
+      syncSeek(next);
+    } else {
+      const next = Math.min(maxEnd, Math.max(startSec + CLIP_MIN_DURATION_SEC, endSec + delta));
+      setEndSec(Number(next.toFixed(3)));
+      setEndText(fmtMmSsDec(next));
+    }
+  };
+
+  const resetBoundary = (edge: "left" | "right") => {
+    const original = initialBoundsRef.current;
+    if (!original) return;
+    if (edge === "left") {
+      const next = Math.max(minStart, Math.min(endSec - CLIP_MIN_DURATION_SEC, original.start));
+      setStartSec(Number(next.toFixed(3)));
+      setStartText(fmtMmSsDec(next));
+      syncSeek(next);
+    } else {
+      const next = Math.min(maxEnd, Math.max(startSec + CLIP_MIN_DURATION_SEC, original.end));
+      setEndSec(Number(next.toFixed(3)));
+      setEndText(fmtMmSsDec(next));
     }
   };
 
@@ -363,12 +396,12 @@ export const ClipEditorModal: React.FC<Props> = ({
       return;
     }
     if (edge === "left") {
-      const next = Math.max(minStart, Math.min(endSec - 1, val));
+      const next = Math.max(minStart, Math.min(endSec - CLIP_MIN_DURATION_SEC, val));
       setStartSec(next);
       setStartText(fmtMmSsDec(next));
       syncSeek(next);
     } else {
-      const next = Math.min(maxEnd, Math.max(startSec + 1, val));
+      const next = Math.min(maxEnd, Math.max(startSec + CLIP_MIN_DURATION_SEC, val));
       setEndSec(next);
       setEndText(fmtMmSsDec(next));
     }
@@ -572,8 +605,8 @@ export const ClipEditorModal: React.FC<Props> = ({
       setError(overlayError);
       return;
     }
-    if (targetEndSec - startSec < 1.0) {
-      setError("Длительность клипа должна быть минимум 1 секунда.");
+    if (targetEndSec - startSec < CLIP_MIN_DURATION_SEC) {
+      setError(`Длительность клипа должна быть минимум ${CLIP_MIN_DURATION_SEC} секунды.`);
       return;
     }
     setSaving(true);
@@ -626,6 +659,9 @@ export const ClipEditorModal: React.FC<Props> = ({
   const playPct = Math.max(0, Math.min(100, ((playTimeProj - minStart) / span) * 100));
   const durationSec = Math.max(0, endSec - startSec);
   const shortClipWarn = durationSec < 25.0;
+  const originalBounds = initialBoundsRef.current;
+  const startDelta = originalBounds ? startSec - originalBounds.start : 0;
+  const endDelta = originalBounds ? endSec - originalBounds.end : 0;
   const selectedWord = selectedWordIdx !== null ? words[selectedWordIdx] : null;
   const censoredCount = words.filter(
     (w) => w.censored && w.end > startSec && w.start < endSec
@@ -634,7 +670,7 @@ export const ClipEditorModal: React.FC<Props> = ({
   const validationMessage =
     retentionError ||
     overlayError ||
-    (endSec - startSec < 1 ? "Длительность клипа должна быть минимум 1 секунда." : "");
+    (endSec - startSec < CLIP_MIN_DURATION_SEC ? `Длительность клипа должна быть минимум ${CLIP_MIN_DURATION_SEC} секунды.` : "");
   const fontOptions =
     Array.isArray(assets?.fonts) && assets.fonts.length > 0
       ? assets.fonts
@@ -777,7 +813,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                       }}
                       className="text-[12.5px] text-text2 hover:text-text underline"
                     >
-                      {useSourceVideo ? "Смотреть готовый клип" : "Смотреть исходник (±10 с)"}
+                      {useSourceVideo ? "Смотреть готовый клип" : "Смотреть исходник (±60 с)"}
                     </button>
                   )}
                 </div>
@@ -851,7 +887,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                       <div className="p-3 rounded-xl bg-bg1 border border-line space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[13px] font-medium text-text">Обрезка начала и конца</span>
-                          <span className="text-[12.5px] text-text3">Минимум 1 секунда</span>
+                          <span className="text-[12.5px] text-text3">Минимум {CLIP_MIN_DURATION_SEC} секунды · до ±{CLIP_BOUNDARY_ADJUST_LIMIT_SEC} с</span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
@@ -859,19 +895,11 @@ export const ClipEditorModal: React.FC<Props> = ({
                               Начало клипа (доступно от {fmtMmSsDec(minStart)})
                             </label>
                             <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = Math.max(minStart, Number((startSec - 1).toFixed(3)));
-                                  if (endSec - next >= 1) {
-                                    setStartSec(next);
-                                    setStartText(fmtMmSsDec(next));
-                                  }
-                                }}
-                                className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums"
-                              >
-                                -1с
-                              </button>
+                              {[-10, -5, -1].map((step) => (
+                                <button key={step} type="button" onClick={() => nudgeBoundary("left", step)} className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums">
+                                  {step}с
+                                </button>
+                              ))}
                               <input
                                 type="text"
                                 value={startText}
@@ -886,16 +914,16 @@ export const ClipEditorModal: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const next = Math.min(endSec - 1, Number((startSec + 1).toFixed(3)));
-                                  if (next >= minStart) {
-                                    setStartSec(next);
-                                    setStartText(fmtMmSsDec(next));
-                                  }
+                                  nudgeBoundary("left", 1);
                                 }}
                                 className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums"
                               >
                                 +1с
                               </button>
+                              {[5, 10].map((step) => (
+                                <button key={step} type="button" onClick={() => nudgeBoundary("left", step)} className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums">+{step}с</button>
+                              ))}
+                              <button type="button" onClick={() => resetBoundary("left")} className="px-2 py-1.5 rounded-lg bg-bg1 hover:bg-raised border border-line text-[13px] text-text3 tabular-nums">0</button>
                             </div>
                           </div>
                           <div>
@@ -906,14 +934,15 @@ export const ClipEditorModal: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const next = Math.max(startSec + 1, Number((endSec - 1).toFixed(3)));
-                                  setEndSec(next);
-                                  setEndText(fmtMmSsDec(next));
+                                  nudgeBoundary("right", -1);
                                 }}
                                 className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums"
                               >
                                 -1с
                               </button>
+                              {[-5, -10].map((step) => (
+                                <button key={step} type="button" onClick={() => nudgeBoundary("right", step)} className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums">{step}с</button>
+                              ))}
                               <input
                                 type="text"
                                 value={endText}
@@ -928,14 +957,16 @@ export const ClipEditorModal: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const next = Math.min(maxEnd, Number((endSec + 1).toFixed(3)));
-                                  setEndSec(next);
-                                  setEndText(fmtMmSsDec(next));
+                                  nudgeBoundary("right", 1);
                                 }}
                                 className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums"
                               >
                                 +1с
                               </button>
+                              {[5, 10].map((step) => (
+                                <button key={step} type="button" onClick={() => nudgeBoundary("right", step)} className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums">+{step}с</button>
+                              ))}
+                              <button type="button" onClick={() => resetBoundary("right")} className="px-2 py-1.5 rounded-lg bg-bg1 hover:bg-raised border border-line text-[13px] text-text3 tabular-nums">0</button>
                             </div>
                           </div>
                         </div>
@@ -943,10 +974,15 @@ export const ClipEditorModal: React.FC<Props> = ({
 
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-[12.5px] text-text2">
-                          <span>Таймлайн (±10 с от исходных границ клипа)</span>
+                          <span>Таймлайн (до ±{CLIP_BOUNDARY_ADJUST_LIMIT_SEC} с от исходных границ)</span>
                           <span className="font-mono">
                             {fmtMmSsDec(minStart)} — {fmtMmSsDec(maxEnd)}
                           </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px] text-text3 tabular-nums">
+                          <span>Длительность {fmtMmSsDec(durationSec)}</span>
+                          <span>Начало {originalBounds ? `${fmtMmSsDec(originalBounds.start)} → ${fmtMmSsDec(startSec)}` : fmtMmSsDec(startSec)} ({startDelta >= 0 ? "+" : ""}{startDelta.toFixed(1)} с)</span>
+                          <span>Конец {originalBounds ? `${fmtMmSsDec(originalBounds.end)} → ${fmtMmSsDec(endSec)}` : fmtMmSsDec(endSec)} ({endDelta >= 0 ? "+" : ""}{endDelta.toFixed(1)} с)</span>
                         </div>
                         <div
                           ref={trackRef}
@@ -1471,6 +1507,21 @@ export const ClipEditorModal: React.FC<Props> = ({
                           Выберите, как расположить исходное видео и дополнительные слои в вертикальном кадре.
                         </p>
                       </div>
+
+                      {previewConfig.source_mode !== "movies" &&
+                        ["split", "full_retention", "blur", "center", "auto"].includes(previewConfig.crop_mode) && (
+                          <ScreenFocusEditor
+                            value={
+                              overrides.screen_region !== undefined
+                                ? overrides.screen_region
+                                : (safeGlobal.screen_region ?? null)
+                            }
+                            onChange={(screen_region) =>
+                              setOverrides((prev) => ({ ...prev, screen_region }))
+                            }
+                            label="Фокус нижнего экрана для этого клипа"
+                          />
+                        )}
 
                       {isRetentionMode(String(overrides.crop_mode ?? safeGlobal.crop_mode)) && (
                         <div className="space-y-3">

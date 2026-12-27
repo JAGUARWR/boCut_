@@ -42,6 +42,7 @@ const FALLBACK_CONFIG: StudioConfig = {
   cam_top: true,
   cam_pct: 35,
   webcam_region: [0.69, 0.66, 0.3, 0.33],
+  screen_region: null,
   webcam_locked: false,
   separator: false,
   sep_color: "white",
@@ -102,9 +103,12 @@ const FALLBACK_CONFIG: StudioConfig = {
   hook_y: 220,
   hf_enabled: true,
   hf_subtitle_style: "pop",
+  hf_hook_style: "punch",
   hf_ai_overlays: false,
   hf_progress_bar: false,
   hf_overlay_events: null,
+  hf_sfx_enabled: true,
+  hf_sfx_volume: 0.2,
 };
 
 export default function App() {

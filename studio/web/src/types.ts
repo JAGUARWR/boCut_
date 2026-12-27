@@ -114,13 +114,27 @@ export interface AudioTrackInfo {
 }
 
 export interface HyperframesOverlayEvent {
-  type: "stat_card" | "callout" | "emoji_pop";
+  type:
+    | "stat_card"
+    | "callout"
+    | "emoji_pop"
+    | "counter_card"
+    | "list_card"
+    | "compare_card"
+    | "chat_bubble"
+    | "fact_badge";
   start_sec: number;
   duration_sec: number;
   title?: string;
   text?: string;
   value?: string;
   emoji?: string;
+  items?: string[];
+  author?: string;
+  left_title?: string;
+  left_text?: string;
+  right_title?: string;
+  right_text?: string;
   position?: "top_left" | "top_right" | "mid_left" | "mid_right";
 }
 
@@ -210,6 +224,7 @@ export interface StudioConfig {
   cam_top: boolean;
   cam_pct: number;
   webcam_region: [number, number, number, number];
+  screen_region?: [number, number, number, number] | null;
   webcam_locked?: boolean;
   separator: boolean;
   sep_color: string;
@@ -292,9 +307,12 @@ export interface StudioConfig {
   overlay_end?: number | null;
   hf_enabled?: boolean;
   hf_subtitle_style?: "pop" | "neon" | "plate";
+  hf_hook_style?: "punch" | "question" | "quote";
   hf_ai_overlays?: boolean;
   hf_progress_bar?: boolean;
   hf_overlay_events?: HyperframesOverlayEvent[] | null;
+  hf_sfx_enabled?: boolean;
+  hf_sfx_volume?: number;
   max_quality?: "720p" | "1080p" | "max";
   auto_vod_minutes?: number;
   render_workers?: number;

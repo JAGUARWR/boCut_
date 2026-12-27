@@ -22,6 +22,14 @@ const COMPACT_STYLE_LABELS: Record<string, string> = {
   plate: "Плашка · подложка",
 };
 
+const HOOK_STYLE_OPTIONS: Array<{ id: "punch" | "question" | "quote"; label: string; compact: string }> = [
+  { id: "punch", label: "Акцент / Интрига", compact: "Акцент / Интрига" },
+  { id: "question", label: "Вопрос дня", compact: "Вопрос дня" },
+  { id: "quote", label: "Цитата стримера", compact: "Цитата стримера" },
+];
+
+const SFX_VOLUME_HINT = "20% — рекомендуемый комфортный фон, не перебивает голос";
+
 const WEAK_PC_DISMISS_KEY = "bocut_hf_weak_pc_dismissed_v1";
 
 function readDismissed(): boolean {
@@ -47,8 +55,16 @@ export const HyperframesControls: React.FC<Props> = ({
 
   const enabled = Boolean(get("hf_enabled", true));
   const style = String(get("hf_subtitle_style", "pop"));
+  const hookStyleRaw = String(get("hf_hook_style", "punch"));
+  const hookStyle = (["punch", "question", "quote"].includes(hookStyleRaw) ? hookStyleRaw : "punch") as
+    | "punch"
+    | "question"
+    | "quote";
   const aiOverlays = Boolean(get("hf_ai_overlays", false));
   const progressBar = Boolean(get("hf_progress_bar", false));
+  const sfxEnabled = get("hf_sfx_enabled", true) !== false;
+  const sfxVolume = Math.max(0, Math.min(0.6, Number(get("hf_sfx_volume", 0.2) ?? 0.2)));
+  const sfxPct = Math.round(sfxVolume * 100);
   const subStyle = String(get("sub_style", "Караоке"));
 
   const installed = Boolean(status?.installed);
@@ -205,6 +221,23 @@ export const HyperframesControls: React.FC<Props> = ({
             </summary>
             <div className="pt-2.5 space-y-2.5">
               <div>
+                <label className="block text-[11.5px] text-text3 mb-1">Стиль хука</label>
+                <select
+                  aria-label="Стиль хука HyperFrames"
+                  value={hookStyle}
+                  onChange={(e) =>
+                    onChange({ hf_hook_style: e.target.value as StudioConfig["hf_hook_style"] })
+                  }
+                  className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12px] text-text focus:border-accent focus:outline-none"
+                >
+                  {HOOK_STYLE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.compact}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label className="block text-[11.5px] text-text3 mb-1">Стиль субтитров</label>
                 <select
                   aria-label="Стиль кинетических субтитров"
@@ -231,7 +264,7 @@ export const HyperframesControls: React.FC<Props> = ({
                 <span>
                   AI-плашки (Gemini Flash)
                   <span className="block text-[11px] text-text3 leading-snug">
-                    Карточки фактов и цитаты по тексту клипа.
+                    Цифры, списки, сравнения, чат-реакции и факты по тексту клипа.
                   </span>
                 </span>
               </label>
@@ -245,10 +278,46 @@ export const HyperframesControls: React.FC<Props> = ({
                 <span>
                   Прогресс-бар удержания
                   <span className="block text-[11px] text-text3 leading-snug">
-                    Тонкий индикатор в безопасной зоне.
+                    Тонкая линия у верхней кромки, не пересекает лицо.
                   </span>
                 </span>
               </label>
+              <div className="rounded-lg border border-line bg-bg1/60 p-2 space-y-2">
+                <label className="flex items-start gap-2 text-[12px] text-text2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sfxEnabled}
+                    onChange={(e) => onChange({ hf_sfx_enabled: e.target.checked })}
+                    className="mt-0.5 rounded accent-cta-hover"
+                  />
+                  <span>
+                    Звуки плашек (SFX)
+                    <span className="block text-[11px] text-text3 leading-snug">
+                      Мягкие whoosh / pop / ding на хук и инфографику.
+                    </span>
+                  </span>
+                </label>
+                <label className={sfxEnabled ? "block" : "block opacity-50"}>
+                  <span className="flex items-center justify-between text-[11.5px] text-text2 mb-1">
+                    <span>Громкость SFX</span>
+                    <span className="tabular-nums text-text">{sfxPct}%</span>
+                  </span>
+                  <input
+                    type="range"
+                    aria-label="Громкость звуков плашек SFX"
+                    min={0}
+                    max={60}
+                    step={1}
+                    disabled={!sfxEnabled}
+                    value={sfxPct}
+                    onChange={(e) => onChange({ hf_sfx_volume: Number(e.target.value) / 100 })}
+                    className="w-full accent-text disabled:cursor-not-allowed"
+                  />
+                  <span className="block text-[10.5px] text-text3 leading-snug mt-0.5">
+                    {SFX_VOLUME_HINT}
+                  </span>
+                </label>
+              </div>
               {subStyle === "Выкл" && (
                 <div className="text-[11.5px] text-text3 leading-snug">
                   Субтитры выключены — кинетические появятся после их включения.
@@ -367,23 +436,45 @@ export const HyperframesControls: React.FC<Props> = ({
 
       {enabled && (
         <div className={`space-y-2.5 pt-1 border-t border-line ${compact ? "" : "mt-1"}`}>
-          <div>
-            <label className="block text-[12.5px] text-text2 mb-1">
-              Стиль кинетических субтитров
-            </label>
-            <select
-              value={style}
-              onChange={(e) =>
-                onChange({ hf_subtitle_style: e.target.value as StudioConfig["hf_subtitle_style"] })
-              }
-              className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[12.5px] text-text"
-            >
-              {STYLE_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+          <div className={`grid grid-cols-1 ${compact ? "" : "sm:grid-cols-2"} gap-2.5`}>
+            <div>
+              <label className="block text-[12.5px] text-text2 mb-1">
+                Стиль хука
+              </label>
+              <select
+                aria-label="Стиль хука HyperFrames"
+                value={hookStyle}
+                onChange={(e) =>
+                  onChange({ hf_hook_style: e.target.value as StudioConfig["hf_hook_style"] })
+                }
+                className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[12.5px] text-text focus:border-accent focus:outline-none"
+              >
+                {HOOK_STYLE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[12.5px] text-text2 mb-1">
+                Стиль кинетических субтитров
+              </label>
+              <select
+                aria-label="Стиль кинетических субтитров"
+                value={style}
+                onChange={(e) =>
+                  onChange({ hf_subtitle_style: e.target.value as StudioConfig["hf_subtitle_style"] })
+                }
+                className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[12.5px] text-text focus:border-accent focus:outline-none"
+              >
+                {STYLE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className={`grid grid-cols-1 ${compact ? "" : "sm:grid-cols-2"} gap-2`}>
@@ -397,8 +488,8 @@ export const HyperframesControls: React.FC<Props> = ({
               <span>
                 AI-плашки и акценты (Gemini Flash)
                 <span className="block text-[11.5px] text-text3 leading-snug">
-                  Карточки фактов, цитаты и эмодзи-реакции по тексту клипа. При ошибке AI рендер
-                  продолжится без них.
+                  Цифры, списки, сравнения, чат-реакции, факты и цитаты по тексту клипа.
+                  При ошибке AI рендер продолжится без них.
                 </span>
               </span>
             </label>
@@ -412,10 +503,42 @@ export const HyperframesControls: React.FC<Props> = ({
               <span>
                 Прогресс-бар удержания
                 <span className="block text-[11.5px] text-text3 leading-snug">
-                  Тонкий индикатор прогресса клипа в безопасной зоне.
+                  Тонкая линия у самой верхней кромки кадра — не пересекает лицо.
                 </span>
               </span>
             </label>
+          </div>
+
+          <div className="rounded-lg border border-line bg-bg1/50 p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-start gap-2 text-[12.5px] text-text2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sfxEnabled}
+                  onChange={(e) => onChange({ hf_sfx_enabled: e.target.checked })}
+                  className="mt-0.5 rounded accent-cta-hover"
+                />
+                <span>
+                  Звуки плашек (SFX)
+                  <span className="block text-[11.5px] text-text3 leading-snug">
+                    Мягкие whoosh / pop / ding на вылет хука и инфографики.
+                  </span>
+                </span>
+              </label>
+              <span className="text-[12px] tabular-nums text-text shrink-0">{sfxPct}%</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Громкость звуков плашек SFX"
+              min={0}
+              max={60}
+              step={1}
+              disabled={!sfxEnabled}
+              value={sfxPct}
+              onChange={(e) => onChange({ hf_sfx_volume: Number(e.target.value) / 100 })}
+              className="w-full accent-text disabled:cursor-not-allowed disabled:opacity-45"
+            />
+            <div className="text-[11.5px] text-text3 leading-snug">{SFX_VOLUME_HINT}</div>
           </div>
 
           {subStyle === "Выкл" && (

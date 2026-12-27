@@ -319,7 +319,11 @@ export const WysiwygPreview: React.FC<Props> = ({
  }`}
                     style={{ height: `${100 - config.cam_pct}%` }}
                   >
-                    {config.crop_mode === "webcam_retention" ? "Залипалка" : "Экран / Игра"}
+                    {config.crop_mode === "webcam_retention"
+                      ? "Залипалка"
+                      : config.screen_region
+                        ? "Экран / Игра · выбран фокус"
+                        : "Экран / Игра"}
                   </div>
                 </div>
               ) : config.crop_mode === "webcam_blur" ? (

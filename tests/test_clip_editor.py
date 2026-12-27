@@ -215,8 +215,8 @@ class TestClipEditorApi(unittest.TestCase):
             ed = self.client.get(f"/api/clips/{cid}/editor")
             self.assertEqual(ed.status_code, 200)
             body = ed.json()
-            self.assertEqual(body["min_start"], 10.0)
-            self.assertEqual(body["max_end"], 40.0)
+            self.assertEqual(body["min_start"], 0.0)
+            self.assertEqual(body["max_end"], 90.0)
             # Должны подтянуться слова «До» и «После» из transcript проекта
             self.assertEqual([w["word"] for w in body["words"]], ["До", "Привет", "мат", "После"])
 
@@ -242,8 +242,9 @@ class TestClipEditorApi(unittest.TestCase):
             self.assertEqual(updated["rel_start_sec"], 17.0)
             self.assertEqual(updated["rel_end_sec"], 31.0)
             self.assertEqual(updated["duration_sec"], 14.0)
-            self.assertTrue(updated["words"][1]["hidden"])
-            self.assertTrue(updated["words"][2]["censored"])
+            words_by_text = {word["word"]: word for word in updated["words"]}
+            self.assertTrue(words_by_text["Привет"]["hidden"])
+            self.assertTrue(words_by_text["мат"]["censored"])
 
             # Проверяем генерацию filmstrip и перерендер
             def fake_ffmpeg(args, **_kwargs):

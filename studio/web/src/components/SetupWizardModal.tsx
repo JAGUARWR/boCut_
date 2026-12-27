@@ -39,6 +39,7 @@ import { HyperframesControls } from "./HyperframesControls";
 import { ClipLivePreview } from "./ClipLivePreview";
 import { HookControls } from "./HookControls";
 import { MusicControls } from "./MusicControls";
+import { ScreenFocusEditor } from "./ScreenFocusEditor";
 import { RetentionVideoControls } from "./RetentionVideoControls";
 import { ColorPalettePicker } from "./ColorPalettePicker";
 import { rangeSummary, validateTimeRange } from "../utils/timeRange";
@@ -631,6 +632,14 @@ export const SetupWizardModal: React.FC<Props> = ({
                       ))}
                     </div>
                   </div>
+
+                  {draft.source_mode !== "movies" &&
+                    ["split", "full_retention", "blur", "center", "auto"].includes(draft.crop_mode) && (
+                      <ScreenFocusEditor
+                        value={draft.screen_region ?? null}
+                        onChange={(screen_region) => patch({ screen_region })}
+                      />
+                    )}
 
                   {(draft.crop_mode === "split" ||
                     draft.crop_mode === "webcam_retention" ||

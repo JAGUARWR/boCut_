@@ -29,7 +29,12 @@ from core import (
 )
 from core.downloader import DownloadCancelled
 from core.fs_utils import safe_unlink
-from core.pipeline import JobConfig, run_job
+from core.pipeline import (
+    CLIP_BOUNDARY_ADJUST_LIMIT,
+    MIN_EDITABLE_CLIP_DURATION,
+    JobConfig,
+    run_job,
+)
 from core.processor import CancelledError, Renderer, SplitSettings, render_clips, split_heights
 from studio.server.config_bridge import RETENTION_KEYS, build_job_config, merge_studio_config
 from studio.server.db import StudioDB
@@ -37,6 +42,82 @@ from utils.diagnostics import sanitize_diagnostic_text
 from utils.system_check import check_system, run_hidden
 
 log = logging.getLogger("studio.jobs")
+
+
+def _words_for_clip_interval(
+    clip: dict,
+    transcript: list[dict] | None,
+    start_sec: float,
+    end_sec: float,
+) -> list[dict]:
+    """Use the complete project transcript for a rerendered clip interval.
+
+    Existing clip words carry manual text edits and hidden/censored flags.  The
+    transcript fills any newly requested context and the old flags are matched
+    back by timestamps.
+    """
+    existing = [dict(w) for w in (clip.get("words") or []) if isinstance(w, dict)]
+    transcript = [dict(w) for w in (transcript or []) if isinstance(w, dict)]
+    if not transcript:
+        return [
+            dict(w) for w in existing
+            if _word_overlaps(w, start_sec, end_sec)
+        ]
+
+    def old_for(tw: dict) -> dict | None:
+        try:
+            ts, te = float(tw.get("start", 0.0)), float(tw.get("end", 0.0))
+        except (TypeError, ValueError):
+            return None
+        for old in reversed(existing):
+            try:
+                if abs(float(old.get("start", 0.0)) - ts) <= 0.03 and abs(float(old.get("end", 0.0)) - te) <= 0.03:
+                    return old
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    result: list[dict] = []
+    seen: set[tuple[float, float, str]] = set()
+    for tw in transcript:
+        try:
+            ts, te = float(tw.get("start", 0.0)), float(tw.get("end", 0.0))
+        except (TypeError, ValueError):
+            continue
+        text = str(tw.get("word") or "").strip()
+        if not text or te <= start_sec or ts >= end_sec:
+            continue
+        item = {"word": text, "start": ts, "end": te}
+        old = old_for(tw)
+        if old:
+            item.update({k: old[k] for k in ("word", "hidden", "censored") if k in old})
+        key = (round(ts, 3), round(te, 3), str(item.get("word") or ""))
+        if key not in seen:
+            result.append(item)
+            seen.add(key)
+    for old in existing:
+        if not _word_overlaps(old, start_sec, end_sec):
+            continue
+        try:
+            key = (
+                round(float(old.get("start", 0.0)), 3),
+                round(float(old.get("end", 0.0)), 3),
+                str(old.get("word") or ""),
+            )
+        except (TypeError, ValueError):
+            continue
+        if key not in seen:
+            result.append(old)
+            seen.add(key)
+    result.sort(key=lambda w: (float(w.get("start", 0.0)), float(w.get("end", 0.0))))
+    return result
+
+
+def _word_overlaps(word: dict, start_sec: float, end_sec: float) -> bool:
+    try:
+        return float(word.get("end", 0.0)) > start_sec and float(word.get("start", 0.0)) < end_sec
+    except (TypeError, ValueError):
+        return False
 
 
 def _project_out_dir(proj: dict) -> Path:
@@ -1520,14 +1601,15 @@ class JobManager:
                         and prev.get("mp4_path")
                         and Path(str(prev["mp4_path"])).is_file()
                     )
-                    # Храним слова с запасом ±10 с для последующего расширения границ в редакторе
+                    # Храним слова с запасом ±60 с для последующего расширения границ в редакторе
                     clip_words = (
                         prev.get("words")
                         if prev_ready and prev and prev.get("words")
                         else [
                             {"word": w.text, "start": round(w.start, 3), "end": round(w.end, 3)}
                             for w in words
-                            if w.start < e_orig + 10.0 and w.end > s_orig - 10.0
+                            if w.start < e_orig + CLIP_BOUNDARY_ADJUST_LIMIT
+                            and w.end > s_orig - CLIP_BOUNDARY_ADJUST_LIMIT
                         ]
                     )
                     seg = segments[i]
@@ -2003,13 +2085,17 @@ class JobManager:
                     music_file=getattr(job_cfg, "music_file", None),
                     music_volume=getattr(job_cfg, "music_volume", 0.25),
                     music_fade_out=getattr(job_cfg, "music_fade_out", True),
+                    screen_region=getattr(job_cfg, "screen_region", None),
                     hyperframes_enabled=bool(getattr(job_cfg, "hf_enabled", False)),
                     hyperframes_style=str(getattr(job_cfg, "hf_subtitle_style", "pop") or "pop"),
+                    hyperframes_hook_style=str(getattr(job_cfg, "hf_hook_style", "punch") or "punch"),
                     hyperframes_progress_bar=bool(getattr(job_cfg, "hf_progress_bar", False)),
                     hyperframes_words=[hf_preview_words],
                     hyperframes_events=[hf_preview_events],
                     hyperframes_hooks=[hf_preview_hook],
                     hyperframes_hook_duration=float(getattr(job_cfg, "hook_duration_sec", 3.2) or 3.2),
+                    hyperframes_sfx_enabled=bool(getattr(job_cfg, "hf_sfx_enabled", True)),
+                    hyperframes_sfx_volume=float(getattr(job_cfg, "hf_sfx_volume", 0.20)),
                     hyperframes_work_dir=work_dir / "hyperframes",
                 )
             filename = f"preview_{secrets.token_hex(4)}.mp4"
@@ -2529,7 +2615,8 @@ class JobManager:
         batch_patch = {}
         if config_overrides:
             for k in (
-                "crop_mode", "layout", "split", "webcam_region", "webcam_locked", "cam_top", "cam_pct", "separator", "sep_color",
+                "crop_mode", "layout", "split", "webcam_region", "webcam_locked",
+                "screen_region", "cam_top", "cam_pct", "separator", "sep_color",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
                 "banner_key_mode", "banner_bg_mode", "banner_key_color",
                 "banner_key_similarity", "banner_key_blend",
@@ -2547,8 +2634,8 @@ class JobManager:
                 "hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
                 "hook_text_color", "hook_bg_style", "hook_bg_color", "hook_bg_opacity",
                 "hook_outline_width", "hook_duration_sec", "hook_max_width_pct", "hook_uppercase",
-                "hf_enabled", "hf_subtitle_style", "hf_ai_overlays", "hf_progress_bar",
-                "hf_overlay_events",
+                "hf_enabled", "hf_subtitle_style", "hf_hook_style", "hf_ai_overlays", "hf_progress_bar",
+                "hf_overlay_events", "hf_sfx_enabled", "hf_sfx_volume",
                 "movie_part_badge", "part_badge_enabled", "part_badge_y", "part_badge_x_align",
                 "part_badge_x", "part_badge_prefix", "part_start_number",
             ):
@@ -2588,7 +2675,7 @@ class JobManager:
             rel_start = float(clip["rel_start_sec"])
             rel_end = float(clip["rel_end_sec"])
         time_offset = rel_start - clip_start_orig
-        clip_dur = max(0.2, rel_end - rel_start)
+        clip_dur = max(MIN_EDITABLE_CLIP_DURATION, rel_end - rel_start)
         if (
             str(getattr(job_cfg, "music_file", None) or "").strip()
             and clip_dur > processor.MAX_MUSIC_CLIP_DURATION + 1e-6
@@ -2615,12 +2702,26 @@ class JobManager:
                 clip["rel_end_sec"] = rel_end
             except Exception:
                 pass
+        render_words = _words_for_clip_interval(
+            clip,
+            self.db.get_project_transcript(proj["id"]),
+            clip_start_orig,
+            clip_end_orig,
+        )
+        if render_words:
+            # Keep the expanded transcript in the clip record as well, so the
+            # next editor open and a subsequent rerender see the same words.
+            clip["words"] = render_words
+            try:
+                self.db.update_clip(clip["id"], words=render_words)
+            except Exception:
+                pass
         censor_intervals = [
             (
                 max(0.0, float(w["start"]) - clip_start_orig),
                 min(clip_dur, float(w["end"]) - clip_start_orig),
             )
-            for w in (clip.get("words") or [])
+            for w in render_words
             if w.get("censored")
             and float(w["end"]) > clip_start_orig
             and float(w["start"]) < clip_end_orig
@@ -2671,7 +2772,7 @@ class JobManager:
                 dur, _ = processor.probe_banner_media(sysinfo.ffprobe, job_cfg.banner.path)
                 local_words = [
                     (float(w["start"]) - clip_start_orig, float(w["end"]) - clip_start_orig)
-                    for w in (clip.get("words") or [])
+                    for w in render_words
                     if not w.get("hidden")
                     and float(w["end"]) > clip_start_orig
                     and float(w["start"]) < clip_end_orig
@@ -2698,7 +2799,7 @@ class JobManager:
                 }
 
             ass_path, fonts_dir = _build_clip_ass(
-                clip.get("words") or [],
+                render_words,
                 rel_start,
                 rel_end,
                 work_dir / "sub.ass",
@@ -2734,7 +2835,7 @@ class JobManager:
                 pre_crop = cp_crop or processor.detect_letterbox_crop(sysinfo.ffmpeg, sysinfo.ffprobe, src_media)
 
             hf_raw_words = _hf_raw_words_from_clip(
-                clip.get("words") or [], rel_start, rel_end, time_offset=time_offset
+                render_words, rel_start, rel_end, time_offset=time_offset
             )
             hf_hook = _hf_hook_text(job_cfg, clip.get("hook_text"))
             hf_events = _hf_events_for_rerender(
@@ -2815,13 +2916,17 @@ class JobManager:
                 music_file=getattr(job_cfg, "music_file", None),
                 music_volume=getattr(job_cfg, "music_volume", 0.25),
                 music_fade_out=getattr(job_cfg, "music_fade_out", True),
+                screen_region=getattr(job_cfg, "screen_region", None),
                 hyperframes_enabled=bool(getattr(job_cfg, "hf_enabled", False)),
                 hyperframes_style=str(getattr(job_cfg, "hf_subtitle_style", "pop") or "pop"),
+                hyperframes_hook_style=str(getattr(job_cfg, "hf_hook_style", "punch") or "punch"),
                 hyperframes_progress_bar=bool(getattr(job_cfg, "hf_progress_bar", False)),
                 hyperframes_words=[hf_words_for_render],
                 hyperframes_events=[hf_events],
                 hyperframes_hooks=[hf_hook],
                 hyperframes_hook_duration=float(getattr(job_cfg, "hook_duration_sec", 3.2) or 3.2),
+                hyperframes_sfx_enabled=bool(getattr(job_cfg, "hf_sfx_enabled", True)),
+                hyperframes_sfx_volume=float(getattr(job_cfg, "hf_sfx_volume", 0.20)),
                 hyperframes_work_dir=work_dir / "hyperframes",
                 on_hyperframes_stats=_on_hf_rerender_stat,
                 on_crop_path=_on_crop,
@@ -2941,6 +3046,7 @@ class JobManager:
                 "overlay_end",
                 "music_file",
                 "hf_overlay_events",
+                "screen_region",
             )
             or k in RETENTION_KEYS
         }

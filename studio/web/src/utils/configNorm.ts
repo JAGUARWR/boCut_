@@ -49,6 +49,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   cam_top: true,
   cam_pct: 35,
   webcam_region: [0.69, 0.66, 0.3, 0.33],
+  screen_region: null,
   webcam_locked: false,
   separator: false,
   sep_color: "white",
@@ -129,9 +130,12 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   hook_uppercase: false,
   hf_enabled: true,
   hf_subtitle_style: "pop",
+  hf_hook_style: "punch",
   hf_ai_overlays: false,
   hf_progress_bar: false,
   hf_overlay_events: null,
+  hf_sfx_enabled: true,
+  hf_sfx_volume: 0.2,
   max_quality: "1080p",
   auto_vod_minutes: 25,
   render_workers: 2,
@@ -348,6 +352,25 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
   const rawRegion = Array.isArray(src.webcam_region) && src.webcam_region.length === 4
     ? src.webcam_region
     : DEFAULT_STUDIO_CONFIG.webcam_region;
+  const rawScreenRegion =
+    Array.isArray(merged.screen_region) && merged.screen_region.length === 4
+      ? merged.screen_region
+      : null;
+  let screenRegion: [number, number, number, number] | null = null;
+  if (rawScreenRegion) {
+    const sx = Math.max(0, Math.min(1, safeNum(rawScreenRegion[0], 0)));
+    const sy = Math.max(0, Math.min(1, safeNum(rawScreenRegion[1], 0)));
+    const sw = Math.max(0, Math.min(1 - sx, safeNum(rawScreenRegion[2], 1)));
+    const sh = Math.max(0, Math.min(1 - sy, safeNum(rawScreenRegion[3], 1)));
+    if (sw >= 0.02 && sh >= 0.02) {
+      screenRegion = [
+        Math.round(sx * 10000) / 10000,
+        Math.round(sy * 10000) / 10000,
+        Math.round(sw * 10000) / 10000,
+        Math.round(sh * 10000) / 10000,
+      ];
+    }
+  }
 
   // Залипалка: явный false уважаем даже в webcam_retention; без явного флага
   // включаем только для webcam_retention (как и раньше).
@@ -432,6 +455,7 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
       Math.max(0.01, Math.min(1, safeNum(rawRegion[2], 0.3))),
       Math.max(0.01, Math.min(1, safeNum(rawRegion[3], 0.33))),
     ],
+    screen_region: screenRegion,
     retention_enabled: retentionEnabled,
     retention_video: retentionEnabled ? retentionVideo : "",
     retention_videos: retentionEnabled ? retentionVideos : [],
@@ -493,6 +517,11 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
     )
       ? (String(merged.hf_subtitle_style) as "pop" | "neon" | "plate")
       : "pop",
+    hf_hook_style: (["punch", "question", "quote"] as const).includes(
+      String(merged.hf_hook_style) as "punch" | "question" | "quote"
+    )
+      ? (String(merged.hf_hook_style) as "punch" | "question" | "quote")
+      : "punch",
     hf_ai_overlays: merged.hf_ai_overlays === true,
     hf_progress_bar: merged.hf_progress_bar === true,
     hf_overlay_events: Array.isArray(merged.hf_overlay_events)
@@ -500,6 +529,8 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
           (ev): ev is NonNullable<typeof ev> => Boolean(ev) && typeof ev === "object"
         )
       : null,
+    hf_sfx_enabled: merged.hf_sfx_enabled !== false,
+    hf_sfx_volume: Math.max(0, Math.min(0.6, safeNum(merged.hf_sfx_volume, 0.2))),
     auto_vod_minutes: Math.max(0, Math.min(600, safeNum(merged.auto_vod_minutes, 25))),
     render_workers: Math.max(1, Math.min(4, Math.round(safeNum(merged.render_workers, 2)))),
   };

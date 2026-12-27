@@ -51,6 +51,12 @@ from core.transcriber import (
     write_ass_karaoke,
 )
 
+# Bounds used by the Studio clip editor.  Keeping these values in the shared
+# pipeline module makes API validation and background rerenders agree while
+# preserving the existing pipeline configuration format.
+CLIP_BOUNDARY_ADJUST_LIMIT = 60.0
+MIN_EDITABLE_CLIP_DURATION = 3.0
+
 VIDEO_STREAM_MISSING_MSG = (
     "Скачанный файл не содержит видеодорожки (видеопотока) "
     "(возможно, Twitch/сайт отдал только аудио). "
@@ -237,6 +243,7 @@ class JobConfig:
     hook_uppercase: bool = False
     source_mode: str = "video"          # video | stream (экономный VOD)
     split: SplitSettings | None = None
+    screen_region: tuple[float, float, float, float] | None = None
     auto_detect_webcam: bool = False    # автопоиск вебки до рендера в режиме split
     banner_mode: str = "loop"           # loop | timed (вставка с озвучкой)
     banner_min_clip_sec: float = 20.0
@@ -273,9 +280,12 @@ class JobConfig:
     music_fade_out: bool = True
     hf_enabled: bool = True
     hf_subtitle_style: str = "pop"
+    hf_hook_style: str = "punch"
     hf_ai_overlays: bool = False
     hf_progress_bar: bool = False
     hf_overlay_events: list[dict] | None = None
+    hf_sfx_enabled: bool = True
+    hf_sfx_volume: float = 0.20
     movie_autocrop: bool = False
     movie_split_mode: str = "highlights"  # highlights | parts
     movie_part_len: float = 75.0
@@ -1664,13 +1674,17 @@ def _run_job_impl(
         music_file=getattr(config, "music_file", None),
         music_volume=getattr(config, "music_volume", 0.25),
         music_fade_out=getattr(config, "music_fade_out", True),
+        screen_region=getattr(config, "screen_region", None),
         hyperframes_enabled=hf_ready,
         hyperframes_style=str(getattr(config, "hf_subtitle_style", "pop") or "pop"),
+        hyperframes_hook_style=str(getattr(config, "hf_hook_style", "punch") or "punch"),
         hyperframes_progress_bar=bool(getattr(config, "hf_progress_bar", False)),
         hyperframes_words=hf_words_list if hf_ready else None,
         hyperframes_events=hf_events_list if hf_ready else None,
         hyperframes_hooks=hf_hooks if hf_ready else None,
         hyperframes_hook_duration=float(getattr(config, "hook_duration_sec", 3.2) or 3.2),
+        hyperframes_sfx_enabled=bool(getattr(config, "hf_sfx_enabled", True)),
+        hyperframes_sfx_volume=float(getattr(config, "hf_sfx_volume", 0.20)),
         hyperframes_work_dir=job_temp / "hyperframes",
         on_hyperframes_stats=_on_hf_stats,
     )

@@ -134,6 +134,19 @@ export const ClipLivePreview: React.FC<Props> = ({
   const camCropStyle = splitHasWebcam && region?.[2] > 0 && region?.[3] > 0
     ? webcamBox(region, videoAspect, 1080 / (blurWebcam ? 1200 : camHeight), blurWebcam)
     : undefined;
+  const screenRegion = config.screen_region;
+  const screenHasFocus =
+    Array.isArray(screenRegion) &&
+    screenRegion.length === 4 &&
+    Number(screenRegion[2]) > 0 &&
+    Number(screenRegion[3]) > 0;
+  const screenCropStyle = screenHasFocus
+    ? webcamBox(
+        screenRegion as [number, number, number, number],
+        videoAspect,
+        1080 / Math.max(2, 1920 - camHeight)
+      )
+    : undefined;
 
   const subFontSize = Number(config.sub_size || (config.sub_style === "Караоке" ? 96 : 72));
   const baseMarginV = Math.max(40, Math.min(1800, Number(config.sub_margin_v ?? 400)));
@@ -678,34 +691,66 @@ export const ClipLivePreview: React.FC<Props> = ({
  } flex-1 relative bg-bg1 flex items-center justify-center overflow-hidden`}
               >
                 {videoUrl ? (
-                  <video
-                    ref={videoRef}
-                    src={videoUrl}
-                    onTimeUpdate={(e) => {
-                      onVideoTimeUpdate?.();
-                      const cam = camVideoRef.current;
-                      if (cam && Math.abs(cam.currentTime - e.currentTarget.currentTime) > 0.2) {
-                        cam.currentTime = e.currentTarget.currentTime;
-                      }
-                    }}
-                    onPlay={() => {
-                      camVideoRef.current?.play().catch(() => {});
-                    }}
-                    onPause={() => camVideoRef.current?.pause()}
-                    onSeeked={(e) => {
-                      const cam = camVideoRef.current;
-                      if (cam) cam.currentTime = e.currentTarget.currentTime;
-                    }}
-                    onEnded={() => {
-                      camVideoRef.current?.pause();
-                      onVideoEnded?.();
-                    }}
-                    className="w-full h-full object-cover"
-                  />
+                  screenCropStyle ? (
+                    <div className="absolute inset-0 overflow-hidden">
+                      <video
+                        ref={videoRef}
+                        src={videoUrl}
+                        onTimeUpdate={(e) => {
+                          onVideoTimeUpdate?.();
+                          const cam = camVideoRef.current;
+                          if (cam && Math.abs(cam.currentTime - e.currentTarget.currentTime) > 0.2) {
+                            cam.currentTime = e.currentTarget.currentTime;
+                          }
+                        }}
+                        onPlay={() => {
+                          camVideoRef.current?.play().catch(() => {});
+                        }}
+                        onPause={() => camVideoRef.current?.pause()}
+                        onSeeked={(e) => {
+                          const cam = camVideoRef.current;
+                          if (cam) cam.currentTime = e.currentTarget.currentTime;
+                        }}
+                        onEnded={() => {
+                          camVideoRef.current?.pause();
+                          onVideoEnded?.();
+                        }}
+                        style={screenCropStyle}
+                        className="pointer-events-none"
+                      />
+                    </div>
+                  ) : (
+                    <video
+                      ref={videoRef}
+                      src={videoUrl}
+                      onTimeUpdate={(e) => {
+                        onVideoTimeUpdate?.();
+                        const cam = camVideoRef.current;
+                        if (cam && Math.abs(cam.currentTime - e.currentTarget.currentTime) > 0.2) {
+                          cam.currentTime = e.currentTarget.currentTime;
+                        }
+                      }}
+                      onPlay={() => {
+                        camVideoRef.current?.play().catch(() => {});
+                      }}
+                      onPause={() => camVideoRef.current?.pause()}
+                      onSeeked={(e) => {
+                        const cam = camVideoRef.current;
+                        if (cam) cam.currentTime = e.currentTarget.currentTime;
+                      }}
+                      onEnded={() => {
+                        camVideoRef.current?.pause();
+                        onVideoEnded?.();
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                  )
                 ) : (
                   <div className="text-center px-3">
                     <div className="text-[13px] font-medium text-text2">Экран / Игра</div>
-                    <div className="text-[12.5px] text-text2 mt-0.5">Основной кадр</div>
+                    <div className="text-[12.5px] text-text2 mt-0.5">
+                      {screenHasFocus ? "Фокус области выбран" : "Основной кадр"}
+                    </div>
                   </div>
                 )}
               </div>
