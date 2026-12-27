@@ -57,16 +57,16 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, on
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80  flex items-center justify-center p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Первоначальная настройка" className="w-full max-w-2xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl overflow-hidden flex flex-col">
-        <div className="modal-compact-head px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Первоначальная настройка" className="w-full max-w-2xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-line-strong bg-bg1 shadow-none overflow-hidden flex flex-col modal-surface">
+        <div className="modal-compact-head px-5 py-4 border-b border-line flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <HardDrive className="w-5 h-5 text-[#F4F4F5]" />
+            <HardDrive className="w-5 h-5 text-text" />
             <div>
-              <h2 className="text-sm font-semibold text-white">
+              <h2 className="text-sm font-semibold text-text">
                 Добро пожаловать в boCut Studio{health?.app_version ? ` v${health.app_version}` : ""}
               </h2>
-              <p className="text-[13px] text-slate-400">
+              <p className="text-[13px] text-text2">
                 Выберите диск и папку для видео, временных файлов и кэша Whisper (чтобы не забивать диск C:)
               </p>
             </div>
@@ -76,25 +76,25 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, on
         <div className="flex-1 min-h-0 p-5 pb-8 space-y-4 overflow-y-auto">
           {/* Detected Hardware card */}
           {hw && (
-            <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-1.5">
+            <div className="rounded-xl bg-bg0 border border-line p-3.5 space-y-1.5">
               <div className="flex items-center justify-between text-[13px]">
-                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                  <Cpu className="w-4 h-4 text-[#D4D4D8]" />
+                <span className="font-semibold text-text flex items-center gap-1.5">
+                  <Cpu className="w-4 h-4 text-text2" />
                   Обнаруженное железо ПК
                 </span>
-                <span className="text-[13px] font-medium text-[#D4D4D8]">
+                <span className="text-[13px] font-medium text-text2">
                   {hw.plan?.summary || health?.encoder_badge}
                 </span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[13px] text-slate-300 pt-1">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[13px] text-text2 pt-1">
                 <div className="truncate" title={hw.cpu_name}>
-                  <span className="text-slate-500">CPU:</span> {hw.cpu_name} ({hw.cpu_logical_cores} пот.)
+                  <span className="text-text3">CPU:</span> {hw.cpu_name} ({hw.cpu_logical_cores} пот.)
                 </div>
                 <div>
-                  <span className="text-slate-500">RAM:</span> {hw.ram_available_gb} / {hw.ram_total_gb} ГБ
+                  <span className="text-text3">RAM:</span> {hw.ram_available_gb} / {hw.ram_total_gb} ГБ
                 </div>
                 <div className="truncate" title={hw.gpu_name}>
-                  <span className="text-slate-500">GPU:</span>{" "}
+                  <span className="text-text3">GPU:</span>{" "}
                   {hw.gpu_name ? `${hw.gpu_name} (${hw.gpu_vram_total_gb} ГБ)` : "Встроенная / CPU"}
                 </div>
               </div>
@@ -103,11 +103,11 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, on
 
           {/* Drives list */}
           <div className="space-y-2">
-            <div className="text-[13px] font-medium text-slate-300">
+            <div className="text-[13px] font-medium text-text2">
               Доступные диски
             </div>
             {loadingDrives ? (
-              <div className="text-[13px] text-slate-400 flex items-center gap-2 py-2">
+              <div className="text-[13px] text-text2 flex items-center gap-2 py-2">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 Определяем свободное место…
               </div>
@@ -122,10 +122,10 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, on
                       type="button"
                       onClick={() => setStorageRoot(d.suggested_path)}
                       className={`p-3 rounded-xl border text-left transition ${
-                        selected
-                          ? "bg-[#18181B] border-white/[0.16] text-white"
-                          : "bg-[#09090B] border-white/[0.07] text-slate-300 hover:border-slate-600"
-                      }`}
+ selected
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2 hover:border-line-strong"
+ }`}
                     >
                       <div className="flex items-center justify-between text-[13px] font-semibold">
                         <span>
@@ -134,17 +134,17 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, on
                         </span>
                         <div className="flex items-center gap-1.5">
                           {d.recommended && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#18181B] text-[#D4D4D8] text-[12.5px]">
+                            <span className="px-1.5 py-0.5 rounded bg-card text-text2 text-[12.5px]">
                               Рекомендуем
                             </span>
                           )}
-                          {selected && <CheckCircle2 className="w-3.5 h-3.5 text-[#F4F4F5]" />}
+                          {selected && <CheckCircle2 className="w-3.5 h-3.5 text-text" />}
                         </div>
                       </div>
-                      <div className="text-[13px] text-slate-400 mt-1">
-                        Свободно <strong className="text-slate-200">{d.free_gb} ГБ</strong> из {d.total_gb} ГБ
+                      <div className="text-[13px] text-text2 mt-1">
+                        Свободно <strong className="text-text">{d.free_gb} ГБ</strong> из {d.total_gb} ГБ
                       </div>
-                      <div className="text-[12.5px] text-slate-500 mt-0.5 truncate font-mono">
+                      <div className="text-[12.5px] text-text3 mt-0.5 truncate font-mono">
                         {d.suggested_path}
                       </div>
                     </button>
@@ -156,7 +156,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, on
 
           {/* Custom path */}
           <div className="space-y-1.5">
-            <label className="text-[13px] font-medium text-slate-300 block">
+            <label className="text-[13px] font-medium text-text2 block">
               Папка для данных и клипов (`STORAGE_ROOT`)
             </label>
             <div className="flex gap-2">
@@ -165,7 +165,7 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, on
                 value={storageRoot}
                 onChange={(e) => setStorageRoot(e.target.value)}
                 placeholder="Например, D:\boCut_data"
-                className="flex-1 px-3 py-2 rounded-xl bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] text-[13px] text-slate-100 outline-none font-mono"
+                className="flex-1 px-3 py-2 rounded-xl bg-bg0 border border-line focus:border-accent text-[13px] text-text outline-none font-mono"
               />
               <button
                 type="button"
@@ -173,33 +173,33 @@ export const OnboardingModal: React.FC<Props> = ({ open, health, onCompleted, on
                   const chosen = await nativePickFolder();
                   if (chosen) setStorageRoot(chosen);
                 }}
-                className="px-3 py-2 rounded-xl bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-[13px] text-slate-200 flex items-center gap-1.5"
+                className="px-3 py-2 rounded-xl bg-card hover:bg-raised border border-line-strong text-[13px] text-text flex items-center gap-1.5"
               >
                 <FolderUp className="w-3.5 h-3.5" />
                 Обзор…
               </button>
             </div>
-            <p className="text-[13px] text-slate-500">
+            <p className="text-[13px] text-text3">
               Все настройки позже можно изменить во вкладке «Настройки».
             </p>
           </div>
 
           {error && (
-            <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
+            <div className="text-[13px] text-danger bg-card border border-line rounded-lg px-3 py-2">
               {error}
             </div>
           )}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-white/[0.07] bg-[#111113] flex items-center justify-end gap-2">
-          <button type="button" disabled={saving} onClick={onDefer} className="px-3 py-2 text-sm text-slate-300 hover:text-white">
+        <div className="px-5 py-3.5 border-t border-line bg-bg1 flex items-center justify-end gap-2">
+          <button type="button" disabled={saving} onClick={onDefer} className="px-3 py-2 text-sm text-text2 hover:text-text">
             Настроить позже
           </button>
           <button
             type="button"
             disabled={saving || !storageRoot.trim()}
             onClick={handleConfirm}
-            className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-[13px] font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] font-medium transition disabled:opacity-50"
+            className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-[13px] font-semibold bg-cta hover:bg-cta-hover text-cta-ink font-medium transition disabled:opacity-50"
           >
             {saving ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

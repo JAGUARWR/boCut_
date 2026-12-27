@@ -69,8 +69,8 @@ type WizardStep = "frame" | "retention" | "subs" | "slicing" | "uniquify";
 
 const STEPS: Array<{ id: WizardStep; label: string; icon: React.ReactNode }> = [
   { id: "frame", label: "Кадр", icon: <Film className="w-4 h-4" /> },
-  { id: "retention", label: "Залипалка", icon: <Layers className="w-4 h-4" /> },
   { id: "subs", label: "Субтитры", icon: <Type className="w-4 h-4" /> },
+  { id: "retention", label: "Залипалка", icon: <Layers className="w-4 h-4" /> },
   { id: "slicing", label: "Нарезка", icon: <Scissors className="w-4 h-4" /> },
   { id: "uniquify", label: "Уникализация", icon: <Sparkles className="w-4 h-4" /> },
 ];
@@ -79,7 +79,7 @@ const STEPS: Array<{ id: WizardStep; label: string; icon: React.ReactNode }> = [
 const FrameGlyph: React.FC<{ mode: string }> = ({ mode }) => (
   <div
     aria-hidden="true"
-    className="h-16 w-10 shrink-0 rounded-md border border-white/[0.12] bg-[#0B0B0D] p-1 flex flex-col gap-0.5"
+    className="h-16 w-10 shrink-0 rounded-md border border-line bg-bg0 p-1 flex flex-col gap-0.5"
   >
     {mode === "split" ? (
       <>
@@ -107,7 +107,7 @@ const FrameGlyph: React.FC<{ mode: string }> = ({ mode }) => (
       </div>
     ) : mode === "center" ? (
       <div className="flex-1 flex items-center justify-center">
-        <div className="h-[58%] w-[58%] rounded-[2px] border border-white/[0.32]" />
+        <div className="h-[58%] w-[58%] rounded-[2px] border border-line-strong" />
       </div>
     ) : (
       <div className="flex-1 rounded-[2px] border border-dashed border-white/[0.2] flex items-center justify-center">
@@ -437,7 +437,7 @@ export const SetupWizardModal: React.FC<Props> = ({
       case "subs":
         return draft.sub_style || "Выкл";
       case "slicing":
-        return `${draft.clip_len} с · ${draft.ai_count} клипов${
+        return `${draft.clip_len} с · ${draft.ai_count} шт.${
           draft.range_start || draft.range_end ? ` · ${rangeSummary(draft.range_start, draft.range_end)}` : ""
         }`;
       case "uniquify":
@@ -452,22 +452,22 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Настройка клипов" className="w-full max-w-5xl rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden max-h-[calc(var(--ui-vh)-24px)]">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Настройка клипов" className="w-full max-w-6xl rounded-2xl bg-bg1 border border-line-strong flex flex-col overflow-hidden max-h-[calc(var(--ui-vh)-24px)] modal-surface">
         {/* Header */}
-        <div className="modal-compact-head px-6 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4">
+        <div className="modal-compact-head px-6 py-4 border-b border-line bg-bg1 flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="text-base font-medium text-[#F3F4F6] flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-[#F4F4F5]" />
+            <h2 className="ui-page-title flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-text" />
               {isRerender
                 ? `Настройка пересборки клипов (${targetClipCount})`
                 : "Настройка проекта перед запуском"}
             </h2>
-            <div className="text-[13px] text-[#9CA3AF] truncate mt-0.5">{source}</div>
+            <div className="text-[13px] text-text2 truncate mt-0.5">{source}</div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
             {cacheInfo?.cached && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#4CC38A]/12 border border-[#4CC38A]/30 text-[13px] text-[#4CC38A]">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-success/10 border border-success/30 text-[13px] text-success">
                 <Database className="w-3.5 h-3.5" />
                 Видео уже в кэше — запустится без повторной загрузки
                 {cacheInfo.height ? ` (${cacheInfo.height}p)` : ""}
@@ -476,7 +476,7 @@ export const SetupWizardModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-white/[0.06] transition-colors"
+              className="p-1.5 rounded-lg text-text2 hover:text-text hover:bg-raised transition-colors"
               aria-label="Закрыть"
             >
               <X className="w-4 h-4" />
@@ -485,11 +485,11 @@ export const SetupWizardModal: React.FC<Props> = ({
         </div>
 
         {/* 2-Column Body */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-[1fr_320px] min-h-0 overflow-hidden">
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] min-h-0 overflow-hidden">
           {/* Left: 5 steps */}
-          <div className="flex flex-col min-h-0 border-r border-white/[0.08]">
+          <div className="flex flex-col min-h-0 border-r border-line">
             {/* Step Tabs */}
-            <div className="px-6 pt-4 pb-3 border-b border-white/[0.08] flex flex-wrap gap-1.5">
+            <div className="px-5 pt-4 pb-3 border-b border-line flex flex-wrap gap-1.5 bg-bg1">
               {visibleSteps.map((s, idx) => {
                 const active = step === s.id;
                 return (
@@ -498,24 +498,24 @@ export const SetupWizardModal: React.FC<Props> = ({
                     type="button"
                     onClick={() => setStep(s.id)}
                     aria-current={active ? "step" : undefined}
-                    className={`flex-1 min-w-[118px] px-3 py-2 rounded-xl text-left border transition-colors ${
-                      active
-                        ? "bg-[#18181B] border-white/[0.18]"
-                        : "bg-transparent border-white/[0.06] hover:bg-white/[0.04]"
-                    }`}
+                    className={`flex-1 min-w-[104px] px-2 py-2 rounded-xl text-left border transition-colors ${
+ active
+ ? "bg-raised border-accent/50 ui-inset-highlight"
+ : "bg-transparent border-line hover:bg-card"
+ }`}
                   >
                     <span
-                      className={`flex items-center gap-1.5 text-[13px] font-medium ${
-                        active ? "text-[#F4F4F5]" : "text-[#A1A1AA]"
-                      }`}
+                      className={`flex items-center gap-1 text-[12px] font-medium ${
+ active ? "text-text" : "text-text2"
+ }`}
                     >
-                      <span className={active ? "text-[#F4F4F5] tabular-nums" : "text-[#9CA3AF] tabular-nums"}>
+                      <span className={active ? "text-accent tabular-nums" : "text-text3 tabular-nums"}>
                         {idx + 1}
                       </span>
                       {s.icon}
                       <span className="truncate">{s.label}</span>
                     </span>
-                    <span className="block mt-0.5 pl-[22px] text-[12.5px] text-[#9CA3AF] truncate">
+                    <span className="block mt-0.5 pl-[22px] text-[12.5px] text-text2 truncate">
                       {stepHint(s.id)}
                     </span>
                   </button>
@@ -524,11 +524,11 @@ export const SetupWizardModal: React.FC<Props> = ({
             </div>
 
             {/* Step Content */}
-            <div className="flex-1 overflow-y-auto p-6 pb-10 space-y-5">
+            <div className="flex-1 overflow-y-auto p-6 pb-10 space-y-5 overscroll-contain">
               {step === "frame" && (
                 <>
                   <div>
-                    <label className="block text-[13px] text-[#9CA3AF] mb-2">Тип контента</label>
+                    <label className="block text-[13px] text-text2 mb-2">Тип контента</label>
                     <div className="grid grid-cols-3 gap-2">
                       {(
                         [
@@ -549,10 +549,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                             }
                           }}
                           className={`px-3 py-2.5 rounded-xl border text-[13px] font-medium transition-colors ${
-                            draft.source_mode === val
-                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
-                          }`}
+ draft.source_mode === val
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2 hover:text-text"
+ }`}
                         >
                           {label}
                         </button>
@@ -561,7 +561,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                   </div>
 
                   <div>
-                    <label className="block text-[13px] text-[#A1A1AA] mb-2">Режим кадра 9:16</label>
+                    <label className="block text-[13px] text-text2 mb-2">Режим кадра 9:16</label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {(
                         [
@@ -617,15 +617,15 @@ export const SetupWizardModal: React.FC<Props> = ({
                           }}
                           aria-pressed={draft.crop_mode === val}
                           className={`flex items-start gap-3 p-3 rounded-xl border text-left transition-colors ${
-                            draft.crop_mode === val
-                              ? "bg-[#18181B] border-white/[0.2]"
-                              : "bg-[#09090B] border-white/[0.08] hover:border-white/[0.16]"
-                          }`}
+ draft.crop_mode === val
+ ? "bg-card border-accent/60"
+ : "bg-bg0 border-line hover:border-line-strong"
+ }`}
                         >
                           <FrameGlyph mode={val} />
                           <span className="min-w-0">
-                            <span className="block text-[13px] font-medium text-[#F4F4F5]">{title}</span>
-                            <span className="block mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">{desc}</span>
+                            <span className="block text-[13px] font-medium text-text">{title}</span>
+                            <span className="block mt-0.5 text-[12.5px] text-text2 leading-relaxed">{desc}</span>
                           </span>
                         </button>
                       ))}
@@ -636,21 +636,21 @@ export const SetupWizardModal: React.FC<Props> = ({
                     draft.crop_mode === "webcam_retention" ||
                     draft.crop_mode === "webcam_blur") &&
                     draft.source_mode !== "movies" && (
-                    <div className="p-4 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
+                    <div className="p-4 rounded-xl bg-bg0 border border-line space-y-3">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium text-[#F3F4F6]">Зона веб-камеры</span>
+                        <span className="text-[13px] font-medium text-text">Зона веб-камеры</span>
                         <button
                           type="button"
                           onClick={() => onOpenWebcamPicker(draft.webcam_region, (region) =>
                             setDraft(prev => ({ ...prev, webcam_region: region, webcam_locked: true }))
                           )}
-                          className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#F3F4F6]"
+                          className="px-2.5 py-1 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text"
                         >
                           Выбрать на кадре / по скриншоту (Ctrl+V)
                         </button>
                       </div>
                       <div>
-                        <div className="text-[13px] text-[#9CA3AF] mb-1.5">Быстрый выбор угла (работает до скачивания видео)</div>
+                        <div className="text-[13px] text-text2 mb-1.5">Быстрый выбор угла (работает до скачивания видео)</div>
                         <div className="grid grid-cols-5 gap-1.5">
                           {(
                             [
@@ -678,10 +678,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                                   })
                                 }
                                 className={`px-2 py-1.5 rounded-lg border text-[13px] font-medium transition-colors ${
-                                  isSelected
-                                    ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                                    : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
-                                }`}
+ isSelected
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2 hover:text-text"
+ }`}
                               >
                                 {preset.label}
                               </button>
@@ -690,26 +690,27 @@ export const SetupWizardModal: React.FC<Props> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-4">
-                        <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                        <label className="inline-flex items-center gap-2 text-[13px] text-text2 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={draft.cam_top}
                             onChange={(e) => patch({ cam_top: e.target.checked })}
-                            className="rounded accent-[#E4E4E7]"
+                            className="rounded accent-cta-hover"
                           />
                           Вебка сверху
                         </label>
                         <div className="flex-1 flex items-center gap-2">
-                          <span className="text-[13px] text-[#9CA3AF] shrink-0">Доля вебки:</span>
+                          <span className="text-[13px] text-text2 shrink-0">Доля вебки:</span>
                           <input
                             type="range"
+                            aria-label="Доля вебки в кадре"
                             min={20}
                             max={55}
                             value={draft.cam_pct}
                             onChange={(e) => patch({ cam_pct: Number(e.target.value) })}
                             className="flex-1"
                           />
-                          <span className="text-[13px] text-[#F3F4F6] tabular-nums w-9 text-right">
+                          <span className="text-[13px] text-text tabular-nums w-9 text-right">
                             {draft.cam_pct}%
                           </span>
                         </div>
@@ -719,20 +720,20 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                   {draft.source_mode === "movies" && (
                     <div className="space-y-3">
-                      <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                      <label className="inline-flex items-center gap-2 text-[13px] text-text2 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={draft.movie_autocrop !== false}
                           onChange={(e) => patch({ movie_autocrop: e.target.checked })}
-                          className="rounded accent-[#E4E4E7]"
+                          className="rounded accent-cta-hover"
                         />
                         Автоматически удалять чёрные полосы (letterbox)
                       </label>
 
-                      <div className="p-3.5 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3">
+                      <div className="p-3.5 rounded-xl bg-bg0 border border-line space-y-3">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-medium text-[#F4F4F5]">Плашка номера части</span>
-                          <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                          <span className="text-[13px] font-medium text-text">Плашка номера части</span>
+                          <label className="inline-flex items-center gap-2 text-[13px] text-text2 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={draft.part_badge_enabled !== false && draft.movie_part_badge !== false}
@@ -742,7 +743,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                                   movie_part_badge: e.target.checked,
                                 })
                               }
-                              className="rounded accent-[#E4E4E7]"
+                              className="rounded accent-cta-hover"
                             />
                             Показывать «{draft.part_badge_prefix || "Часть"} N»
                           </label>
@@ -752,17 +753,17 @@ export const SetupWizardModal: React.FC<Props> = ({
                           <div className="space-y-3 pt-1">
                             <div className="grid grid-cols-2 gap-3">
                               <div>
-                                <label className="block text-[13px] text-[#9CA3AF] mb-1">Текст</label>
+                                <label className="block text-[13px] text-text2 mb-1">Текст</label>
                                 <input
                                   type="text"
                                   value={draft.part_badge_prefix ?? "Часть"}
                                   onChange={(e) => patch({ part_badge_prefix: e.target.value })}
                                   placeholder="Часть"
-                                  className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[13px] text-[#F4F4F5]"
+                                  className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[13px] text-text"
                                 />
                               </div>
                               <div>
-                                <label className="block text-[13px] text-[#9CA3AF] mb-1">Начать с №</label>
+                                <label className="block text-[13px] text-text2 mb-1">Начать с №</label>
                                 <input
                                   type="number"
                                   min={1}
@@ -771,18 +772,19 @@ export const SetupWizardModal: React.FC<Props> = ({
                                     const num = Math.max(1, Number(e.target.value) || 1);
                                     patch({ part_start_number: num, movie_start_part: num });
                                   }}
-                                  className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[13px] text-[#F4F4F5] tabular-nums"
+                                  className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[13px] text-text tabular-nums"
                                 />
                               </div>
                             </div>
 
                             <div>
                               <div className="flex justify-between text-[13px] mb-1 tabular-nums">
-                                <span className="text-[#9CA3AF]">Положение Y (можно перетащить на превью)</span>
-                                <span className="text-[#F4F4F5]">{draft.part_badge_y ?? 140} px</span>
+                                <span className="text-text2">Положение Y (можно перетащить на превью)</span>
+                                <span className="text-text">{draft.part_badge_y ?? 140} px</span>
                               </div>
                               <input
                                 type="range"
+                                aria-label="Положение плашки по вертикали"
                                 min={40}
                                 max={1750}
                                 step={10}
@@ -793,7 +795,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                             </div>
 
                             <div>
-                              <label className="block text-[13px] text-[#9CA3AF] mb-1">Выравнивание по горизонтали</label>
+                              <label className="block text-[13px] text-text2 mb-1">Выравнивание по горизонтали</label>
                               <div className="grid grid-cols-3 gap-1.5">
                                 {(
                                   [
@@ -807,10 +809,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                                     type="button"
                                     onClick={() => patch({ part_badge_x_align: al, part_badge_x: null })}
                                     className={`px-2 py-1.5 rounded-lg border text-[13px] transition-colors ${
-                                      (draft.part_badge_x_align || "center") === al && draft.part_badge_x == null
-                                        ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
-                                        : "bg-[#111113] border-white/[0.08] text-[#9CA3AF]"
-                                    }`}
+ (draft.part_badge_x_align || "center") === al && draft.part_badge_x == null
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2"
+ }`}
                                   >
                                     {lbl}
                                   </button>
@@ -829,8 +831,8 @@ export const SetupWizardModal: React.FC<Props> = ({
               {step === "retention" && (
                 <div className="space-y-4">
                   <div>
-                    <div className="text-[13px] font-medium text-[#F4F4F5]">Нужна ли залипалка снизу?</div>
-                    <p className="mt-1 text-[13px] text-[#9CA3AF] leading-relaxed">
+                    <div className="text-[13px] font-medium text-text">Нужна ли залипалка снизу?</div>
+                    <p className="mt-1 text-[13px] text-text2 leading-relaxed">
                       Короткий ролик внизу кадра. Если не уверены, оставьте «Нет»: клип будет чище.
                     </p>
                   </div>
@@ -883,19 +885,19 @@ export const SetupWizardModal: React.FC<Props> = ({
                             }
                           }}
                           className={`p-3 rounded-xl border text-left transition-colors ${
-                            active
-                              ? "bg-[#18181B] border-white/[0.18] text-[#F4F4F5]"
-                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:border-white/[0.16]"
-                          }`}
+ active
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2 hover:border-line-strong"
+ }`}
                         >
                           <div className="text-[13px] font-medium">{opt.title}</div>
-                          <div className="mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">{opt.desc}</div>
+                          <div className="mt-0.5 text-[12.5px] text-text2 leading-relaxed">{opt.desc}</div>
                         </button>
                       );
                     })}
                   </div>
 
-                  <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                  <p className="text-[12.5px] text-text2 leading-relaxed">
                     Залипалка работает в раскладках «Весь кадр + залипалка» и «Вебка + залипалка». Выбрать
                     раскладку можно на шаге 1.
                   </p>
@@ -916,18 +918,18 @@ export const SetupWizardModal: React.FC<Props> = ({
                         onChange={patch}
                         onRetentionsUpdated={setLocalRetentions}
                       />
-                      <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] cursor-pointer">
+                      <label className="flex items-start gap-2.5 p-3 rounded-xl bg-bg0 border border-line cursor-pointer">
                         <input
                           type="checkbox"
                           checked={draft.retention_random_start === true}
                           onChange={(e) => patch({ retention_random_start: e.target.checked })}
-                          className="mt-0.5 rounded accent-[#E4E4E7]"
+                          className="mt-0.5 rounded accent-cta-hover"
                         />
                         <span>
-                          <span className="block text-[13px] font-medium text-[#F4F4F5]">
+                          <span className="block text-[13px] font-medium text-text">
                             Случайный старт залипалки
                           </span>
-                          <span className="block mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                          <span className="block mt-0.5 text-[12.5px] text-text2 leading-relaxed">
                             Выкл: залипалка всегда стартует с 0:00 и зацикливается с начала.
                             Вкл: для длинного геймплея берётся случайный момент старта.
                           </span>
@@ -937,7 +939,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                   )}
 
                   {draft.retention_enabled === false && (
-                    <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 text-[13px] text-[#9CA3AF] leading-relaxed">
+                    <div className="rounded-xl border border-line bg-bg0 p-4 text-[13px] text-text2 leading-relaxed">
                       Залипалка выключена. Ничего не отмечено и в рендер не попадёт. Включите «Да», чтобы выбрать
                       стиль или загрузить своё видео.
                     </div>
@@ -948,7 +950,7 @@ export const SetupWizardModal: React.FC<Props> = ({
               {step === "subs" && (
                 <>
                   <div>
-                    <label className="block text-[13px] text-[#9CA3AF] mb-2">Режим субтитров</label>
+                    <label className="block text-[13px] text-text2 mb-2">Режим субтитров</label>
                     <div className="grid grid-cols-3 gap-2">
                       {(["Караоке", "Фразы", "Выкл"] as const).map((st) => (
                         <button
@@ -956,10 +958,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => patch({ sub_style: st })}
                           className={`px-3 py-2.5 rounded-xl border text-[13px] font-medium transition-colors ${
-                            draft.sub_style === st
-                              ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                              : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF] hover:text-[#F3F4F6]"
-                          }`}
+ draft.sub_style === st
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2 hover:text-text"
+ }`}
                         >
                           {st}
                         </button>
@@ -970,11 +972,11 @@ export const SetupWizardModal: React.FC<Props> = ({
                   {draft.sub_style !== "Выкл" && (
                     <div className="grid grid-cols-2 gap-4">
                       <div>
-                        <label className="block text-[13px] text-[#9CA3AF] mb-1.5">Шрифт</label>
+                        <label className="block text-[13px] text-text2 mb-1.5">Шрифт</label>
                         <select
                           value={draft.sub_font}
                           onChange={(e) => patch({ sub_font: e.target.value })}
-                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6]"
+                          className="w-full bg-bg0 border border-line rounded-lg px-3 py-2 text-[13px] text-text"
                         >
                           {fonts.map((f) => (
                             <option key={f} value={f}>
@@ -985,11 +987,11 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
 
                       <div>
-                        <label className="block text-[13px] text-[#9CA3AF] mb-1.5">Модель Whisper</label>
+                        <label className="block text-[13px] text-text2 mb-1.5">Модель Whisper</label>
                         <select
                           value={draft.sub_model}
                           onChange={(e) => patch({ sub_model: e.target.value })}
-                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6]"
+                          className="w-full bg-bg0 border border-line rounded-lg px-3 py-2 text-[13px] text-text"
                         >
                           <option value="auto">auto (рекомендуется)</option>
                           <option value="small">small (быстрее)</option>
@@ -1000,11 +1002,12 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                       <div>
                         <div className="flex justify-between text-[13px] mb-1">
-                          <span className="text-[#9CA3AF]">Размер шрифта</span>
-                          <span className="text-[#F3F4F6] tabular-nums">{draft.sub_size} px</span>
+                          <span className="text-text2">Размер шрифта</span>
+                          <span className="text-text tabular-nums">{draft.sub_size} px</span>
                         </div>
                         <input
                           type="range"
+                          aria-label="Размер субтитров"
                           min={56}
                           max={136}
                           step={2}
@@ -1016,8 +1019,8 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                       <div>
                         <div className="flex justify-between text-[13px] mb-1">
-                          <span className="text-[#9CA3AF]">Позиция субтитров</span>
-                          <span className="text-[#F3F4F6] tabular-nums">
+                          <span className="text-text2">Позиция субтитров</span>
+                          <span className="text-text tabular-nums">
                             {draft.subtitle_y_pct == null ? "Авто" : `${Math.round(draft.subtitle_y_pct)}%`}
                           </span>
                         </div>
@@ -1033,10 +1036,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                               type="button"
                               onClick={() => patch({ subtitle_y_pct: value })}
                               className={`px-2 py-1 rounded-lg border text-[13px] transition-colors ${
-                                (draft.subtitle_y_pct ?? null) === value
-                                  ? "bg-[#18181B] border-white/[0.18] text-[#F3F4F6]"
-                                  : "bg-[#111113] border-white/[0.06] text-[#9CA3AF] hover:text-[#F3F4F6]"
-                              }`}
+ (draft.subtitle_y_pct ?? null) === value
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2 hover:text-text"
+ }`}
                             >
                               {label}
                             </button>
@@ -1044,6 +1047,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                         </div>
                         <input
                           type="range"
+                          aria-label="Позиция субтитров по вертикали"
                           min={10}
                           max={92}
                           step={1}
@@ -1051,7 +1055,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                           onChange={(e) => patch({ subtitle_y_pct: Number(e.target.value) })}
                           className="w-full"
                         />
-                        <p className="text-[12.5px] text-[#9CA3AF] mt-1">
+                        <p className="text-[12.5px] text-text2 mt-1">
                           Можно перетащить блок субтитров прямо на превью 9:16
                         </p>
                       </div>
@@ -1065,15 +1069,16 @@ export const SetupWizardModal: React.FC<Props> = ({
                         }
                       >
                         <div className="flex justify-between text-[13px] mb-1">
-                          <span className="text-[#9CA3AF]">
+                          <span className="text-text2">
                             {draft.subtitle_y_pct == null
                               ? "Отступ субтитров снизу"
                               : "Отступ снизу (сначала выберите «Авто» в позиции)"}
                           </span>
-                          <span className="text-[#F3F4F6] tabular-nums">{draft.sub_margin_v} px</span>
+                          <span className="text-text tabular-nums">{draft.sub_margin_v} px</span>
                         </div>
                         <input
                           type="range"
+                          aria-label="Отступ субтитров снизу"
                           min={120}
                           max={850}
                           step={10}
@@ -1115,24 +1120,24 @@ export const SetupWizardModal: React.FC<Props> = ({
                             />
                           </div>
                         </div>
-                        <p className="text-[12px] text-[#9CA3AF]">
+                        <p className="text-[12px] text-text2">
                           Цвета можно менять в любой момент: выбранные значения сохранятся, даже если эффект
                           временно выключен. Подсветка и заглавные буквы работают в режиме «Караоке».
                         </p>
                         <div className="flex flex-wrap items-center gap-4">
-                          <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                          <label className="inline-flex items-center gap-2 text-[13px] text-text2 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={draft.sub_outline_enabled !== false}
                               onChange={(e) => patch({ sub_outline_enabled: e.target.checked })}
-                              className="rounded accent-[#E4E4E7]"
+                              className="rounded accent-cta-hover"
                             />
                             Обводка
                           </label>
                           <label
                             className={`inline-flex items-center gap-2 text-[13px] ${
-                              karaokeMode ? "text-[#D1D5DB] cursor-pointer" : "text-slate-500 cursor-not-allowed"
-                            }`}
+ karaokeMode ? "text-text2 cursor-pointer" : "text-text3 cursor-not-allowed"
+ }`}
                             title={karaokeMode ? undefined : "Подсветка работает только в режиме «Караоке»"}
                           >
                             <input
@@ -1140,14 +1145,14 @@ export const SetupWizardModal: React.FC<Props> = ({
                               disabled={!karaokeMode}
                               checked={draft.sub_highlight_enabled !== false}
                               onChange={(e) => patch({ sub_highlight_enabled: e.target.checked })}
-                              className="rounded accent-[#E4E4E7] disabled:opacity-40"
+                              className="rounded accent-cta-hover disabled:opacity-40"
                             />
                             Подсветка слова
                           </label>
                           <label
                             className={`inline-flex items-center gap-2 text-[13px] ${
-                              karaokeMode ? "text-[#D1D5DB] cursor-pointer" : "text-slate-500 cursor-not-allowed"
-                            }`}
+ karaokeMode ? "text-text2 cursor-pointer" : "text-text3 cursor-not-allowed"
+ }`}
                             title={karaokeMode ? undefined : "Заглавные буквы работают только в режиме «Караоке»"}
                           >
                             <input
@@ -1155,7 +1160,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                               disabled={!karaokeMode}
                               checked={draft.sub_caps}
                               onChange={(e) => patch({ sub_caps: e.target.checked })}
-                              className="rounded accent-[#E4E4E7] disabled:opacity-40"
+                              className="rounded accent-cta-hover disabled:opacity-40"
                             />
                             Заглавные буквы (CAPS)
                           </label>
@@ -1165,9 +1170,9 @@ export const SetupWizardModal: React.FC<Props> = ({
                   )}
 
                   <label
-                    className={`flex items-start gap-2.5 p-3 rounded-xl bg-[#09090B] border border-white/[0.08] ${
-                      draft.sub_style === "Выкл" ? "opacity-55" : "cursor-pointer"
-                    }`}
+                    className={`flex items-start gap-2.5 p-3 rounded-xl bg-bg0 border border-line ${
+ draft.sub_style === "Выкл" ? "opacity-55" : "cursor-pointer"
+ }`}
                     title={draft.sub_style === "Выкл" ? "Сначала включите субтитры" : undefined}
                   >
                     <input
@@ -1175,13 +1180,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                       disabled={draft.sub_style === "Выкл"}
                       checked={draft.randomize_style_per_clip === true}
                       onChange={(e) => patch({ randomize_style_per_clip: e.target.checked })}
-                      className="mt-0.5 rounded accent-[#E4E4E7] disabled:opacity-40"
+                      className="mt-0.5 rounded accent-cta-hover disabled:opacity-40"
                     />
                     <span>
-                      <span className="block text-[13px] font-medium text-[#F4F4F5]">
+                      <span className="block text-[13px] font-medium text-text">
                         Каждому клипу — свой случайный стиль субтитров
                       </span>
-                      <span className="block mt-0.5 text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                      <span className="block mt-0.5 text-[12.5px] text-text2 leading-relaxed">
                         При запуске каждый клип получит свой набор шрифта, цветов, обводки, размера и позиции.
                         Настройки субтитров ниже будут заменены для каждого клипа.
                       </span>
@@ -1215,41 +1220,41 @@ export const SetupWizardModal: React.FC<Props> = ({
 
               {step === "slicing" && (
                 <div className="space-y-4">
-                  <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-3.5 space-y-2">
+                  <div className="rounded-xl border border-line bg-bg0 p-3.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-medium text-[#F4F4F5]">Диапазон нарезки</span>
-                      <span className="text-[12.5px] text-[#9CA3AF]">Пусто - всё видео</span>
+                      <span className="text-[13px] font-medium text-text">Диапазон нарезки</span>
+                      <span className="text-[12.5px] text-text2">Пусто - всё видео</span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <label className="space-y-1">
-                        <span className="block text-[12.5px] text-[#9CA3AF]">Начало</span>
+                        <span className="block text-[12.5px] text-text2">Начало</span>
                         <input
                           type="text"
                           inputMode="numeric"
                           value={String(draft.range_start ?? "")}
                           placeholder="00:00:00"
                           onChange={(e) => patch({ range_start: e.target.value })}
-                          className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] tabular-nums placeholder:text-[#9CA3AF]"
+                          className="w-full bg-bg1 border border-line rounded-lg px-3 py-2 text-[13px] text-text tabular-nums placeholder:text-text2"
                         />
                       </label>
                       <label className="space-y-1">
-                        <span className="block text-[12.5px] text-[#9CA3AF]">Конец</span>
+                        <span className="block text-[12.5px] text-text2">Конец</span>
                         <input
                           type="text"
                           inputMode="numeric"
                           value={String(draft.range_end ?? "")}
                           placeholder="01:00:00"
                           onChange={(e) => patch({ range_end: e.target.value })}
-                          className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] tabular-nums placeholder:text-[#9CA3AF]"
+                          className="w-full bg-bg1 border border-line rounded-lg px-3 py-2 text-[13px] text-text tabular-nums placeholder:text-text2"
                         />
                       </label>
                     </div>
-                    <p className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                    <p className="text-[12.5px] text-text2 leading-relaxed">
                       Обрабатывается только этот отрезок: Whisper, AI/E5 и рендер работают быстрее.
                       Формат ЧЧ:ММ:СС, ММ:СС или секунды.
                     </p>
                     {validateTimeRange(draft.range_start, draft.range_end) && (
-                      <p className="text-[12.5px] text-[#E57373]">
+                      <p className="text-[12.5px] text-danger">
                         {validateTimeRange(draft.range_start, draft.range_end)}
                       </p>
                     )}
@@ -1269,17 +1274,17 @@ export const SetupWizardModal: React.FC<Props> = ({
                             type="button"
                             onClick={() => patch({ movie_split_mode: m })}
                             className={`flex-1 px-3 py-2 rounded-xl border text-[13px] font-medium ${
-                              (draft.movie_split_mode || "parts") === m
-                                ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                                : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
-                            }`}
+ (draft.movie_split_mode || "parts") === m
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2"
+ }`}
                           >
                             {label}
                           </button>
                         ))}
                       </div>
                       <div>
-                        <label className="block text-[13px] text-[#9CA3AF] mb-1">Длина части (сек)</label>
+                        <label className="block text-[13px] text-text2 mb-1">Длина части (сек)</label>
                         <input
                           type="number"
                           min={20}
@@ -1292,11 +1297,11 @@ export const SetupWizardModal: React.FC<Props> = ({
                               patch({ movie_part_len: limited, clip_len: limited });
                             }
                           }}
-                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6] tabular-nums"
+                          className="w-full bg-bg0 border border-line rounded-lg px-3 py-2 text-[13px] text-text tabular-nums"
                         />
                       </div>
                       <div>
-                        <label className="block text-[13px] text-[#9CA3AF] mb-1">Начать с части №</label>
+                        <label className="block text-[13px] text-text2 mb-1">Начать с части №</label>
                         <input
                           type="number"
                           min={1}
@@ -1305,14 +1310,14 @@ export const SetupWizardModal: React.FC<Props> = ({
                             const num = Math.max(1, Number(e.target.value) || 1);
                             patch({ part_start_number: num, movie_start_part: num });
                           }}
-                          className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6] tabular-nums"
+                          className="w-full bg-bg0 border border-line rounded-lg px-3 py-2 text-[13px] text-text tabular-nums"
                         />
                       </div>
                     </div>
                   ) : (
                     <>
                       <div>
-                        <label className="block text-[13px] text-[#9CA3AF] mb-2">Поиск моментов</label>
+                        <label className="block text-[13px] text-text2 mb-2">Поиск моментов</label>
                         <div className="grid grid-cols-2 gap-2">
                           {(
                             [
@@ -1328,15 +1333,15 @@ export const SetupWizardModal: React.FC<Props> = ({
                               type="button"
                               onClick={() => patch({ mode: val })}
                               className={`p-3 rounded-xl border text-left transition-colors ${
-                                effectiveMode === val
-                                  ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                                  : "bg-[#09090B] border-white/[0.08] text-[#9CA3AF]"
-                              }`}
+ effectiveMode === val
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2"
+ }`}
                             >
-                              <div className="text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5">
+                              <div className="text-[13px] font-medium text-text inline-flex items-center gap-1.5">
                                 {title}
                               </div>
-                              <div className="text-[13px] text-[#9CA3AF] mt-0.5">{desc}</div>
+                              <div className="text-[13px] text-text2 mt-0.5">{desc}</div>
                             </button>
                             );
                           })}
@@ -1344,8 +1349,8 @@ export const SetupWizardModal: React.FC<Props> = ({
                       </div>
 
                       {(draft.mode === "local" || draft.mode === "ai") && (
-                        <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-2">
-                          <div className="text-[13px] text-[#9CA3AF]">Движок автопоиска</div>
+                        <div className="p-3 rounded-xl bg-bg0 border border-line space-y-2">
+                          <div className="text-[13px] text-text2">Движок автопоиска</div>
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             {(
                               [
@@ -1373,31 +1378,31 @@ export const SetupWizardModal: React.FC<Props> = ({
                                   type="button"
                                   onClick={() => patch({ search_engine: eng })}
                                   className={`p-2.5 rounded-lg border text-left transition-colors ${
-                                    active
-                                      ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                                      : "bg-[#111113] border-white/[0.06] text-[#9CA3AF]"
-                                  }`}
+ active
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2"
+ }`}
                                 >
-                                  <div className="text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5">
-                                    {eng === "ai" && <Sparkles className="w-3.5 h-3.5 text-[#F4F4F5]" />}
+                                  <div className="text-[13px] font-medium text-text inline-flex items-center gap-1.5">
+                                    {eng === "ai" && <Sparkles className="w-3.5 h-3.5 text-text" />}
                                     {title}
                                   </div>
-                                  <div className="text-[12.5px] text-[#9CA3AF] mt-0.5 leading-snug">{desc}</div>
+                                  <div className="text-[12.5px] text-text2 mt-0.5 leading-snug">{desc}</div>
                                 </button>
                               );
                             })}
                           </div>
 
                           {(draft.search_engine || "smart") === "ai" && (
-                            <div className="text-[12.5px] text-[#9CA3AF] leading-relaxed">
+                            <div className="text-[12.5px] text-text2 leading-relaxed">
                               AI-отбор не откатывается на локальный поиск: при лимите или ошибке задача
                               остановится с понятным сообщением. Лимит — 12 запросов в час.
                             </div>
                           )}
 
                           {(draft.search_engine || "smart") === "smart" && (
-                            <div className="pt-2 border-t border-white/[0.06] space-y-2">
-                              <div className="text-[13px] text-[#9CA3AF]">Стратегия отбора</div>
+                            <div className="pt-2 border-t border-line space-y-2">
+                              <div className="text-[13px] text-text2">Стратегия отбора</div>
                               <div className="grid grid-cols-2 gap-2">
                                 {(
                                   [
@@ -1412,17 +1417,17 @@ export const SetupWizardModal: React.FC<Props> = ({
                                       type="button"
                                       onClick={() => patch({ smart_fill_mode: fm })}
                                       className={`px-3 py-1.5 rounded-lg border text-[13px] font-medium transition-colors ${
-                                        active
-                                          ? "bg-[#18181B] border-white/[0.16] text-[#F3F4F6]"
-                                          : "bg-[#111113] border-white/[0.06] text-[#9CA3AF]"
-                                      }`}
+ active
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2"
+ }`}
                                     >
                                       {label}
                                     </button>
                                   );
                                 })}
                               </div>
-                              <div className="text-[13px] text-[#A1A1AA] leading-snug">
+                              <div className="text-[13px] text-text2 leading-snug">
                                 {(draft.smart_fill_mode || "strict") === "strict"
                                   ? "Предпочитает сильное начало и законченную мысль. Длина клипа примерная, клипов может быть меньше лимита."
                                   : "Добавляет более спокойные фрагменты до лимита. Пропускает повторы и явную рекламу."}
@@ -1434,21 +1439,21 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                       {draft.mode === "timecodes" ? (
                         <div>
-                          <label className="block text-[13px] text-[#9CA3AF] mb-1.5">
+                          <label className="block text-[13px] text-text2 mb-1.5">
                             Таймкоды (каждый интервал с новой строки)
                           </label>
                           <textarea
                             rows={4}
                             value={draft.timecodes}
                             onChange={(e) => patch({ timecodes: e.target.value })}
-                            className="w-full bg-[#09090B] border border-white/[0.08] rounded-lg px-3 py-2 text-[13px] text-[#F3F4F6] font-mono"
+                            className="w-full bg-bg0 border border-line rounded-lg px-3 py-2 text-[13px] text-text font-mono"
                           />
                         </div>
                       ) : (
                         <div className="grid grid-cols-2 gap-4">
                           <div>
                             <div className="flex items-center justify-between gap-2 text-[13px] mb-1">
-                              <span className="text-[#9CA3AF]">
+                              <span className="text-text2">
                                 {(draft.mode === "local" || draft.mode === "ai") &&
                                 (draft.search_engine || "smart") === "smart"
                                   ? (draft.smart_fill_mode || "strict") === "strict"
@@ -1458,6 +1463,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                               </span>
                               <input
                                 type="number"
+                                aria-label="Количество клипов"
                                 min={1}
                                 max={50}
                                 value={draft.ai_count}
@@ -1465,11 +1471,12 @@ export const SetupWizardModal: React.FC<Props> = ({
                                   const n = Math.max(1, Math.min(50, Number(e.target.value) || 1));
                                   patch({ ai_count: n });
                                 }}
-                                className="w-14 px-1.5 py-0.5 rounded bg-[#09090B] border border-white/[0.1] text-right text-[13px] text-[#F3F4F6] tabular-nums"
+                                className="w-14 px-1.5 py-0.5 rounded bg-bg0 border border-line-strong text-right text-[13px] text-text tabular-nums"
                               />
                             </div>
                             <input
                               type="range"
+                              aria-label="Количество клипов"
                               min={1}
                               max={50}
                               value={Math.min(50, Math.max(1, draft.ai_count))}
@@ -1479,11 +1486,12 @@ export const SetupWizardModal: React.FC<Props> = ({
                           </div>
                           <div>
                             <div className="flex justify-between text-[13px] mb-1">
-                              <span className="text-[#9CA3AF]">Целевая длина клипа</span>
-                              <span className="text-[#F3F4F6] tabular-nums">{draft.clip_len} сек</span>
+                              <span className="text-text2">Целевая длина клипа</span>
+                              <span className="text-text tabular-nums">{draft.clip_len} сек</span>
                             </div>
                             <input
                               type="range"
+                              aria-label="Целевая длина клипа"
                               min={15}
                               max={draft.music_file ? 59 : 120}
                               step={5}
@@ -1506,25 +1514,25 @@ export const SetupWizardModal: React.FC<Props> = ({
                     onError={(message) => setLaunchError(message)}
                   />
 
-                  <div className="rounded-xl border border-white/[0.08] bg-[#09090B]">
+                  <div className="rounded-xl border border-line bg-bg0">
                     <button
                       type="button"
                       onClick={() => setShowAdvanced((v) => !v)}
-                      className="w-full flex items-center justify-between gap-2 px-4 py-3 text-[13px] font-medium text-[#D4D4D8] hover:text-[#F4F4F5] transition-colors"
+                      className="w-full flex items-center justify-between gap-2 px-4 py-3 text-[13px] font-medium text-text2 hover:text-text transition-colors"
                       aria-expanded={showAdvanced}
                     >
                       <span>Расширенные параметры</span>
                       {showAdvanced ? (
-                        <ChevronUp className="w-4 h-4 text-[#9CA3AF]" />
+                        <ChevronUp className="w-4 h-4 text-text2" />
                       ) : (
-                        <ChevronDown className="w-4 h-4 text-[#9CA3AF]" />
+                        <ChevronDown className="w-4 h-4 text-text2" />
                       )}
                     </button>
 
                     {showAdvanced && (
-                      <div className="px-4 pb-4 space-y-4 border-t border-white/[0.06] pt-4">
+                      <div className="px-4 pb-4 space-y-4 border-t border-line pt-4">
                         <div>
-                          <div className="text-[13px] text-[#A1A1AA] mb-2">Качество скачивания исходника</div>
+                          <div className="text-[13px] text-text2 mb-2">Качество скачивания исходника</div>
                           <div className="grid grid-cols-3 gap-2">
                             {(["720p", "1080p", "max"] as const).map((q) => (
                               <button
@@ -1532,10 +1540,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                                 type="button"
                                 onClick={() => patch({ max_quality: q })}
                                 className={`px-3 py-2 rounded-lg border text-[13px] font-medium ${
-                                  (draft.max_quality || "1080p") === q
-                                    ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
-                                    : "bg-[#111113] border-white/[0.08] text-[#A1A1AA]"
-                                }`}
+ (draft.max_quality || "1080p") === q
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2"
+ }`}
                               >
                                 {q === "max" ? "Максимум" : q}
                               </button>
@@ -1545,7 +1553,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <div>
-                            <div className="text-[13px] text-[#A1A1AA] mb-2">Лимит клипов за запуск</div>
+                            <div className="text-[13px] text-text2 mb-2">Лимит клипов за запуск</div>
                             <div className="grid grid-cols-4 gap-1.5">
                               {([
                                 { v: null, label: "Все" },
@@ -1560,10 +1568,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                                     type="button"
                                     onClick={() => patch({ max_clips: opt.v })}
                                     className={`px-2 py-2 rounded-lg border text-[13px] font-medium ${
-                                      cur === opt.v
-                                        ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
-                                        : "bg-[#111113] border-white/[0.08] text-[#A1A1AA]"
-                                    }`}
+ cur === opt.v
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2"
+ }`}
                                   >
                                     {opt.label}
                                   </button>
@@ -1573,7 +1581,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                           </div>
 
                           <div>
-                            <div className="text-[13px] text-[#A1A1AA] mb-2">Потоки рендера</div>
+                            <div className="text-[13px] text-text2 mb-2">Потоки рендера</div>
                             <div className="grid grid-cols-2 gap-1.5">
                               {([
                                 { v: 1, label: "1 (стабильно)" },
@@ -1586,10 +1594,10 @@ export const SetupWizardModal: React.FC<Props> = ({
                                     type="button"
                                     onClick={() => patch({ render_workers: opt.v })}
                                     className={`px-2 py-2 rounded-lg border text-[13px] font-medium ${
-                                      cur === opt.v
-                                        ? "bg-[#18181B] border-white/[0.16] text-[#F4F4F5]"
-                                        : "bg-[#111113] border-white/[0.08] text-[#A1A1AA]"
-                                    }`}
+ cur === opt.v
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2"
+ }`}
                                   >
                                     {opt.label}
                                   </button>
@@ -1607,8 +1615,8 @@ export const SetupWizardModal: React.FC<Props> = ({
               {step === "uniquify" && (
                 <div className="space-y-5">
                   <div>
-                    <div className="text-[13px] font-medium text-[#F4F4F5]">Как обработать клипы перед публикацией?</div>
-                    <p className="mt-1 text-[13px] text-[#9CA3AF] leading-relaxed max-w-[65ch]">
+                    <div className="text-[13px] font-medium text-text">Как обработать клипы перед публикацией?</div>
+                    <p className="mt-1 text-[13px] text-text2 leading-relaxed max-w-[65ch]">
                       Уникализация меняет технические параметры файла, чтобы он меньше походил на исходный рендер.
                       Всё считается за один проход и почти не нагружает ПК.
                     </p>
@@ -1660,26 +1668,26 @@ export const SetupWizardModal: React.FC<Props> = ({
                             patch({ uniquify_mode: opt.mode as StudioConfig["uniquify_mode"] })
                           }
                           className={`p-3 rounded-xl border text-left transition-colors ${
-                            active
-                              ? "bg-[#18181B] border-white/[0.2]"
-                              : "bg-[#09090B] border-white/[0.08] hover:border-white/[0.16]"
-                          }`}
+ active
+ ? "bg-card border-accent/60"
+ : "bg-bg0 border-line hover:border-line-strong"
+ }`}
                           aria-pressed={active}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className={active ? "text-[#F4F4F5]" : "text-[#A1A1AA]"}>{opt.icon}</span>
+                            <span className={active ? "text-text" : "text-text2"}>{opt.icon}</span>
                             {opt.badge && (
-                              <span className="px-2 py-0.5 rounded-md bg-[#FAFAFA] text-[#09090B] text-[12.5px] font-medium">
+                              <span className="px-2 py-0.5 rounded-md bg-cta text-cta-ink text-[12.5px] font-medium">
                                 {opt.badge}
                               </span>
                             )}
                           </div>
-                          <div className="mt-2 text-[13px] font-medium text-[#F4F4F5]">{opt.title}</div>
-                          <div className="mt-1 text-[12.5px] text-[#9CA3AF] leading-relaxed">{opt.desc}</div>
+                          <div className="mt-2 text-[13px] font-medium text-text">{opt.title}</div>
+                          <div className="mt-1 text-[12.5px] text-text2 leading-relaxed">{opt.desc}</div>
                           <ul className="mt-2 space-y-1">
                             {opt.bullets.map((b) => (
-                              <li key={b} className="flex items-start gap-1.5 text-[12.5px] text-[#A1A1AA] leading-relaxed">
-                                <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#9CA3AF]" />
+                              <li key={b} className="flex items-start gap-1.5 text-[12.5px] text-text2 leading-relaxed">
+                                <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-text2" />
                                 <span>{b}</span>
                               </li>
                             ))}
@@ -1689,8 +1697,8 @@ export const SetupWizardModal: React.FC<Props> = ({
                     })}
                   </div>
 
-                  <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4">
-                    <div className="text-[13px] font-medium text-[#F4F4F5]">Перед запуском</div>
+                  <div className="rounded-xl border border-line bg-bg0 p-4">
+                    <div className="text-[13px] font-medium text-text">Перед запуском</div>
                     <dl className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
                       {(
                         [
@@ -1702,9 +1710,9 @@ export const SetupWizardModal: React.FC<Props> = ({
                           ["Уникализация", uniquifyLabel(draft.uniquify_mode || "off")],
                         ] as const
                       ).map(([label, value]) => (
-                        <div key={label} className="flex items-baseline justify-between gap-3 border-b border-white/[0.06] pb-2 last:border-0 sm:last:border-0">
-                          <dt className="text-[13px] text-[#9CA3AF]">{label}</dt>
-                          <dd className="text-[13px] text-[#F4F4F5] text-right">{value}</dd>
+                        <div key={label} className="flex items-baseline justify-between gap-3 border-b border-line pb-2 last:border-0 sm:last:border-0">
+                          <dt className="text-[13px] text-text2">{label}</dt>
+                          <dd className="text-[13px] text-text text-right">{value}</dd>
                         </div>
                       ))}
                     </dl>
@@ -1713,7 +1721,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       type="button"
                       disabled={launching}
                       onClick={() => void handleLaunch()}
-                      className="mt-4 w-full px-5 py-3 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[14px] font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                      className="mt-4 w-full px-5 py-3 rounded-xl bg-cta hover:bg-cta-hover text-cta-ink text-[14px] font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                     >
                       {launching ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -1727,7 +1735,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                         : "Запустить нарезку"}
                     </button>
                     {launchError && (
-                      <div className="mt-2 text-[13px] text-[#E5484D] leading-relaxed">{launchError}</div>
+                      <div className="mt-2 text-[13px] text-danger leading-relaxed">{launchError}</div>
                     )}
                   </div>
                 </div>
@@ -1736,8 +1744,8 @@ export const SetupWizardModal: React.FC<Props> = ({
           </div>
 
           {/* Right: Live 9:16 Preview */}
-          <div className="p-5 bg-[#09090B] flex flex-col items-center justify-start min-h-0 min-w-0 overflow-y-auto">
-            <div className="text-[13px] font-medium text-[#9CA3AF] mb-3">Предпросмотр макета 9:16</div>
+          <div className="p-5 bg-bg0 flex flex-col items-center justify-start min-h-0 min-w-0 overflow-y-auto">
+            <div className="text-[13px] font-medium text-text2 mb-3">Предпросмотр макета 9:16</div>
             <ClipLivePreview
               config={draft}
               assets={effectiveAssets}
@@ -1749,12 +1757,12 @@ export const SetupWizardModal: React.FC<Props> = ({
         </div>
 
         {/* Footer */}
-        <div className="modal-compact-foot px-6 py-4 border-t border-white/[0.08] bg-[#111113] flex flex-wrap items-center justify-between gap-3">
+        <div className="modal-compact-foot px-6 py-4 border-t border-line bg-bg1 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleApplyRandomPreset}
-              className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.12] text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text inline-flex items-center gap-1.5 transition-colors"
               title="Случайно выбрать режим кадра, позицию вебки, cam_top, залипалку и стиль текста"
             >
               Случайный пресет
@@ -1762,7 +1770,7 @@ export const SetupWizardModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleApplyRandomTextStyle}
-              className="px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text inline-flex items-center gap-1.5 transition-colors"
               title="Случайно выбрать только шрифт, цвета, обводку/подсветку, размер и позицию субтитров"
             >
               Случайный стиль текста
@@ -1774,21 +1782,21 @@ export const SetupWizardModal: React.FC<Props> = ({
                   value={presetName}
                   onChange={(e) => setPresetName(e.target.value)}
                   placeholder="Название пресета"
-                  className="bg-[#09090B] border border-white/[0.12] rounded-lg px-3 py-1.5 text-[13px] text-[#F3F4F6] w-48"
+                  className="bg-bg0 border border-line rounded-lg px-3 py-1.5 text-[13px] text-text w-48"
                   autoFocus
                 />
                 <button
                   type="button"
                   onClick={() => void handleSavePreset()}
-                  className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-[13px] text-[#F3F4F6] inline-flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] text-text inline-flex items-center gap-1"
                 >
-                  <Check className="w-3.5 h-3.5 text-[#F4F4F5]" />
+                  <Check className="w-3.5 h-3.5 text-text" />
                   Сохранить
                 </button>
                 <button
                   type="button"
                   onClick={() => setSavingPreset(false)}
-                  className="px-2 py-1.5 text-[13px] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                  className="px-2 py-1.5 text-[13px] text-text2 hover:text-text"
                 >
                   Отмена
                 </button>
@@ -1797,9 +1805,9 @@ export const SetupWizardModal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setSavingPreset(true)}
-                className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-2 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text inline-flex items-center gap-1.5 transition-colors"
               >
-                <BookmarkPlus className="w-3.5 h-3.5 text-[#F4F4F5]" />
+                <BookmarkPlus className="w-3.5 h-3.5 text-text" />
                 Сохранить как пресет
               </button>
             )}
@@ -1813,22 +1821,22 @@ export const SetupWizardModal: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setPresetMenuOpen((v) => !v)}
-                    className="px-3 py-2 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/[0.12] text-[13px] text-[#E4E4E7] inline-flex items-center gap-1.5 max-w-[200px] transition-colors"
+                    className="px-3 py-2 rounded-lg bg-bg0 hover:bg-card border border-line text-[13px] text-cta-hover inline-flex items-center gap-1.5 max-w-[200px] transition-colors"
                     title="Выбрать сохранённый или базовый пресет"
                   >
                     <span className="truncate">{activePreset ? activePreset.name : "Выбрать пресет"}</span>
                     {presetMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 shrink-0 text-[#9CA3AF]" />
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0 text-text2" />
                     ) : (
-                      <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[#9CA3AF]" />
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0 text-text2" />
                     )}
                   </button>
 
                   {presetMenuOpen && (
-                    <div className="absolute bottom-full left-0 mb-2 z-50 w-64 max-h-64 overflow-y-auto rounded-xl bg-[#141418] border border-white/[0.14] shadow-2xl p-1.5 space-y-1">
+                    <div className="absolute bottom-full left-0 mb-2 z-50 w-64 max-h-64 overflow-y-auto rounded-xl bg-bg1 border border-line-strong shadow-none p-1.5 space-y-1 modal-surface modal-surface">
                       {userPresets.length > 0 && (
                         <>
-                          <div className="px-2 py-0.5 text-[12.5px] uppercase tracking-wider text-[#A1A1AA]">
+                          <div className="px-2 py-0.5 text-[12.5px] text-text2">
                             Мои пресеты
                           </div>
                           {userPresets.map((p) => {
@@ -1839,13 +1847,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                                 type="button"
                                 onClick={() => handleApplyPreset(p)}
                                 className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[13px] flex items-center justify-between gap-2 transition-colors ${
-                                  selected
-                                    ? "bg-[#222228] text-white font-medium"
-                                    : "text-[#D4D4D8] hover:bg-white/[0.06]"
-                                }`}
+ selected
+ ? "bg-raised text-text font-medium"
+ : "text-text2 hover:bg-raised"
+ }`}
                               >
                                 <span className="truncate">{p.name}</span>
-                                {selected && <Check className="w-3.5 h-3.5 shrink-0 text-[#FAFAFA]" />}
+                                {selected && <Check className="w-3.5 h-3.5 shrink-0 text-cta" />}
                               </button>
                             );
                           })}
@@ -1853,7 +1861,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                       )}
                       {builtinPresets.length > 0 && (
                         <>
-                          <div className="px-2 py-0.5 text-[12.5px] uppercase tracking-wider text-[#A1A1AA]">
+                          <div className="px-2 py-0.5 text-[12.5px] text-text2">
                             Базовые пресеты
                           </div>
                           {builtinPresets.map((p) => {
@@ -1864,13 +1872,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                                 type="button"
                                 onClick={() => handleApplyPreset(p)}
                                 className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[13px] flex items-center justify-between gap-2 transition-colors ${
-                                  selected
-                                    ? "bg-[#222228] text-white font-medium"
-                                    : "text-[#D4D4D8] hover:bg-white/[0.06]"
-                                }`}
+ selected
+ ? "bg-raised text-text font-medium"
+ : "text-text2 hover:bg-raised"
+ }`}
                               >
                                 <span className="truncate">{p.name}</span>
-                                {selected && <Check className="w-3.5 h-3.5 shrink-0 text-[#FAFAFA]" />}
+                                {selected && <Check className="w-3.5 h-3.5 shrink-0 text-cta" />}
                               </button>
                             );
                           })}
@@ -1883,20 +1891,20 @@ export const SetupWizardModal: React.FC<Props> = ({
             })()}
 
             {presetSavedMsg && (
-              <span className="text-[13px] text-[#4CC38A]">{presetSavedMsg}</span>
+              <span className="text-[13px] text-success">{presetSavedMsg}</span>
             )}
-            {launchError && <span className="text-[13px] text-[#E5484D]">{launchError}</span>}
+            {launchError && <span className="text-[13px] text-danger">{launchError}</span>}
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="mr-1 text-[12.5px] text-[#9CA3AF] tabular-nums">
+            <span className="mr-1 text-[12.5px] text-text2 tabular-nums">
               {stepIndex >= 0 ? `Шаг ${stepIndex + 1} из ${visibleSteps.length}` : ""}
             </span>
             {stepIndex > 0 && (
               <button
                 type="button"
                 onClick={() => setStep(visibleSteps[stepIndex - 1].id)}
-                className="px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-[#E4E4E7] inline-flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-2 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-cta-hover inline-flex items-center gap-1.5 transition-colors"
               >
                 <ChevronRight className="w-4 h-4 rotate-180" />
                 Назад
@@ -1906,7 +1914,7 @@ export const SetupWizardModal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setStep(visibleSteps[stepIndex + 1].id)}
-                className="px-5 py-2.5 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+                className="px-5 py-2.5 rounded-xl bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors"
               >
                 Далее
                 <ChevronRight className="w-4 h-4" />

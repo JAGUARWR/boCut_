@@ -73,8 +73,8 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
     <div className="space-y-2.5">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <div className="text-[13px] font-medium text-[#F4F4F5]">AI-плашки и акценты</div>
-          <div className="text-[12px] text-[#9CA3AF] leading-snug">
+          <div className="text-[13px] font-medium text-text">AI-плашки и акценты</div>
+          <div className="text-[12px] text-text2 leading-snug">
             Тайминги — в секундах от начала клипа (0–{safeDuration.toFixed(1)} с). Изменения
             применятся после перерендера.
           </div>
@@ -83,7 +83,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
           type="button"
           disabled={disabled || list.length >= 4}
           onClick={addEvent}
-          className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12px] text-[#F4F4F5] disabled:opacity-40"
+          className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12px] text-text disabled:opacity-40"
           title={list.length >= 4 ? "Максимум 4 плашки на клип" : undefined}
         >
           <Plus className="w-3.5 h-3.5" />
@@ -92,7 +92,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
       </div>
 
       {list.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-white/[0.1] px-3 py-3 text-[12px] text-[#9CA3AF] leading-relaxed">
+        <div className="rounded-lg border border-dashed border-line-strong px-3 py-3 text-[12px] text-text2 leading-relaxed">
           AI-плашек пока нет. Включите «AI-плашки и акценты (Gemini Flash)» и перерендерите клип —
           сценарий сгенерируется по тексту, после чего плашки можно поправить здесь или удалить.
         </div>
@@ -106,17 +106,17 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
             return (
               <div
                 key={idx}
-                className="rounded-xl bg-[#09090B] border border-white/[0.08] p-3 space-y-2"
+                className="rounded-xl bg-bg0 border border-line p-3 space-y-2"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-medium text-[#E4E4E7]">
+                  <span className="text-[12.5px] font-medium text-cta-hover">
                     Плашка #{idx + 1}
                   </span>
                   <button
                     type="button"
                     disabled={disabled}
                     onClick={() => removeAt(idx)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12px] text-[#A1A1AA] hover:text-[#E57373] disabled:opacity-40"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-card hover:bg-raised border border-line text-[12px] text-text2 hover:text-danger disabled:opacity-40"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Удалить
@@ -125,7 +125,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[12px] text-[#9CA3AF] mb-1">Тип</label>
+                    <label className="block text-[12px] text-text2 mb-1">Тип</label>
                     <select
                       disabled={disabled}
                       value={type}
@@ -134,7 +134,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                           type: e.target.value as HyperframesOverlayEvent["type"],
                         })
                       }
-                      className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6]"
+                      className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text"
                     >
                       {EVENT_TYPES.map((t) => (
                         <option key={t.id} value={t.id}>
@@ -144,7 +144,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[12px] text-[#9CA3AF] mb-1">Позиция</label>
+                    <label className="block text-[12px] text-text2 mb-1">Позиция</label>
                     <select
                       disabled={disabled}
                       value={position}
@@ -153,7 +153,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                           position: e.target.value as HyperframesOverlayEvent["position"],
                         })
                       }
-                      className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6]"
+                      className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text"
                     >
                       {POSITIONS.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -163,7 +163,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[12px] text-[#9CA3AF] mb-1">Начало, сек</label>
+                    <label className="block text-[12px] text-text2 mb-1">Начало, сек</label>
                     <input
                       type="number"
                       disabled={disabled}
@@ -176,11 +176,11 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                           start_sec: Math.max(0, Math.min(safeDuration - 0.4, num(e.target.value, 0))),
                         })
                       }
-                      className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6] tabular-nums"
+                      className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text tabular-nums"
                     />
                   </div>
                   <div>
-                    <label className="block text-[12px] text-[#9CA3AF] mb-1">Длительность, сек</label>
+                    <label className="block text-[12px] text-text2 mb-1">Длительность, сек</label>
                     <input
                       type="number"
                       disabled={disabled}
@@ -193,7 +193,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                           duration_sec: Math.max(0.8, Math.min(4.5, num(e.target.value, 2.6))),
                         })
                       }
-                      className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6] tabular-nums"
+                      className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text tabular-nums"
                     />
                   </div>
                 </div>
@@ -201,7 +201,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                 {type === "stat_card" && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[12px] text-[#9CA3AF] mb-1">
+                      <label className="block text-[12px] text-text2 mb-1">
                         Крупное значение (цифра/факт)
                       </label>
                       <input
@@ -211,11 +211,11 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                         value={ev.value ?? ""}
                         onChange={(e) => patchAt(idx, { value: e.target.value })}
                         placeholder="99%"
-                        className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6]"
+                        className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text"
                       />
                     </div>
                     <div>
-                      <label className="block text-[12px] text-[#9CA3AF] mb-1">Подпись</label>
+                      <label className="block text-[12px] text-text2 mb-1">Подпись</label>
                       <input
                         type="text"
                         disabled={disabled}
@@ -223,7 +223,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                         value={ev.title ?? ""}
                         onChange={(e) => patchAt(idx, { title: e.target.value })}
                         placeholder="точность"
-                        className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6]"
+                        className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text"
                       />
                     </div>
                   </div>
@@ -231,7 +231,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
 
                 {type === "callout" && (
                   <div>
-                    <label className="block text-[12px] text-[#9CA3AF] mb-1">Заголовок</label>
+                    <label className="block text-[12px] text-text2 mb-1">Заголовок</label>
                     <input
                       type="text"
                       disabled={disabled}
@@ -239,28 +239,28 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                       value={ev.title ?? ""}
                       onChange={(e) => patchAt(idx, { title: e.target.value })}
                       placeholder="Важно"
-                      className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6]"
+                      className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text"
                     />
                   </div>
                 )}
 
                 {type === "emoji_pop" && (
                   <div>
-                    <label className="block text-[12px] text-[#9CA3AF] mb-1">Эмодзи</label>
+                    <label className="block text-[12px] text-text2 mb-1">Эмодзи</label>
                     <input
                       type="text"
                       disabled={disabled}
                       maxLength={12}
                       value={ev.emoji ?? ""}
                       onChange={(e) => patchAt(idx, { emoji: e.target.value })}
-                      placeholder="🔥"
-                      className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6]"
+                      placeholder="Например: огонь"
+                      className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text"
                     />
                   </div>
                 )}
 
                 <div>
-                  <label className="block text-[12px] text-[#9CA3AF] mb-1">
+                  <label className="block text-[12px] text-text2 mb-1">
                     {type === "callout" ? "Текст цитаты" : "Дополнительный текст"}
                   </label>
                   <input
@@ -270,7 +270,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                     value={ev.text ?? ""}
                     onChange={(e) => patchAt(idx, { text: e.target.value })}
                     placeholder="Короткий текст плашки"
-                    className="w-full bg-[#111113] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[12.5px] text-[#F3F4F6]"
+                    className="w-full bg-bg1 border border-line rounded-lg px-2 py-1.5 text-[12.5px] text-text"
                   />
                 </div>
               </div>

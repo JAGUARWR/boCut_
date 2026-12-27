@@ -646,10 +646,10 @@ export const ClipEditorModal: React.FC<Props> = ({
   const previewSubSize = Math.max(56, Math.min(136, Math.round(Number(previewConfig.sub_size ?? 96))));
   const tabs: Array<{ id: "text" | "subs" | "frame" | "hook" | "motion"; label: string; hint: string }> = [
     { id: "text", label: "Текст и слова", hint: "Время и правка слов" },
-    { id: "subs", label: "Стиль субтитров", hint: "Шрифт, цвета и эффекты" },
+    { id: "subs", label: "Субтитры", hint: "Стиль, шрифт, цвета и эффекты" },
     { id: "frame", label: "Кадр и фон", hint: "Режим, вебка и залипалка" },
-    { id: "hook", label: "Хук и картинка", hint: "Текст и изображение" },
-    { id: "motion", label: "Моушн-графика", hint: "HyperFrames и AI-плашки" },
+    { id: "hook", label: "Хук и фото", hint: "Плашка, текст и изображение" },
+    { id: "motion", label: "Моушн и AI", hint: "HyperFrames и AI-плашки" },
   ];
   const hfEvents = Array.isArray(overrides.hf_overlay_events)
     ? overrides.hf_overlay_events
@@ -669,13 +669,13 @@ export const ClipEditorModal: React.FC<Props> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Редактор клипа"
-        className="w-full max-w-6xl h-full max-h-[calc(var(--ui-vh)-32px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-6xl h-full max-h-[calc(var(--ui-vh)-32px)] rounded-2xl border border-line-strong bg-bg1 shadow-none flex flex-col overflow-hidden modal-surface"
       >
         {/* Header */}
-        <div className="modal-compact-head shrink-0 px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-3">
+        <div className="modal-compact-head shrink-0 px-4 py-3 border-b border-line flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <Pencil className="w-4 h-4 text-[#F4F4F5] shrink-0" />
-            <span className="text-sm font-semibold text-white shrink-0">Изменить клип</span>
+            <Pencil className="w-4 h-4 text-text shrink-0" />
+            <span className="text-sm font-semibold text-text shrink-0">Изменить клип</span>
             <input
               type="text"
               value={title}
@@ -683,14 +683,14 @@ export const ClipEditorModal: React.FC<Props> = ({
               placeholder="Название клипа"
               aria-label="Название клипа"
               disabled={loading || saving || !projectId}
-              className="ml-2 min-w-0 flex-1 max-w-sm bg-[#09090B] border border-white/[0.07] focus:border-white/[0.16] rounded-lg px-2.5 py-1 text-[13px] text-slate-100 outline-none"
+              className="ml-2 min-w-0 flex-1 max-w-sm bg-bg0 border border-line focus:border-accent rounded-lg px-2.5 py-1 text-[13px] text-text outline-none"
             />
           </div>
           <button
             type="button"
             disabled={saving}
             onClick={closeEditor}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333] transition shrink-0"
+            className="p-1 rounded-lg text-text2 hover:text-text hover:bg-raised transition shrink-0"
             aria-label="Закрыть редактор"
           >
             <X className="w-4 h-4" />
@@ -698,20 +698,20 @@ export const ClipEditorModal: React.FC<Props> = ({
         </div>
 
         {loading ? (
-          <div className="p-12 flex items-center justify-center gap-2 text-[13px] text-slate-300">
-            <Loader2 className="w-5 h-5 animate-spin text-[#F4F4F5]" />
+          <div className="p-12 flex items-center justify-center gap-2 text-[13px] text-text2">
+            <Loader2 className="w-5 h-5 animate-spin text-text" />
             Загружаю редактор клипа и расшифровку…
           </div>
         ) : loadFailed ? (
           <div className="p-8 flex flex-col items-center justify-center gap-3 text-center">
-            <div className="text-[13px] text-[#E57373] max-w-lg leading-relaxed">{error}</div>
+            <div className="text-[13px] text-danger max-w-lg leading-relaxed">{error}</div>
             <button
               type="button"
               onClick={() => {
                 setError("");
                 setReloadTick((v) => v + 1);
               }}
-              className="px-3.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.1] text-[13px] font-medium text-slate-100"
+              className="px-3.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] font-medium text-text"
             >
               Повторить загрузку
             </button>
@@ -721,9 +721,9 @@ export const ClipEditorModal: React.FC<Props> = ({
           <fieldset disabled={saving} className="min-w-0">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
               {/* Keep the preview next to long settings tabs. */}
-              <div className="lg:col-span-5 flex flex-col items-center gap-2.5 bg-[#09090B] border border-white/[0.07] rounded-xl p-3 lg:sticky lg:top-0 lg:self-start">
-                <div className="w-full flex items-center justify-between gap-2 text-[13px] text-[#9CA3AF]">
-                  <span className="font-medium text-[#E4E4E7]">Предпросмотр 9:16</span>
+              <div className="lg:col-span-5 flex flex-col items-center gap-2.5 bg-bg0 border border-line rounded-xl p-3 lg:sticky lg:top-0 lg:self-start">
+                <div className="w-full flex items-center justify-between gap-2 text-[13px] text-text2">
+                  <span className="font-medium text-cta-hover">Предпросмотр 9:16</span>
                   <span className="text-[12.5px]">
                     {useSourceVideo || !videoUrl ? "Слои можно двигать мышью" : "Готовый клип: слои уже в видео"}
                   </span>
@@ -758,12 +758,12 @@ export const ClipEditorModal: React.FC<Props> = ({
                       type="button"
                       disabled={!activePlayerUrl}
                       onClick={togglePlay}
-                      className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 font-medium flex items-center gap-1.5"
+                      className="ui-btn ui-btn-primary !min-h-[32px] !px-3 text-[12.5px] disabled:opacity-40"
                     >
                       {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                       {playing ? "Пауза" : "Воспроизвести"}
                     </button>
-                    <span className="font-mono text-[12.5px] text-slate-300 tabular-nums">
+                    <span className="font-mono text-[12.5px] text-text2 tabular-nums">
                       {fmtMmSsDec(Math.max(0, playTimeProj - startSec))} / {durationSec.toFixed(1)} с
                     </span>
                   </div>
@@ -775,7 +775,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                         setPlaying(false);
                         setUseSourceVideo((v) => !v);
                       }}
-                      className="text-[12.5px] text-slate-400 hover:text-slate-200 underline"
+                      className="text-[12.5px] text-text2 hover:text-text underline"
                     >
                       {useSourceVideo ? "Смотреть готовый клип" : "Смотреть исходник (±10 с)"}
                     </button>
@@ -784,16 +784,16 @@ export const ClipEditorModal: React.FC<Props> = ({
               </div>
 
               {/* Right: tabbed settings */}
-              <div className="lg:col-span-7 flex flex-col min-h-0 gap-3 bg-[#09090B] border border-white/[0.07] rounded-xl p-3.5">
+              <div className="lg:col-span-7 flex flex-col min-h-0 gap-3 bg-bg0 border border-line rounded-xl p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-[13px] font-semibold text-white">Настройки клипа</div>
-                    <div className="text-[12.5px] text-slate-500">
+                    <div className="text-[13px] font-semibold text-text">Настройки клипа</div>
+                    <div className="text-[12.5px] text-text3">
                       Выберите раздел — изменения сразу видны в предпросмотре
                     </div>
                   </div>
                   <span
-                    className="px-2 py-0.5 rounded-full text-[12.5px] font-medium bg-[#18181B] text-[#D4D4D8] border border-white/[0.12] shrink-0"
+                    className="px-2 py-0.5 rounded-full text-[12.5px] font-medium bg-card text-text2 border border-line shrink-0"
                     title="Длительность клипа"
                   >
                     {shortClipWarn && <AlertTriangle className="w-3 h-3 inline mr-1" />}
@@ -801,7 +801,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="tablist" aria-label="Разделы редактора клипа">
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-1.5" role="tablist" aria-label="Разделы редактора клипа">
                   {tabs.map((tab) => {
                     const active = activeTab === tab.id;
                     return (
@@ -815,32 +815,31 @@ export const ClipEditorModal: React.FC<Props> = ({
                           dialogRef.current?.querySelector("[data-dialog-scroll]")?.scrollTo(0, 0);
                         }}
                         title={tab.hint}
-                        className={`px-2.5 py-2 rounded-xl border text-left transition-colors ${
-                          active
-                            ? "bg-[#18181B] border-white/[0.18] text-[#F4F4F5]"
-                            : "bg-transparent border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-white/[0.03]"
-                        }`}
+                        className={`px-2.5 py-2 rounded-lg border text-left transition-colors ${
+ active
+ ? "bg-accent/10 border-accent/50 text-text ui-inset-highlight"
+ : "bg-transparent border-line text-text2 hover:text-text hover:bg-raised"
+ }`}
                       >
-                        <span className="block text-[12.5px] font-medium truncate">{tab.label}</span>
-                        <span className="block mt-0.5 text-[11.5px] text-slate-500 truncate">{tab.hint}</span>
+                        <span className="block text-[12px] font-medium truncate">{tab.label}</span>
                       </button>
                     );
                   })}
                 </div>
 
-                <label className="flex items-center gap-2 text-[12.5px] text-[#D4D4D8] cursor-pointer px-0.5">
+                <label className="flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer px-0.5">
                   <input
                     type="checkbox"
                     checked={hfEnabledForClip}
                     onChange={(e) =>
                       setOverrides((prev) => ({ ...prev, hf_enabled: e.target.checked }))
                     }
-                    className="rounded accent-[#E4E4E7]"
+                    className="rounded accent-cta-hover"
                     data-testid="clip-hf-enabled-toggle"
                   />
                   <span>
                     Моушн-графика (HyperFrames) для этого клипа
-                    <span className="ml-1.5 text-[#71717A]">
+                    <span className="ml-1.5 text-text3">
                       {hfEnabledForClip ? "· вкл" : "· выкл (останутся классические субтитры)"}
                     </span>
                   </span>
@@ -849,14 +848,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                 <div className="space-y-3">
                   {activeTab === "text" && (
                     <>
-                      <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-3">
+                      <div className="p-3 rounded-xl bg-bg1 border border-line space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[13px] font-medium text-slate-200">Обрезка начала и конца</span>
-                          <span className="text-[12.5px] text-slate-500">Минимум 1 секунда</span>
+                          <span className="text-[13px] font-medium text-text">Обрезка начала и конца</span>
+                          <span className="text-[12.5px] text-text3">Минимум 1 секунда</span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="block text-[12.5px] text-slate-400 mb-1">
+                            <label className="block text-[12.5px] text-text2 mb-1">
                               Начало клипа (доступно от {fmtMmSsDec(minStart)})
                             </label>
                             <div className="flex items-center gap-1">
@@ -869,19 +868,20 @@ export const ClipEditorModal: React.FC<Props> = ({
                                     setStartText(fmtMmSsDec(next));
                                   }
                                 }}
-                                className="px-2 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-300 tabular-nums"
+                                className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums"
                               >
                                 -1с
                               </button>
                               <input
                                 type="text"
                                 value={startText}
+                                aria-label="Начало клипа"
                                 onChange={(e) => setStartText(e.target.value)}
                                 onBlur={(e) => applyTimeInput("left", e.target.value)}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") applyTimeInput("left", startText);
                                 }}
-                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.09] font-mono text-[13px] text-slate-100"
+                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-bg0 border border-line font-mono text-[13px] text-text"
                               />
                               <button
                                 type="button"
@@ -892,14 +892,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                                     setStartText(fmtMmSsDec(next));
                                   }
                                 }}
-                                className="px-2 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-300 tabular-nums"
+                                className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums"
                               >
                                 +1с
                               </button>
                             </div>
                           </div>
                           <div>
-                            <label className="block text-[12.5px] text-slate-400 mb-1">
+                            <label className="block text-[12.5px] text-text2 mb-1">
                               Конец клипа (доступно до {fmtMmSsDec(maxEnd)})
                             </label>
                             <div className="flex items-center gap-1">
@@ -910,19 +910,20 @@ export const ClipEditorModal: React.FC<Props> = ({
                                   setEndSec(next);
                                   setEndText(fmtMmSsDec(next));
                                 }}
-                                className="px-2 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-300 tabular-nums"
+                                className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums"
                               >
                                 -1с
                               </button>
                               <input
                                 type="text"
                                 value={endText}
+                                aria-label="Конец клипа"
                                 onChange={(e) => setEndText(e.target.value)}
                                 onBlur={(e) => applyTimeInput("right", e.target.value)}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") applyTimeInput("right", endText);
                                 }}
-                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.09] font-mono text-[13px] text-slate-100"
+                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-bg0 border border-line font-mono text-[13px] text-text"
                               />
                               <button
                                 type="button"
@@ -931,7 +932,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                                   setEndSec(next);
                                   setEndText(fmtMmSsDec(next));
                                 }}
-                                className="px-2 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-300 tabular-nums"
+                                className="px-2 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text2 tabular-nums"
                               >
                                 +1с
                               </button>
@@ -941,7 +942,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                       </div>
 
                       <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[12.5px] text-slate-400">
+                        <div className="flex items-center justify-between text-[12.5px] text-text2">
                           <span>Таймлайн (±10 с от исходных границ клипа)</span>
                           <span className="font-mono">
                             {fmtMmSsDec(minStart)} — {fmtMmSsDec(maxEnd)}
@@ -958,7 +959,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                             const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
                             syncSeek(minStart + ratio * span);
                           }}
-                          className="relative h-16 rounded-xl overflow-hidden bg-[#0A0C11] border border-[#2A3045] select-none cursor-pointer"
+                          className="relative h-16 rounded-xl overflow-hidden bg-bg1 border border-line-strong select-none cursor-pointer"
                         >
                           <div className="absolute inset-0 grid grid-cols-10">
                             {frames.length > 0
@@ -974,7 +975,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                               : Array.from({ length: 10 }).map((_, i) => (
                                   <div
                                     key={i}
-                                    className="border-r border-[#1C2130] bg-[#10141F]/60"
+                                    className="border-r border-card bg-bg1/60"
                                   />
                                 ))}
                           </div>
@@ -987,7 +988,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                             style={{ width: `${Math.max(0, 100 - rightPct)}%` }}
                           />
                           <div
-                            className="absolute inset-y-0 border-y-2 border-white/[0.12] pointer-events-none"
+                            className="absolute inset-y-0 border-y-2 border-line pointer-events-none"
                             style={{ left: `${leftPct}%`, width: `${Math.max(0.5, rightPct - leftPct)}%` }}
                           />
                           <div
@@ -997,10 +998,10 @@ export const ClipEditorModal: React.FC<Props> = ({
                               setDragEdge("left");
                             }}
                             title="Потяните, чтобы подрезать или расширить начало"
-                            className="absolute inset-y-0 w-3 -ml-1.5 bg-[#18181B] hover:bg-[#FAFAFA]/30 cursor-ew-resize flex items-center justify-center rounded-l"
+                            className="absolute inset-y-0 w-3 -ml-1.5 bg-card hover:bg-cta/30 cursor-ew-resize flex items-center justify-center rounded-l"
                             style={{ left: `${leftPct}%` }}
                           >
-                            <div className="w-0.5 h-6 bg-[#FAFAFA]/70 rounded" />
+                            <div className="w-0.5 h-6 bg-cta/70 rounded" />
                           </div>
                           <div
                             onPointerDown={(e) => {
@@ -1009,10 +1010,10 @@ export const ClipEditorModal: React.FC<Props> = ({
                               setDragEdge("right");
                             }}
                             title="Потяните, чтобы подрезать или расширить конец"
-                            className="absolute inset-y-0 w-3 -ml-1.5 bg-[#18181B] hover:bg-[#FAFAFA]/30 cursor-ew-resize flex items-center justify-center rounded-r"
+                            className="absolute inset-y-0 w-3 -ml-1.5 bg-card hover:bg-cta/30 cursor-ew-resize flex items-center justify-center rounded-r"
                             style={{ left: `${rightPct}%` }}
                           >
-                            <div className="w-0.5 h-6 bg-[#FAFAFA]/70 rounded" />
+                            <div className="w-0.5 h-6 bg-cta/70 rounded" />
                           </div>
                           <div
                             className="pointer-events-none absolute inset-y-0 w-0.5 bg-white shadow"
@@ -1021,14 +1022,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <div className="rounded-xl border border-white/[0.07] bg-[#111113] p-3 space-y-2.5">
+                      <div className="rounded-xl border border-line bg-bg1 p-3 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="text-[13px] font-semibold text-white">
+                            <span className="text-[13px] font-semibold text-text">
                               Слова субтитров ({words.length})
                             </span>
                             {censoredCount > 0 && (
-                              <span className="text-[12.5px] px-2 py-0.5 rounded-full bg-red-500/20 text-[#E57373] border border-white/[0.07]">
+                              <span className="text-[12.5px] px-2 py-0.5 rounded-full bg-danger/20 text-danger border border-line">
                                 Запикано: {censoredCount}
                               </span>
                             )}
@@ -1039,7 +1040,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => toggleWordFlag(selectedWordIdx, "hidden")}
-                                  className="px-2 py-1 rounded-lg text-[12.5px] bg-[#181C27] hover:bg-[#22283A] border border-[#2B3248] text-slate-200 flex items-center gap-1"
+                                  className="px-2 py-1 rounded-lg text-[12.5px] bg-card hover:bg-raised border border-line-strong text-text flex items-center gap-1"
                                 >
                                   {selectedWord.hidden ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                                   {selectedWord.hidden ? "Показать" : "Скрыть"}
@@ -1048,10 +1049,10 @@ export const ClipEditorModal: React.FC<Props> = ({
                                   type="button"
                                   onClick={() => toggleWordFlag(selectedWordIdx, "censored")}
                                   className={`px-2 py-1 rounded-lg text-[12.5px] border flex items-center gap-1 ${
-                                    selectedWord.censored
-                                      ? "bg-red-500/20 border-white/[0.07] text-[#D4D4D8] hover:text-[#E57373]"
-                                      : "bg-[#181C27] hover:bg-[#222226] border-[#2B3248] text-slate-200"
-                                  }`}
+ selectedWord.censored
+ ? "bg-danger/20 border-line text-text2 hover:text-danger"
+ : "bg-card hover:bg-raised border-line-strong text-text"
+ }`}
                                 >
                                   <VolumeX className="w-3 h-3" />
                                   {selectedWord.censored ? "Снять пик" : "Запикать"}
@@ -1059,7 +1060,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => insertWordAfter(selectedWordIdx)}
-                                  className="px-2 py-1 rounded-lg text-[12.5px] bg-[#181C27] hover:bg-[#222226] border border-[#2B3248] text-slate-200 flex items-center gap-1"
+                                  className="px-2 py-1 rounded-lg text-[12.5px] bg-card hover:bg-raised border border-line-strong text-text flex items-center gap-1"
                                 >
                                   <Plus className="w-3 h-3" />
                                   Добавить слово
@@ -1069,7 +1070,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={handleAutoCensorMat}
-                              className="px-2.5 py-1 rounded-lg text-[12.5px] font-medium bg-red-500/15 hover:bg-red-500/25 border border-white/[0.07] text-[#D4D4D8] hover:text-[#E57373] transition"
+                              className="px-2.5 py-1 rounded-lg text-[12.5px] font-medium bg-danger/15 hover:bg-danger/25 border border-line text-text2 hover:text-danger transition"
                             >
                               Авто-запикать мат
                             </button>
@@ -1077,7 +1078,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                         </div>
 
                         {words.length === 0 ? (
-                          <p className="text-[12.5px] text-slate-500 py-2">
+                          <p className="text-[12.5px] text-text3 py-2">
                             Для этого клипа нет распознанных слов субтитров.
                           </p>
                         ) : (
@@ -1107,7 +1108,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                                         setEditingWordIdx(null);
                                       }
                                     }}
-                                    className="px-2 py-1 rounded-lg bg-[#1A2033] border border-white/[0.16] text-[12.5px] text-white w-28 outline-none"
+                                    className="px-2 py-1 rounded-lg bg-raised border border-line-strong text-[12.5px] text-text w-28 outline-none"
                                   />
                                 );
                               }
@@ -1137,22 +1138,22 @@ export const ClipEditorModal: React.FC<Props> = ({
                                     w.censored ? " · ЗАПИКАНО (***)" : ""
                                   }${w.hidden ? " · СКРЫТО" : ""}`}
                                   className={`px-2 py-1 rounded-lg text-[12.5px] border transition flex items-center gap-1 ${
-                                    !inBounds ? "opacity-35" : ""
-                                  } ${
-                                    w.hidden
-                                      ? "line-through text-slate-500 bg-[#11131B] border-[#202434]"
-                                      : w.censored
-                                      ? "bg-[#18181B] border-white/[0.07] text-[#D4D4D8] hover:text-[#E57373]"
-                                      : isPlayingNow
-                                      ? "bg-[#18181B] border-white/[0.12] text-[#D4D4D8]"
-                                      : isSelected
-                                      ? "bg-[#222226] border-white/[0.16] text-white"
-                                      : "bg-[#111113] hover:bg-[#1E2333] border-white/[0.07] text-slate-200"
-                                  }`}
+ !inBounds ? "opacity-35" : ""
+ } ${
+ w.hidden
+ ? "line-through text-text3 bg-bg1 border-raised"
+ : w.censored
+ ? "bg-card border-line text-text2 hover:text-danger"
+ : isPlayingNow
+ ? "bg-card border-line text-text2"
+ : isSelected
+ ? "bg-raised border-line-strong text-text"
+ : "bg-bg1 hover:bg-raised border-line text-text"
+ }`}
                                 >
                                   <span>{w.word}</span>
                                   {w.censored && (
-                                    <span className="px-1 rounded bg-red-600 text-[11.5px] font-bold text-white">
+                                    <span className="px-1 rounded bg-danger/15 text-[11.5px] font-medium text-danger">
                                       ***
                                     </span>
                                   )}
@@ -1161,7 +1162,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                             })}
                           </div>
                         )}
-                        <p className="text-[12.5px] text-slate-500 leading-relaxed">
+                        <p className="text-[12.5px] text-text3 leading-relaxed">
                           Кликните по слову, чтобы перемотать и поправить текст. Ctrl+клик — запикать слово,
                           ПКМ — скрыть из субтитров.
                         </p>
@@ -1175,7 +1176,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={applyRandomPreset}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.12] text-[12.5px] font-medium text-[#F3F4F6] transition-colors"
+                          className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] font-medium text-text transition-colors"
                           title="Случайно выбрать режим кадра, позицию вебки, залипалку и стиль текста"
                         >
                           Случайный пресет
@@ -1183,16 +1184,16 @@ export const ClipEditorModal: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={applyRandomTextStyle}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] font-medium text-[#F3F4F6] transition-colors"
+                          className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] font-medium text-text transition-colors"
                           title="Случайно выбрать шрифт, цвета, обводку, подсветку, размер и позицию субтитров"
                         >
                           Случайный стиль текста
                         </button>
                       </div>
 
-                      <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-3">
+                      <div className="p-3 rounded-xl bg-bg1 border border-line space-y-3">
                         <div>
-                          <label className="block text-[12.5px] text-slate-400 mb-1">Режим субтитров</label>
+                          <label className="block text-[12.5px] text-text2 mb-1">Режим субтитров</label>
                           <select
                             value={previewSubStyle}
                             onChange={(e) =>
@@ -1201,13 +1202,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 sub_style: e.target.value as StudioConfig["sub_style"],
                               }))
                             }
-                            className="w-full px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.09] text-[13px] text-slate-100"
+                            className="w-full px-2.5 py-2 rounded-lg bg-bg0 border border-line text-[13px] text-text"
                           >
                             <option value="Караоке">Караоке — подсветка произносимого слова</option>
                             <option value="Фразы">Фразы — обычные короткие субтитры</option>
                             <option value="Выкл">Выкл — без субтитров</option>
                           </select>
-                          <p className="mt-1 text-[12px] text-slate-500">
+                          <p className="mt-1 text-[12px] text-text3">
                             Стиль субтитров сохраняется отдельно для каждого клипа.
                           </p>
                         </div>
@@ -1233,13 +1234,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                             <>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                  <label className="block text-[12.5px] text-slate-400 mb-1">Шрифт субтитров</label>
+                                  <label className="block text-[12.5px] text-text2 mb-1">Шрифт субтитров</label>
                                   <select
                                     value={previewSubFont}
                                     onChange={(e) =>
                                       setOverrides((prev) => ({ ...prev, sub_font: e.target.value }))
                                     }
-                                    className="w-full px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.09] text-[13px] text-slate-100"
+                                    className="w-full px-2.5 py-2 rounded-lg bg-bg0 border border-line text-[13px] text-text"
                                   >
                                     {fontOptions.map((font) => (
                                       <option key={font} value={font}>
@@ -1249,12 +1250,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                                   </select>
                                 </div>
                                 <div>
-                                  <div className="flex justify-between text-[12.5px] text-slate-400 mb-1">
+                                  <div className="flex justify-between text-[12.5px] text-text2 mb-1">
                                     <span>Размер субтитров</span>
-                                    <span className="tabular-nums text-slate-200">{previewSubSize} px</span>
+                                    <span className="tabular-nums text-text">{previewSubSize} px</span>
                                   </div>
                                   <input
                                     type="range"
+                                    aria-label="Размер субтитров"
                                     min={56}
                                     max={136}
                                     step={2}
@@ -1262,15 +1264,15 @@ export const ClipEditorModal: React.FC<Props> = ({
                                     onChange={(e) =>
                                       setOverrides((prev) => ({ ...prev, sub_size: Number(e.target.value) }))
                                     }
-                                    className="w-full accent-[#F4F4F5]"
+                                    className="w-full accent-text"
                                   />
                                 </div>
                               </div>
 
-                              <div className="p-2.5 rounded-xl bg-[#09090B] border border-white/[0.08] space-y-1.5">
+                              <div className="p-2.5 rounded-xl bg-bg0 border border-line space-y-1.5">
                                 <div className="flex items-center justify-between text-[12.5px]">
-                                  <span className="text-slate-400">Позиция субтитров по вертикали</span>
-                                  <span className="text-[#F3F4F6] tabular-nums">
+                                  <span className="text-text2">Позиция субтитров по вертикали</span>
+                                  <span className="text-text tabular-nums">
                                     {previewConfig.subtitle_y_pct == null
                                       ? "Авто"
                                       : `${Math.round(previewConfig.subtitle_y_pct)}%`}
@@ -1290,10 +1292,10 @@ export const ClipEditorModal: React.FC<Props> = ({
                                         setOverrides((prev) => ({ ...prev, subtitle_y_pct: value }))
                                       }
                                       className={`px-2 py-1 rounded-lg border text-[12.5px] transition-colors ${
-                                        (previewConfig.subtitle_y_pct ?? null) === value
-                                          ? "bg-[#18181B] border-white/[0.18] text-[#F3F4F6]"
-                                          : "bg-[#111113] border-white/[0.06] text-[#9CA3AF] hover:text-[#F3F4F6]"
-                                      }`}
+ (previewConfig.subtitle_y_pct ?? null) === value
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2 hover:text-text"
+ }`}
                                     >
                                       {label}
                                     </button>
@@ -1311,12 +1313,12 @@ export const ClipEditorModal: React.FC<Props> = ({
                                       subtitle_y_pct: Number(e.target.value),
                                     }))
                                   }
-                                  className="w-full accent-[#F3F4F6]"
+                                  className="w-full accent-text"
                                   aria-label="Позиция субтитров по вертикали"
                                 />
                               </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-[#09090B] border border-white/[0.08]">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-bg0 border border-line">
                                 <ColorPalettePicker
                                   label="Цвет текста"
                                   value={textColor}
@@ -1348,7 +1350,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                               </div>
 
                               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                                <label className="inline-flex items-center gap-2 text-[13px] text-[#D1D5DB] cursor-pointer">
+                                <label className="inline-flex items-center gap-2 text-[13px] text-text2 cursor-pointer">
                                   <input
                                     type="checkbox"
                                     checked={outlineEnabled}
@@ -1358,14 +1360,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                                         sub_outline_enabled: e.target.checked,
                                       }))
                                     }
-                                    className="rounded accent-[#E4E4E7]"
+                                    className="rounded accent-cta-hover"
                                   />
                                   Обводка{subtitleLabelState(outlineEnabled)}
                                 </label>
                                 <label
                                   className={`inline-flex items-center gap-2 text-[13px] ${
-                                    karaokeMode ? "text-[#D1D5DB] cursor-pointer" : "text-slate-500 cursor-not-allowed"
-                                  }`}
+ karaokeMode ? "text-text2 cursor-pointer" : "text-text3 cursor-not-allowed"
+ }`}
                                   title={karaokeMode ? undefined : "Подсветка работает только в режиме «Караоке»"}
                                 >
                                   <input
@@ -1378,14 +1380,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                                         sub_highlight_enabled: e.target.checked,
                                       }))
                                     }
-                                    className="rounded accent-[#E4E4E7] disabled:opacity-40"
+                                    className="rounded accent-cta-hover disabled:opacity-40"
                                   />
                                   Подсветка слова{subtitleLabelState(highlightEnabled)}
                                 </label>
                                 <label
                                   className={`inline-flex items-center gap-2 text-[13px] ${
-                                    karaokeMode ? "text-[#D1D5DB] cursor-pointer" : "text-slate-500 cursor-not-allowed"
-                                  }`}
+ karaokeMode ? "text-text2 cursor-pointer" : "text-text3 cursor-not-allowed"
+ }`}
                                   title={karaokeMode ? undefined : "Заглавные буквы работают только в режиме «Караоке»"}
                                 >
                                   <input
@@ -1395,12 +1397,12 @@ export const ClipEditorModal: React.FC<Props> = ({
                                     onChange={(e) =>
                                       setOverrides((prev) => ({ ...prev, sub_caps: e.target.checked }))
                                     }
-                                    className="rounded accent-[#E4E4E7] disabled:opacity-40"
+                                    className="rounded accent-cta-hover disabled:opacity-40"
                                   />
                                   Заглавные буквы (CAPS)
                                 </label>
                               </div>
-                              <p className="text-[12px] text-slate-500 leading-relaxed">
+                              <p className="text-[12px] text-text3 leading-relaxed">
                                 Цвета и тумблеры сразу видны в предпросмотре и сохраняются вместе с клипом.
                                 Даже если эффект выключен, цвет запомнится до включения. Подсветка и заглавные
                                 буквы работают в режиме «Караоке».
@@ -1414,8 +1416,8 @@ export const ClipEditorModal: React.FC<Props> = ({
 
                   {activeTab === "frame" && (
                     <>
-                      <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-2">
-                        <label className="block text-[12.5px] text-slate-400">Режим кадра 9:16</label>
+                      <div className="p-3 rounded-xl bg-bg1 border border-line space-y-2">
+                        <label className="block text-[12.5px] text-text2">Режим кадра 9:16</label>
                         <select
                           value={String(overrides.crop_mode ?? safeGlobal.crop_mode)}
                           onChange={(e) => {
@@ -1441,7 +1443,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                             setOverrides((prev) => ({ ...prev, ...patch }));
                             if (!isRetentionMode(mode) || mode === "split") setPreviewRetention("");
                           }}
-                          className="w-full px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.09] text-[13px] text-slate-100"
+                          className="w-full px-2.5 py-2 rounded-lg bg-bg0 border border-line text-[13px] text-text"
                         >
                           <option value="auto">Автокадрирование — следит за лицом говорящего</option>
                           <option value="center">Центр 9:16 — обрезка по центру</option>
@@ -1455,7 +1457,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                           ["split", "webcam_retention", "webcam_blur"].includes(previewConfig.crop_mode) && (
                             <button
                               type="button"
-                              className="block rounded-lg px-3 py-2 bg-[#242A3E] text-[13px] text-slate-100 hover:bg-[#303852]"
+                              className="block rounded-lg px-3 py-2 bg-raised text-[13px] text-text hover:bg-line-strong"
                               onClick={() => {
                                 videoRef.current?.pause();
                                 setPlaying(false);
@@ -1465,15 +1467,15 @@ export const ClipEditorModal: React.FC<Props> = ({
                               {previewConfig.webcam_locked ? "Изменить область вебки" : "Выбрать вебку на кадре"}
                             </button>
                           )}
-                        <p className="text-[12px] text-slate-500">
+                        <p className="text-[12px] text-text3">
                           Выберите, как расположить исходное видео и дополнительные слои в вертикальном кадре.
                         </p>
                       </div>
 
                       {isRetentionMode(String(overrides.crop_mode ?? safeGlobal.crop_mode)) && (
                         <div className="space-y-3">
-                          <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-2">
-                            <label className="block text-[12.5px] text-slate-400">Залипалка</label>
+                          <div className="p-3 rounded-xl bg-bg1 border border-line space-y-2">
+                            <label className="block text-[12.5px] text-text2">Залипалка</label>
                             <select
                               value={String(overrides.retention_preset ?? safeGlobal.retention_preset ?? "")}
                               onChange={(e) => {
@@ -1487,7 +1489,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 }));
                                 if (!preset) setPreviewRetention("");
                               }}
-                              className="w-full px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.09] text-[13px] text-slate-100"
+                              className="w-full px-2.5 py-2 rounded-lg bg-bg0 border border-line text-[13px] text-text"
                             >
                               <option value="">Без залипалки</option>
                               {(assets?.retention_presets || []).map((rp) => (
@@ -1534,7 +1536,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                                   onRetentionsUpdated={onRetentionsUpdated}
                                 />
                                 {effEnabled && (
-                                  <label className="flex items-start gap-2 p-2.5 rounded-xl bg-[#111113] border border-white/[0.07] cursor-pointer">
+                                  <label className="flex items-start gap-2 p-2.5 rounded-xl bg-bg1 border border-line cursor-pointer">
                                     <input
                                       type="checkbox"
                                       checked={(overrides.retention_random_start ?? safeGlobal.retention_random_start) === true}
@@ -1544,13 +1546,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                                           retention_random_start: e.target.checked,
                                         }))
                                       }
-                                      className="mt-0.5 rounded accent-[#E4E4E7]"
+                                      className="mt-0.5 rounded accent-cta-hover"
                                     />
                                     <span>
-                                      <span className="block text-[13px] font-medium text-slate-200">
+                                      <span className="block text-[13px] font-medium text-text">
                                         Случайный старт залипалки
                                       </span>
-                                      <span className="block text-[12px] text-slate-500 leading-snug">
+                                      <span className="block text-[12px] text-text3 leading-snug">
                                         Выкл: ролик всегда начинается с 0:00. Вкл: случайный момент для длинного геймплея.
                                       </span>
                                     </span>
@@ -1571,13 +1573,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 Math.min(65, Math.round(Number(overrides.retention_height_pct ?? safeGlobal.retention_height_pct ?? 50)))
                               );
                               return (
-                                <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-1">
-                                  <div className="flex items-center justify-between text-[12.5px] text-[#9CA3AF]">
+                                <div className="p-3 rounded-xl bg-bg1 border border-line space-y-1">
+                                  <div className="flex items-center justify-between text-[12.5px] text-text2">
                                     <span>Высота залипалки</span>
-                                    <span className="tabular-nums text-[#F3F4F6]">{effPct}%</span>
+                                    <span className="tabular-nums text-text">{effPct}%</span>
                                   </div>
                                   <input
                                     type="range"
+                                    aria-label="Высота залипалки в процентах"
                                     min={35}
                                     max={65}
                                     step={1}
@@ -1588,7 +1591,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                                         retention_height_pct: Number(e.target.value),
                                       }))
                                     }
-                                    className="w-full accent-[#F3F4F6]"
+                                    className="w-full accent-text"
                                   />
                                 </div>
                               );
@@ -1597,13 +1600,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                       )}
 
                       {retentionError && (
-                        <div className="rounded-xl border border-[#E57373]/35 bg-[#18181B] px-3 py-2 text-[12.5px] text-[#E57373] leading-relaxed">
+                        <div className="rounded-xl border border-danger/35 bg-card px-3 py-2 text-[12.5px] text-danger leading-relaxed">
                           {retentionError}
                         </div>
                       )}
 
-                      <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-2">
-                        <label className="block text-[12.5px] text-slate-400">Уникализация</label>
+                      <div className="p-3 rounded-xl bg-bg1 border border-line space-y-2">
+                        <label className="block text-[12.5px] text-text2">Уникализация</label>
                         <select
                           value={String(overrides.uniquify_mode ?? safeGlobal.uniquify_mode ?? "off")}
                           onChange={(e) =>
@@ -1612,13 +1615,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                               uniquify_mode: e.target.value as StudioConfig["uniquify_mode"],
                             }))
                           }
-                          className="w-full px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.09] text-[13px] text-slate-100"
+                          className="w-full px-2.5 py-2 rounded-lg bg-bg0 border border-line text-[13px] text-text"
                         >
                           <option value="off">Выкл — без изменений</option>
                           <option value="light">Лёгкая (с авто-зумом)</option>
                           <option value="light_no_zoom">Лёгкая (без зума)</option>
                         </select>
-                        <p className="text-[12px] text-slate-500 leading-snug">
+                        <p className="text-[12px] text-text3 leading-snug">
                           Меняет технические параметры файла, чтобы ролик меньше походил на исходный клип.
                         </p>
                       </div>
@@ -1641,10 +1644,10 @@ export const ClipEditorModal: React.FC<Props> = ({
                       />
 
                       {safeGlobal.source_mode === "movies" && (
-                        <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-2.5">
+                        <div className="p-3 rounded-xl bg-bg1 border border-line space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[13px] font-medium text-[#F4F4F5]">Плашка «Часть N»</span>
-                            <label className="inline-flex items-center gap-2 text-[12.5px] text-slate-300 cursor-pointer">
+                            <span className="text-[13px] font-medium text-text">Плашка «Часть N»</span>
+                            <label className="inline-flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer">
                               <input
                                 type="checkbox"
                                 checked={(overrides.part_badge_enabled ?? safeGlobal.part_badge_enabled) !== false}
@@ -1663,18 +1666,18 @@ export const ClipEditorModal: React.FC<Props> = ({
                           {(overrides.part_badge_enabled ?? safeGlobal.part_badge_enabled) !== false && (
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <div>
-                                <label className="block text-[12px] text-slate-400 mb-1">Текст</label>
+                                <label className="block text-[12px] text-text2 mb-1">Текст</label>
                                 <input
                                   type="text"
                                   value={String(overrides.part_badge_prefix ?? safeGlobal.part_badge_prefix ?? "Часть")}
                                   onChange={(e) =>
                                     setOverrides((prev) => ({ ...prev, part_badge_prefix: e.target.value }))
                                   }
-                                  className="w-full px-2 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.08] text-[12.5px] text-[#F4F4F5]"
+                                  className="w-full px-2 py-1.5 rounded-lg bg-bg0 border border-line text-[12.5px] text-text"
                                 />
                               </div>
                               <div>
-                                <label className="block text-[12px] text-slate-400 mb-1">Номер</label>
+                                <label className="block text-[12px] text-text2 mb-1">Номер</label>
                                 <input
                                   type="number"
                                   min={1}
@@ -1685,16 +1688,17 @@ export const ClipEditorModal: React.FC<Props> = ({
                                       part_badge_number: Math.max(1, Number(e.target.value) || 1),
                                     }))
                                   }
-                                  className="w-full px-2 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.08] text-[12.5px] text-[#F4F4F5] tabular-nums"
+                                  className="w-full px-2 py-1.5 rounded-lg bg-bg0 border border-line text-[12.5px] text-text tabular-nums"
                                 />
                               </div>
                               <div>
-                                <div className="flex justify-between text-[12px] text-slate-400 mb-1 tabular-nums">
+                                <div className="flex justify-between text-[12px] text-text2 mb-1 tabular-nums">
                                   <span>Позиция Y</span>
                                   <span>{Number(overrides.part_badge_y ?? safeGlobal.part_badge_y ?? 140)}</span>
                                 </div>
                                 <input
                                   type="range"
+                                  aria-label="Положение плашки по вертикали"
                                   min={40}
                                   max={1750}
                                   step={10}
@@ -1714,11 +1718,11 @@ export const ClipEditorModal: React.FC<Props> = ({
 
                   {activeTab === "hook" && (
                     <>
-                      <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-3">
+                      <div className="p-3 rounded-xl bg-bg1 border border-line space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
-                            <div className="text-[13px] font-medium text-slate-200">Картинка поверх клипа</div>
-                            <div className="text-[12px] text-slate-500">
+                            <div className="text-[13px] font-medium text-text">Картинка поверх клипа</div>
+                            <div className="text-[12px] text-text3">
                               PNG / JPG / WEBP. Можно вставить скриншот из буфера через Ctrl + V.
                             </div>
                           </div>
@@ -1738,7 +1742,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                               type="button"
                               disabled={saving || !projectId}
                               onClick={() => overlayFileRef.current?.click()}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-slate-200 disabled:opacity-40"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-text disabled:opacity-40"
                             >
                               <ImagePlus className="w-3.5 h-3.5" />
                               Выбрать
@@ -1751,27 +1755,28 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 setNotice("");
                                 setOverlayPreviewUrl(null);
                               }}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-slate-400 hover:text-[#E57373]"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-text2 hover:text-danger"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               Убрать
                             </button>
                           </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-500">
+                        <div className="flex flex-wrap items-center gap-2 text-[12px] text-text3">
                           <ClipboardPaste className="w-3.5 h-3.5" />
                           Подсказка: картинку можно перетащить мышкой по превью.
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <div>
-                            <div className="flex justify-between text-[12px] text-slate-400 mb-1">
+                            <div className="flex justify-between text-[12px] text-text2 mb-1">
                               <span>Размер</span>
-                              <span className="tabular-nums text-slate-200">
+                              <span className="tabular-nums text-text">
                                 {Math.round(Number(previewConfig.overlay_scale ?? 0.65) * 100)}%
                               </span>
                             </div>
                             <input
                               type="range"
+                              aria-label="Масштаб картинки в процентах"
                               min={15}
                               max={100}
                               step={1}
@@ -1782,11 +1787,11 @@ export const ClipEditorModal: React.FC<Props> = ({
                                   overlay_scale: Number(e.target.value) / 100,
                                 }))
                               }
-                              className="w-full accent-[#F4F4F5]"
+                              className="w-full accent-text"
                             />
                           </div>
                           <div>
-                            <label className="block text-[12px] text-slate-400 mb-1">Показывать с (сек)</label>
+                            <label className="block text-[12px] text-text2 mb-1">Показывать с (сек)</label>
                             <input
                               type="number"
                               min={0}
@@ -1801,11 +1806,12 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 }))
                               }
                               placeholder="с начала клипа"
-                              className="w-full px-2 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.08] text-[12.5px] text-slate-100"
+                              aria-label="Показывать картинку с секунды"
+                              className="w-full px-2 py-1.5 rounded-lg bg-bg0 border border-line text-[12.5px] text-text"
                             />
                           </div>
                           <div>
-                            <label className="block text-[12px] text-slate-400 mb-1">Показывать до (сек)</label>
+                            <label className="block text-[12px] text-text2 mb-1">Показывать до (сек)</label>
                             <input
                               type="number"
                               min={0}
@@ -1820,12 +1826,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 }))
                               }
                               placeholder="до конца клипа"
-                              className="w-full px-2 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.08] text-[12.5px] text-slate-100"
+                              aria-label="Показывать картинку до секунды"
+                              className="w-full px-2 py-1.5 rounded-lg bg-bg0 border border-line text-[12.5px] text-text"
                             />
                           </div>
                         </div>
                         {overlayError && (
-                          <div className="text-[12.5px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
+                          <div className="text-[12.5px] text-danger bg-card border border-line rounded-lg px-3 py-2">
                             {overlayError}
                           </div>
                         )}
@@ -1857,7 +1864,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                         fallback={safeGlobal}
                         onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
                       />
-                      <div className="p-3 rounded-xl bg-[#111113] border border-white/[0.07] space-y-2">
+                      <div className="p-3 rounded-xl bg-bg1 border border-line space-y-2">
                         <HyperframesEventsEditor
                           events={hfEvents}
                           duration={durationSec}
@@ -1866,7 +1873,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                             setOverrides((prev) => ({ ...prev, hf_overlay_events: next }))
                           }
                         />
-                        <p className="text-[12px] text-slate-500 leading-relaxed">
+                        <p className="text-[12px] text-text3 leading-relaxed">
                           Моушн-графика и плашки применяются при перерендере клипа. После
                           изменений нажмите «Перерендерить» внизу окна.
                         </p>
@@ -1882,13 +1889,13 @@ export const ClipEditorModal: React.FC<Props> = ({
         )}
 
         {/* Always-visible footer actions */}
-        <div className="modal-compact-foot shrink-0 px-4 py-3 border-t border-white/[0.07] bg-[#111113] space-y-2">
+        <div className="modal-compact-foot shrink-0 px-4 py-3 border-t border-line bg-bg1 space-y-2">
           {!loadFailed && (validationMessage || error) ? (
-            <div role="alert" className="max-h-20 overflow-y-auto break-words text-[12.5px] text-[#E57373] bg-[#18181B] border border-[#E57373]/30 rounded-lg px-3 py-2 leading-relaxed">
+            <div role="alert" className="max-h-20 overflow-y-auto break-words text-[12.5px] text-danger bg-card border border-danger/30 rounded-lg px-3 py-2 leading-relaxed">
               {validationMessage || error}
             </div>
           ) : !loadFailed && notice ? (
-            <div className="text-[12.5px] text-[#D4D4D8] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-1.5 leading-relaxed">
+            <div className="text-[12.5px] text-text2 bg-card border border-line rounded-lg px-3 py-1.5 leading-relaxed">
               {notice}
             </div>
           ) : null}
@@ -1911,14 +1918,14 @@ export const ClipEditorModal: React.FC<Props> = ({
                       setSaving(false);
                     }
                   }}
-                  className="px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-slate-200 disabled:opacity-40 transition"
+                  className="px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-card hover:bg-raised border border-line text-text disabled:opacity-40 transition"
                   title="Применить настройки кадра, текста, музыки и картинки ко всем клипам проекта"
                 >
                   Применить ко всем клипам
                 </button>
               )}
               <span
-                className={`text-[12.5px] ${isDirty ? "text-[#FBBF24]" : "text-slate-500"}`}
+                className={`text-[12.5px] ${isDirty ? "text-warning" : "text-text3"}`}
                 title="Изменения сохраняются кнопками ниже"
               >
                 {isDirty ? "● Есть несохранённые изменения" : "Изменений нет"}
@@ -1929,7 +1936,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                 type="button"
                 disabled={saving}
                 onClick={closeEditor}
-                className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
+                className="ui-btn ui-btn-ghost !min-h-[32px] !px-3 text-[12.5px] font-medium"
               >
                 Отмена
               </button>
@@ -1937,7 +1944,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                 type="button"
                 disabled={saving || loading || !projectId || Boolean(validationMessage)}
                 onClick={() => handleSave(false)}
-                className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#1B2235] hover:bg-[#252E47] border border-[#2F3A56] text-slate-100 disabled:opacity-40 flex items-center gap-1.5 transition"
+                className="ui-btn ui-btn-secondary !min-h-[32px] !px-3 text-[12.5px] disabled:opacity-40"
               >
                 <Check className="w-3.5 h-3.5" />
                 Сохранить
@@ -1946,7 +1953,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                 type="button"
                 disabled={saving || loading || !projectId || Boolean(validationMessage)}
                 onClick={() => handleSave(true)}
-                className="px-4 py-1.5 rounded-lg text-[12.5px] font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 flex items-center gap-1.5 transition"
+                className="ui-btn ui-btn-primary !min-h-[32px] !px-3.5 text-[12.5px] disabled:opacity-40"
               >
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                 Сохранить и пересобрать клип

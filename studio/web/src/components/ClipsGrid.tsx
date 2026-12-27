@@ -11,6 +11,7 @@ import {
   FolderOpen,
   FolderUp,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Play,
   RefreshCw,
@@ -363,22 +364,35 @@ export const ClipsGrid: React.FC<Props> = ({
   }, [logs, showLogs]);
 
   return (
-    <main className="flex-1 min-w-0 flex flex-col h-full bg-[#09090B]">
+    <main className="flex-1 min-w-0 flex flex-col h-full bg-bg0">
       {/* Minimalist Launch Bar */}
-      <div className="px-6 py-4 border-b border-white/[0.07] bg-[#111113] space-y-3">
+      <div className="px-6 py-4 border-b border-line bg-bg1 space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h1 className="ui-page-title">Студия 9:16</h1>
+            <p className="ui-page-subtitle">
+              Вставьте ссылку или выберите файл, задайте оформление — клипы для Shorts, Reels и TikTok соберутся автоматически.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-[12px] text-text3 tabular-nums">
+            <span>Клип ≈ {Number(config.clip_len || 45).toFixed(0)} с</span>
+            <span className="text-text3">·</span>
+            <span>{config.sub_style || "Караоке"}</span>
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[260px] flex items-center bg-[#18181B] border border-white/[0.07] focus-within:border-white/[0.16] rounded-lg transition-colors">
+          <div className="relative flex-1 min-w-[260px] flex items-center bg-card border border-line focus-within:border-accent rounded-lg transition-colors">
             <input
               type="text"
               value={source}
               onChange={(e) => onSourceChange(e.target.value)}
               placeholder="Ссылка YouTube / Twitch / VK Video / Kick или путь к файлу"
-              className="flex-1 bg-transparent px-3.5 py-2.5 text-[13px] text-[#F4F4F5] placeholder:text-[#9CA3AF] focus:outline-none"
+              className="flex-1 bg-transparent px-3.5 py-2.5 text-[13px] text-text placeholder:text-text2 focus:outline-none"
             />
             <button
               type="button"
               onClick={onPickFile}
-              className="mr-1.5 px-2.5 py-1.5 rounded-md bg-[#222226] hover:bg-[#2A2A30] text-[12.5px] font-medium text-[#D4D4D8] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors shrink-0"
+              className="mr-1.5 px-2.5 py-1.5 rounded-md bg-raised hover:bg-line-strong text-[12.5px] font-medium text-text2 hover:text-text inline-flex items-center gap-1.5 transition-colors shrink-0"
             >
               <FolderUp className="w-3.5 h-3.5" />
               Файл
@@ -389,7 +403,7 @@ export const ClipsGrid: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenWizard || onStartProject}
-              className="px-3.5 py-2.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.14] text-[13px] font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
+              className="px-3.5 py-2.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] font-medium text-text inline-flex items-center gap-1.5 transition-colors"
               title="Настроить и добавить новую ссылку в очередь"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
@@ -400,17 +414,18 @@ export const ClipsGrid: React.FC<Props> = ({
           <button
             type="button"
             onClick={onOpenWizard || onStartProject}
-            className="px-4 py-2.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[13px] font-medium text-[#09090B] inline-flex items-center gap-1.5 transition-colors"
+            className="ui-btn ui-btn-primary !min-h-[40px] !px-4 text-[13px]"
+            title="Открыть мастер настройки и запустить нарезку"
           >
             <Sliders className="w-4 h-4" />
-            Настроить (5 шагов)
+            Создать проект
           </button>
 
           {onOpenPreviewDrawer && (
             <button
               type="button"
               onClick={onOpenPreviewDrawer}
-              className="px-3 py-2.5 rounded-lg text-[13px] font-medium text-[#A1A1AA] hover:text-[#F4F4F5] transition-colors"
+              className="px-3 py-2.5 rounded-lg text-[13px] font-medium text-text2 hover:text-text transition-colors"
             >
               Макет и превью
             </button>
@@ -421,7 +436,7 @@ export const ClipsGrid: React.FC<Props> = ({
               disabled={repairBusy}
               onClick={onRepairClick}
               title="Остановить зависшие процессы, обновить yt-dlp и проверить сеть"
-              className="px-3 py-2.5 rounded-lg text-[13px] font-medium text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+              className="ui-btn ui-btn-ghost !min-h-[40px] !px-3 text-[13px] disabled:opacity-50"
             >
               {repairBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
               Починить
@@ -432,7 +447,7 @@ export const ClipsGrid: React.FC<Props> = ({
         {/* Presets */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12.5px] text-[#9CA3AF]">Пресеты</span>
+            <span className="text-[12.5px] text-text2">Пресеты</span>
             {presets.map((p) => {
               const active = selectedPresetId === p.id;
               return (
@@ -444,10 +459,10 @@ export const ClipsGrid: React.FC<Props> = ({
                     if (!active && onApplyPreset) onApplyPreset(p);
                   }}
                   className={`px-3 py-1.5 rounded-lg border text-[13px] transition-colors ${
-                    active
-                      ? "bg-[#222226] border-white/[0.16] text-[#F4F4F5] font-medium"
-                      : "bg-[#18181B] border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#222226]"
-                  }`}
+ active
+ ? "bg-raised border-line-strong text-text font-medium"
+ : "bg-card border-line text-text2 hover:text-text hover:bg-raised"
+ }`}
                 >
                   {p.name}
                 </button>
@@ -459,7 +474,7 @@ export const ClipsGrid: React.FC<Props> = ({
                 onClick={onOpenWizard}
                 title="Создать пресет в мастере"
                 aria-label="Создать пресет"
-                className="w-8 h-8 rounded-lg border border-white/[0.07] bg-[#18181B] hover:bg-[#222226] text-[13px] text-[#A1A1AA] hover:text-[#F4F4F5] transition-colors"
+                className="w-8 h-8 rounded-lg border border-line bg-card hover:bg-raised text-[13px] text-text2 hover:text-text transition-colors"
               >
                 +
               </button>
@@ -468,7 +483,7 @@ export const ClipsGrid: React.FC<Props> = ({
 
           {selectedPreset && (
             <div className="flex items-center gap-2">
-              <span className="text-[12.5px] text-[#9CA3AF] truncate max-w-[280px]">
+              <span className="text-[12.5px] text-text2 truncate max-w-[280px]">
                 {selectedPreset.description || selectedPreset.name}
               </span>
               <button
@@ -476,7 +491,7 @@ export const ClipsGrid: React.FC<Props> = ({
                 onClick={() => {
                   if (onQuickStartPreset) onQuickStartPreset(selectedPreset);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[13px] font-medium text-[#09090B] inline-flex items-center gap-1.5 transition-colors shrink-0"
+                className="px-3 py-1.5 rounded-lg bg-accent/10 hover:bg-accent/15 border border-accent/40 text-accent-strong text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
               >
                 <Zap className="w-3.5 h-3.5" />
                 Быстрый старт
@@ -486,27 +501,27 @@ export const ClipsGrid: React.FC<Props> = ({
         </div>
 
         {/* Current settings at a glance */}
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[12.5px] text-[#9CA3AF]">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[12.5px] text-text2">
           <span>
-            Кадр: <span className="text-[#F4F4F5] font-medium">{cropModeLabel(config.crop_mode)}</span>
+            Кадр: <span className="text-text font-medium">{cropModeLabel(config.crop_mode)}</span>
           </span>
           {(config.range_start || config.range_end) && (
             <span>
               Диапазон:{" "}
-              <span className="text-[#F4F4F5] font-medium">
+              <span className="text-text font-medium">
                 {rangeSummary(config.range_start, config.range_end)}
               </span>
             </span>
           )}
           <span>
-            Залипалка: <span className="text-[#F4F4F5] font-medium">{retentionSummary(config)}</span>
+            Залипалка: <span className="text-text font-medium">{retentionSummary(config)}</span>
           </span>
           <span>
-            Субтитры: <span className="text-[#F4F4F5] font-medium">{config.sub_style || "Выкл"}</span>
+            Субтитры: <span className="text-text font-medium">{config.sub_style || "Выкл"}</span>
           </span>
           <span>
             Моменты:{" "}
-            <span className="text-[#F4F4F5] font-medium">
+            <span className="text-text font-medium">
               {(config.search_engine || "smart") === "ai"
                 ? "AI (Gemini)"
                 : (config.search_engine || "smart") === "fast"
@@ -524,7 +539,7 @@ export const ClipsGrid: React.FC<Props> = ({
                 })
               }
               title="Меняет метаданные под смартфон, микро-скорость, цвет и звук в один проход — почти не нагружает ПК"
-              className="px-2 py-1 rounded-md bg-[#18181B] border border-white/[0.1] text-[12.5px] text-[#F4F4F5]"
+              className="px-2 py-1 rounded-md bg-card border border-line-strong text-[12.5px] text-text"
             >
               <option value="off">Выкл</option>
               <option value="light">Лёгкая (авто-зум)</option>
@@ -535,9 +550,9 @@ export const ClipsGrid: React.FC<Props> = ({
 
         {isMovies && (audioTracksLoading || audioTracks.length > 0) && (
           <div className="flex flex-wrap items-center gap-2 text-[13px]">
-            <span className="text-[13px] text-[#9CA3AF] shrink-0">Аудиодорожка:</span>
+            <span className="text-[13px] text-text2 shrink-0">Аудиодорожка:</span>
             {audioTracksLoading ? (
-              <span className="text-[13px] text-[#9CA3AF] inline-flex items-center gap-1">
+              <span className="text-[13px] text-text2 inline-flex items-center gap-1">
                 <Loader2 className="w-3 h-3 animate-spin" />
                 Сканирование дорожек…
               </span>
@@ -549,7 +564,7 @@ export const ClipsGrid: React.FC<Props> = ({
                     audio_stream_index: e.target.value === "" ? null : Number(e.target.value),
                   })
                 }
-                className="flex-1 max-w-md bg-[#09090B] border border-white/[0.08] rounded-lg px-2.5 py-1 text-[13px] text-[#F3F4F6]"
+                className="flex-1 max-w-md bg-bg0 border border-line rounded-lg px-2.5 py-1 text-[13px] text-text"
               >
                 {audioTracks.map((t) => (
                   <option key={t.audio_index} value={t.audio_index}>
@@ -562,12 +577,12 @@ export const ClipsGrid: React.FC<Props> = ({
         )}
 
         {errorMsg && (
-          <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-1.5 flex flex-wrap items-start gap-2">
+          <div className="text-[13px] text-danger bg-card border border-line rounded-lg px-3 py-1.5 flex flex-wrap items-start gap-2">
             <span className="min-w-0 flex-1 break-words">{errorMsg}</span>
             <button
               type="button"
               onClick={() => void handleCopyErrorReport()}
-              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#222226] hover:bg-red-800/50 border border-white/[0.07] text-[13px] text-red-100"
+              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2 py-0.5 rounded bg-raised hover:bg-danger/50 border border-line text-[13px] text-danger"
             >
               <ClipboardCopy className="w-3 h-3" />
               {reportCopied ? "Отчёт скопирован" : "Скопировать отчёт"}
@@ -576,16 +591,16 @@ export const ClipsGrid: React.FC<Props> = ({
         )}
 
         {youtubeAuthError && (
-          <div className="rounded-xl bg-[#18181B] border border-[#E57373]/30 px-3.5 py-3 space-y-2.5">
-            <div className="text-[13px] font-medium text-[#F4F4F5]">
+          <div className="rounded-xl bg-card border border-danger/30 px-3.5 py-3 space-y-2.5">
+            <div className="text-[13px] font-medium text-text">
               YouTube требует подтвердить, что вы не бот
             </div>
-            <div className="text-[13px] text-slate-400 leading-relaxed space-y-1">
+            <div className="text-[13px] text-text2 leading-relaxed space-y-1">
               <div>1. Установите расширение «Get cookies.txt LOCALLY» в браузер.</div>
               <div>2. Откройте youtube.com в своём аккаунте и нажмите Export (сохранится cookies.txt).</div>
               <div>3. Загрузите cookies.txt сюда — после этого повторите запуск нарезки.</div>
             </div>
-            <div className="text-[12.5px] text-slate-500">
+            <div className="text-[12.5px] text-text3">
               На Windows для Chrome/Edge надёжнее использовать именно cookies.txt или Firefox: чтение базы Chrome/Edge часто блокируется DPAPI.
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -600,7 +615,7 @@ export const ClipsGrid: React.FC<Props> = ({
                 type="button"
                 disabled={cookiesBusy}
                 onClick={() => cookiesInputRef.current?.click()}
-                className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition disabled:opacity-50"
+                className="px-3 py-1.5 rounded-lg bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-semibold inline-flex items-center gap-1.5 transition disabled:opacity-50"
               >
                 {cookiesBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
                 Подключить cookies.txt (обход YouTube)
@@ -609,14 +624,14 @@ export const ClipsGrid: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="px-3 py-1.5 rounded-lg bg-[#111113] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-slate-200 transition"
+                  className="px-3 py-1.5 rounded-lg bg-bg1 hover:bg-raised border border-line text-[13px] text-text transition"
                 >
                   Открыть настройки YouTube-обхода
                 </button>
               )}
             </div>
-            {cookiesMsg && <div className="text-[13px] text-[#D4D4D8]">{cookiesMsg}</div>}
-            {cookiesErr && <div className="text-[13px] text-[#E57373]">{cookiesErr}</div>}
+            {cookiesMsg && <div className="text-[13px] text-text2">{cookiesMsg}</div>}
+            {cookiesErr && <div className="text-[13px] text-danger">{cookiesErr}</div>}
           </div>
         )}
 
@@ -633,9 +648,9 @@ export const ClipsGrid: React.FC<Props> = ({
           project.config?.hf_enabled !== false && (
             <div
               data-testid="hf-slow-motion-hint"
-              className="rounded-xl bg-[#18181B] border border-amber-400/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+              className="rounded-xl bg-card border border-warning/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
             >
-              <div className="text-[13px] text-[#FCD34D] leading-snug min-w-0 flex-1">
+              <div className="text-[13px] text-warning leading-snug min-w-0 flex-1">
                 {project.slow_motion_hint.message}
               </div>
               <button
@@ -644,7 +659,7 @@ export const ClipsGrid: React.FC<Props> = ({
                   if (onDisableProjectHyperframes) void onDisableProjectHyperframes();
                   else onConfigChange({ hf_enabled: false });
                 }}
-                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[12.5px] font-semibold"
+                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-text text-[12.5px] font-medium transition-colors"
               >
                 Отключить моушн-графику
               </button>
@@ -653,8 +668,9 @@ export const ClipsGrid: React.FC<Props> = ({
 
         {/* Active Task Card (Linear / Raycast style) */}
         {project && (
-          <div className="rounded-xl bg-[#18181B] border border-white/[0.07] p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <div className="rounded-xl bg-card border border-line p-3.5 space-y-2.5">
+            <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[13px]">
               {renaming ? (
                 <form
                   onSubmit={async (e) => {
@@ -670,9 +686,9 @@ export const ClipsGrid: React.FC<Props> = ({
                     value={renameVal}
                     onChange={(e) => setRenameVal(e.target.value)}
                     autoFocus
-                    className="flex-1 min-w-0 bg-[#111113] border border-white/[0.16] rounded-lg px-2 py-1 text-[13px] text-[#F4F4F5] focus:outline-none"
+                    className="flex-1 min-w-0 bg-bg1 border border-line-strong rounded-lg px-2 py-1 text-[13px] text-text focus:outline-none"
                   />
-                  <button type="submit" className="p-1 rounded-md bg-[#FAFAFA] text-[#09090B]" title="Сохранить">
+                  <button type="submit" className="p-1 rounded-md bg-cta text-cta-ink" title="Сохранить">
                     <Check className="w-3.5 h-3.5" />
                   </button>
                   <button
@@ -681,7 +697,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       setRenaming(false);
                       setRenameVal(project.title);
                     }}
-                    className="p-1 rounded-md bg-[#222226] text-[#A1A1AA]"
+                    className="p-1 rounded-md bg-raised text-text2"
                     title="Отмена"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -690,7 +706,7 @@ export const ClipsGrid: React.FC<Props> = ({
               ) : (
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
                   <span
-                    className="font-medium text-[#F4F4F5] truncate"
+                    className="font-medium text-text truncate"
                     title={project.output_dir ? `${project.title}\nПапка: ${project.output_dir}` : project.title}
                   >
                     {project.title}
@@ -701,7 +717,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       setRenameVal(project.title);
                       setRenaming(true);
                     }}
-                    className="p-1 rounded-md text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#222226] shrink-0 transition-colors"
+                    className="p-1 rounded-md text-text2 hover:text-text hover:bg-raised shrink-0 transition-colors"
                     title="Переименовать проект"
                   >
                     <Pencil className="w-3 h-3" />
@@ -709,8 +725,8 @@ export const ClipsGrid: React.FC<Props> = ({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span className="text-[13px] text-[#A1A1AA] tabular-nums mr-1 whitespace-nowrap">
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[13px] text-text2 tabular-nums whitespace-nowrap">
                   {isActive && stageIdx >= 0 && stageIdx < STAGES.length
                     ? `${STAGES[stageIdx]} · ${displayPct}%`
                     : project.status === "ready"
@@ -719,12 +735,15 @@ export const ClipsGrid: React.FC<Props> = ({
                     ? "В очереди"
                     : `${displayPct}%`}
                 </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
 
                 {(project.output_dir || clips.length > 0) && (
                   <button
                     type="button"
                     onClick={() => onOpenProjectFolder(project.id)}
-                    className="px-2 py-1 rounded-md bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1 transition-colors"
+                    className="px-2 py-1 rounded-md bg-bg1 hover:bg-raised border border-line text-[13px] text-text2 hover:text-text inline-flex items-center gap-1 transition-colors"
                     title={project.output_dir ? `Открыть папку с клипами: ${project.output_dir}` : "Открыть папку с клипами"}
                   >
                     <FolderOpen className="w-3 h-3" />
@@ -736,10 +755,10 @@ export const ClipsGrid: React.FC<Props> = ({
                   type="button"
                   onClick={() => setShowLogs((v) => !v)}
                   className={`px-2 py-1 rounded-md text-[13px] border inline-flex items-center gap-1 transition-colors ${
-                    showLogs
-                      ? "bg-[#222226] border-white/[0.16] text-[#F4F4F5]"
-                      : "bg-[#111113] border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5]"
-                  }`}
+ showLogs
+ ? "bg-raised border-line-strong text-text"
+ : "bg-bg1 border-line text-text2 hover:text-text"
+ }`}
                   title="Показать подробный журнал процесса"
                 >
                   <Terminal className="w-3 h-3" />
@@ -749,14 +768,14 @@ export const ClipsGrid: React.FC<Props> = ({
                 {clips.length > 0 && (
                   <>
                     <label
-                      className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-[#111113] border border-white/[0.07] text-[12.5px] text-[#A1A1AA] cursor-pointer"
+                      className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-bg1 border border-line text-[12.5px] text-text2 cursor-pointer"
                       title="Сразу перерендерить клипы после назначения случайных стилей"
                     >
                       <input
                         type="checkbox"
                         checked={stylesRerender}
                         onChange={(e) => setStylesRerender(e.target.checked)}
-                        className="rounded accent-[#E4E4E7]"
+                        className="rounded accent-cta-hover"
                       />
                       Сразу перерендерить
                     </label>
@@ -764,7 +783,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       type="button"
                       disabled={stylesBusy}
                       onClick={() => void handleRandomizeAllStyles()}
-                      className="px-2 py-1 rounded-md bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#D4D4D8] hover:text-[#F4F4F5] inline-flex items-center gap-1 disabled:opacity-45 transition-colors"
+                      className="px-2 py-1 rounded-md bg-bg1 hover:bg-raised border border-line text-[13px] text-text2 hover:text-text inline-flex items-center gap-1 disabled:opacity-45 transition-colors"
                       title="Назначить каждому клипу случайный стиль субтитров"
                     >
                       {stylesBusy ? (
@@ -789,7 +808,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         onOpenRerenderWizard();
                       }
                     }}
-                    className="px-2 py-1 rounded-md bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#A1A1AA] hover:text-[#F4F4F5] inline-flex items-center gap-1 disabled:opacity-45 transition-colors"
+                    className="px-2 py-1 rounded-md bg-bg1 hover:bg-raised border border-line text-[13px] text-text2 hover:text-text inline-flex items-center gap-1 disabled:opacity-45 transition-colors"
               title="Обновить клипы с текущими настройками"
             >
               <RefreshCw className="w-3 h-3" />
@@ -801,7 +820,7 @@ export const ClipsGrid: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={onCancelProject}
-                    className="px-2 py-1 rounded-md bg-[#111113] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#D4D4D8] hover:text-[#E57373] inline-flex items-center gap-1 transition-colors"
+                    className="px-2 py-1 rounded-md bg-bg1 hover:bg-raised border border-line text-[13px] text-text2 hover:text-danger inline-flex items-center gap-1 transition-colors"
                     title="Отменить задачу"
                   >
                     <Square className="w-2.5 h-2.5 fill-current" />
@@ -812,15 +831,15 @@ export const ClipsGrid: React.FC<Props> = ({
             </div>
 
             {stylesNotice && (
-              <div className="rounded-lg bg-[#111113] border border-white/[0.07] px-3 py-1.5 text-[12.5px] text-[#D4D4D8] leading-snug">
+              <div className="rounded-lg bg-bg1 border border-line px-3 py-1.5 text-[12.5px] text-text2 leading-snug">
                 {stylesNotice}
               </div>
             )}
 
             {batchRerender && batchRerender.project_id === project.id && (
-              <div className="rounded-lg bg-[#111113] border border-white/[0.07] px-3 py-2 space-y-1.5">
+              <div className="rounded-lg bg-bg1 border border-line px-3 py-2 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-[13px]">
-                  <span className="text-[#F4F4F5] font-medium truncate">
+                  <span className="text-text font-medium truncate">
                     {batchRerender.stage} ({batchRerender.done}/{batchRerender.total})
                   </span>
                   {(batchRerender.status === "running" || batchRerender.status === "restoring") &&
@@ -828,15 +847,15 @@ export const ClipsGrid: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => onCancelBatchRerender(project.id)}
-                        className="px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[#D4D4D8] hover:text-[#E57373] text-[12.5px] font-medium shrink-0"
+                        className="px-2 py-0.5 rounded bg-card hover:bg-raised border border-line text-text2 hover:text-danger text-[12.5px] font-medium shrink-0"
                       >
                         Отменить
                       </button>
                     )}
                 </div>
-                <div className="h-[3px] rounded-full bg-[#27272A] overflow-hidden">
+                <div className="h-[3px] rounded-full bg-raised overflow-hidden">
                   <div
-                    className="h-full bg-[#FAFAFA] text-[#09090B] transition-[width] duration-300"
+                    className="h-full bg-cta text-cta-ink transition-[width] duration-300"
                     style={{ width: `${Math.round((batchRerender.progress || 0) * 100)}%` }}
                   />
                 </div>
@@ -844,13 +863,13 @@ export const ClipsGrid: React.FC<Props> = ({
             )}
 
             {/* 3px Progress Bar */}
-            <div className="h-[3px] w-full bg-[#27272A] rounded-full overflow-hidden">
+            <div className="h-[3px] w-full bg-raised rounded-full overflow-hidden">
               <div
                 className={`h-full transition-[width] duration-300 ${
-                  project.status === "error" || project.status === "failed"
-                    ? "bg-[#E57373]"
-                    : "bg-[#FAFAFA] text-[#09090B]"
-                }`}
+ project.status === "error" || project.status === "failed"
+ ? "bg-danger"
+ : "bg-cta text-cta-ink"
+ }`}
                 style={{ width: `${displayPct}%` }}
               />
             </div>
@@ -864,23 +883,23 @@ export const ClipsGrid: React.FC<Props> = ({
                   <React.Fragment key={label}>
                     <span
                       className={`inline-flex items-center gap-1.5 ${
-                        done
-                          ? "text-[#A1A1AA]"
-                          : active
-                          ? "text-[#F4F4F5] font-medium"
-                          : "text-[#9CA3AF]"
-                      }`}
+ done
+ ? "text-text2"
+ : active
+ ? "text-text font-medium"
+ : "text-text2"
+ }`}
                     >
                       {done ? (
-                        <span>✓</span>
+                        <span>Готово</span>
                       ) : active ? (
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#FAFAFA] text-[#09090B]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-accent" />
                       ) : (
                         <span>○</span>
                       )}
                       <span>{label}</span>
                     </span>
-                    {i < STAGES.length - 1 && <span className="text-[#3F3F46]">—</span>}
+                    {i < STAGES.length - 1 && <span className="text-line-strong">—</span>}
                   </React.Fragment>
                 );
               })}
@@ -888,7 +907,7 @@ export const ClipsGrid: React.FC<Props> = ({
               {!isQueued && isActive && (dlMetrics.speed || dlMetrics.eta || dlMetrics.pct !== null || project.stage) && (
                 <div className="ml-auto flex items-center gap-2 min-w-0">
                   <span
-                    className="text-[13px] text-[#A1A1AA] truncate max-w-[300px] tabular-nums"
+                    className="text-[13px] text-text2 truncate max-w-[300px] tabular-nums"
                     title={project.stage}
                   >
                     {stageIdx === 0 && (dlMetrics.pct !== null || dlMetrics.speed || dlMetrics.eta)
@@ -902,7 +921,7 @@ export const ClipsGrid: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setShowStageHint((v) => !v)}
-                    className="shrink-0 px-1.5 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[12.5px] text-[#A1A1AA] hover:text-[#F4F4F5]"
+                    className="shrink-0 px-1.5 py-0.5 rounded bg-card hover:bg-raised border border-line text-[12.5px] text-text2 hover:text-text"
                     title="Подробности текущего этапа"
                   >
                     {showStageHint ? "Скрыть" : "?"}
@@ -912,9 +931,9 @@ export const ClipsGrid: React.FC<Props> = ({
             </div>
 
             {!isQueued && isActive && showStageHint && (
-              <div className="rounded-lg bg-[#111113] border border-white/[0.07] px-3 py-2 text-[13px] text-[#A1A1AA] flex flex-wrap items-center justify-between gap-2">
+              <div className="rounded-lg bg-bg1 border border-line px-3 py-2 text-[13px] text-text2 flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
-                  <div className="text-[#E4E4E7] font-medium">
+                  <div className="text-cta-hover font-medium">
                     Сейчас: {project.stage || STAGES[Math.max(0, stageIdx)]}
                   </div>
                   <div>
@@ -924,7 +943,7 @@ export const ClipsGrid: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setShowLogs(true)}
-                  className="shrink-0 px-2.5 py-1 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#F4F4F5]"
+                  className="shrink-0 px-2.5 py-1 rounded bg-card hover:bg-raised border border-line text-[13px] text-text"
                 >
                   Открыть лог
                 </button>
@@ -932,13 +951,13 @@ export const ClipsGrid: React.FC<Props> = ({
             )}
 
               {lowSpeedWarning && isActive && !isQueued && stageIdx === 0 && (
-                <div className="text-[13px] text-[#D4D4D8] bg-[#18181B] border border-white/[0.12] rounded-lg px-2.5 py-1">
+                <div className="text-[13px] text-text2 bg-card border border-line rounded-lg px-2.5 py-1">
                   Низкая скорость сети (обычно из-за VPN или провайдера). Попробуйте сменить сервер VPN.
                 </div>
               )}
               {project.status === "queued" && (
-                <div className="mt-1.5 rounded-xl border border-white/[0.12] bg-[#18181B] px-3 py-2.5 space-y-2">
-                  <div className="text-[13px] text-[#D4D4D8] leading-snug">
+                <div className="mt-1.5 rounded-xl border border-line bg-card px-3 py-2.5 space-y-2">
+                  <div className="text-[13px] text-text2 leading-snug">
                     {(() => {
                       const pos = Math.max(1, project.queue_position ?? 1);
                       const tot = Math.max(pos, project.queue_total ?? 1);
@@ -963,7 +982,7 @@ export const ClipsGrid: React.FC<Props> = ({
                             setQueueBusy(false);
                           }
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-50 text-[#09090B] font-semibold text-[13px] inline-flex items-center gap-1 transition"
+                        className="px-3 py-1.5 rounded-lg bg-accent/10 hover:bg-accent/15 border border-accent/40 text-accent-strong font-medium text-[13px] inline-flex items-center gap-1 transition-colors"
                       >
                         <Zap className="w-3.5 h-3.5" />
                         Запустить сейчас
@@ -984,7 +1003,7 @@ export const ClipsGrid: React.FC<Props> = ({
                             setQueueBusy(false);
                           }
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-[13px] font-medium text-slate-200 inline-flex items-center gap-1 transition"
+                        className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] font-medium text-text inline-flex items-center gap-1 transition"
                       >
                         <ArrowUpToLine className="w-3.5 h-3.5" />
                         В начало очереди
@@ -994,7 +1013,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       type="button"
                       disabled={queueBusy}
                       onClick={onCancelProject}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] font-medium text-[#D4D4D8] hover:text-[#E57373] inline-flex items-center gap-1 transition"
+                      className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text2 hover:text-danger inline-flex items-center gap-1 transition"
                     >
                       <X className="w-3.5 h-3.5" />
                       Отменить
@@ -1005,10 +1024,10 @@ export const ClipsGrid: React.FC<Props> = ({
 
               <div
                 className={`text-[13px] break-words leading-snug font-mono ${
-                  project.status === "error" || project.status === "failed"
-                    ? "text-[#E57373]"
-                    : "text-slate-300"
-                }`}
+ project.status === "error" || project.status === "failed"
+ ? "text-danger"
+ : "text-text2"
+ }`}
                 title={
                   inlineErrorDuplicatesBanner
                     ? "Ошибка"
@@ -1033,7 +1052,7 @@ export const ClipsGrid: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => void handleCopyErrorReport()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] font-medium text-[#D4D4D8] hover:text-[#E57373] transition"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text2 hover:text-danger transition"
                   >
                     <ClipboardCopy className="w-3.5 h-3.5" />
                     {reportCopied ? "Отчёт скопирован" : "Скопировать отчёт"}
@@ -1045,7 +1064,7 @@ export const ClipsGrid: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onResumeProject(false)}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold flex items-center gap-1.5 transition"
+                    className="px-2.5 py-1.5 rounded-lg bg-accent/10 hover:bg-accent/15 border border-accent/40 text-accent-strong text-[13px] font-medium flex items-center gap-1.5 transition-colors"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
                     Продолжить
@@ -1056,7 +1075,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       if (window.confirm("Начать обработку заново? Текущий прогресс проекта будет сброшен.")) onResumeProject(true);
                     }}
                     title="Начать проект заново с нуля"
-                    className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] font-medium text-slate-200 flex items-center gap-1.5 transition"
+                    className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text flex items-center gap-1.5 transition"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     Начать сначала
@@ -1066,10 +1085,10 @@ export const ClipsGrid: React.FC<Props> = ({
               {showLogs && (
                 <div
                   ref={logBoxRef}
-                  className="mt-1 max-h-28 overflow-y-auto rounded-lg bg-[#09090B] border border-white/[0.07] px-2.5 py-1.5 font-mono text-[12.5px] leading-relaxed text-slate-400 space-y-0.5"
+                  className="mt-1 max-h-28 overflow-y-auto rounded-lg bg-bg0 border border-line px-2.5 py-1.5 font-mono text-[12.5px] leading-relaxed text-text2 space-y-0.5"
                 >
                   {logs.length === 0 ? (
-                    <div className="text-slate-600">Пока нет записей журнала…</div>
+                    <div className="text-text3">Пока нет записей журнала…</div>
                   ) : (
                     logs.map((line, idx) => (
                       <div key={idx} className="whitespace-pre-wrap break-all">
@@ -1081,15 +1100,15 @@ export const ClipsGrid: React.FC<Props> = ({
               )}
 
             {queuedJobs.length >= 1 && (
-              <div className="mt-1.5 rounded-xl border border-white/[0.07] bg-[#09090B] overflow-hidden">
-                <div className="px-3 py-1.5 flex items-center justify-between gap-2 bg-[#11141E]">
+              <div className="mt-1.5 rounded-xl border border-line bg-bg0 overflow-hidden">
+                <div className="px-3 py-1.5 flex items-center justify-between gap-2 bg-bg1">
                   <button
                     type="button"
                     onClick={() => setQueueExpanded((v) => !v)}
-                    className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-200 hover:text-white"
+                    className="flex items-center gap-1.5 text-[13px] font-semibold text-text hover:text-text"
                   >
                     {queueExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                    <Clock className="w-3.5 h-3.5 text-[#D4D4D8]" />
+                    <Clock className="w-3.5 h-3.5 text-text2" />
                     Очередь ({queuedJobs.length})
                   </button>
                   <button
@@ -1104,19 +1123,19 @@ export const ClipsGrid: React.FC<Props> = ({
                         setQueueBusy(false);
                       }
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[12.5px] font-medium text-[#E57373] transition"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card hover:bg-raised border border-line text-[12.5px] font-medium text-danger transition"
                   >
                     <Trash2 className="w-3 h-3" />
                     Очистить очередь
                   </button>
                 </div>
                 {queueExpanded && (
-                  <div className="divide-y divide-[#1A1F2E] max-h-36 overflow-y-auto">
+                  <div className="divide-y divide-card max-h-36 overflow-y-auto">
                     {queuedJobs.map((q) => (
                       <div key={q.id} className="px-3 py-1.5 flex items-center justify-between gap-2 text-[13px]">
                         <div className="min-w-0 flex items-center gap-2">
-                          <span className="font-mono text-[#D4D4D8] shrink-0">#{q.queue_position}</span>
-                          <span className="text-slate-300 truncate" title={q.title}>
+                          <span className="font-mono text-text2 shrink-0">#{q.queue_position}</span>
+                          <span className="text-text2 truncate" title={q.title}>
                             {q.title}
                           </span>
                         </div>
@@ -1134,7 +1153,7 @@ export const ClipsGrid: React.FC<Props> = ({
                             }}
                             title="Запустить сейчас (поставит текущую задачу на паузу)"
                             aria-label="Запустить сейчас"
-                            className="p-1.5 rounded bg-[#18181B] hover:bg-[#222226] text-[#D4D4D8]"
+                            className="p-1.5 rounded bg-card hover:bg-raised text-text2"
                           >
                             <Zap className="w-3.5 h-3.5" />
                           </button>
@@ -1152,7 +1171,7 @@ export const ClipsGrid: React.FC<Props> = ({
                               }}
                               title="В начало очереди"
                               aria-label="В начало очереди"
-                              className="p-1.5 rounded bg-[#18181B] hover:bg-[#222226] text-slate-300"
+                              className="p-1.5 rounded bg-card hover:bg-raised text-text2"
                             >
                               <ArrowUpToLine className="w-3.5 h-3.5" />
                             </button>
@@ -1170,7 +1189,7 @@ export const ClipsGrid: React.FC<Props> = ({
                             }}
                             title="Отменить"
                             aria-label="Отменить задачу в очереди"
-                            className="p-1.5 rounded bg-[#18181B] hover:bg-[#222226] text-[#E57373]"
+                            className="p-1.5 rounded bg-card hover:bg-raised text-danger"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -1188,12 +1207,12 @@ export const ClipsGrid: React.FC<Props> = ({
       {/* Clips Grid */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {clips.some((c) => c.status === "ready") && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#111113] border border-white/[0.07]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-bg1 border border-line">
             <div className="flex items-center gap-2 text-[13px]">
               <button
                 type="button"
                 onClick={onSelectUnpublishedBatch}
-                className="px-2.5 py-1 rounded-lg bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-200 transition"
+                className="px-2.5 py-1 rounded-lg bg-card hover:bg-raised border border-line-strong text-text transition"
               >
                 Выбрать все невыложенные
               </button>
@@ -1201,7 +1220,7 @@ export const ClipsGrid: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={onClearBatchSelect}
-                  className="px-2.5 py-1 rounded-lg bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-400 hover:text-slate-200 transition"
+                  className="px-2.5 py-1 rounded-lg bg-card hover:bg-raised border border-line-strong text-text2 hover:text-text transition"
                 >
                   Снять выбор ({selectedBatchIds.length})
                 </button>
@@ -1211,8 +1230,8 @@ export const ClipsGrid: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onOpenSendToBot}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-[13px] font-semibold text-white transition"
-                title="Сохранить проект в «📂 Мои проекты» Telegram-бота и отправить готовые клипы"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] font-medium text-text transition-colors"
+                title="Сохранить проект в «Мои проекты» Telegram-бота и отправить готовые клипы"
               >
                 <Send className="w-3.5 h-3.5" />
                 Отправить в бота
@@ -1220,7 +1239,7 @@ export const ClipsGrid: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onOpenBatchReels}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-[13px] font-semibold text-white transition"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-raised hover:bg-raised text-[13px] font-semibold text-text transition"
                 title="Запланировать пакетную автозагрузку выбранных или всех готовых клипов в Instagram Reels"
               >
                 <CalendarClock className="w-3.5 h-3.5" />
@@ -1232,13 +1251,13 @@ export const ClipsGrid: React.FC<Props> = ({
           </div>
         )}
         {clips.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 space-y-2">
-            <div className="w-12 h-12 rounded-2xl bg-[#111113] border border-white/[0.07] flex items-center justify-center text-[#F4F4F5]">
+          <div className="h-full flex flex-col items-center justify-center text-center text-text3 space-y-2">
+            <div className="w-12 h-12 rounded-2xl bg-bg1 border border-line flex items-center justify-center text-text">
               <Play className="w-5 h-5" />
             </div>
-            <p className="text-sm font-medium text-slate-300">Здесь появятся клипы</p>
-            <p className="text-[13px] max-w-md text-slate-400">
-              Вставьте ссылку или выберите видеофайл сверху, затем нажмите «Настроить (5 шагов)» и запустите
+            <p className="text-sm font-medium text-text2">Здесь появятся клипы</p>
+            <p className="text-[13px] max-w-md text-text2">
+              Вставьте ссылку или выберите видеофайл сверху, затем нажмите «Создать проект» и запустите
               нарезку. Готовые клипы можно смотреть, редактировать и отправлять в бота.
             </p>
           </div>
@@ -1252,11 +1271,11 @@ export const ClipsGrid: React.FC<Props> = ({
                 <div
                   key={clip.id}
                   onClick={() => onSelectClip(clip)}
-                  className={`group rounded-xl border bg-[#111113] overflow-hidden cursor-pointer transition ${
-                    selected
-                      ? "border-white/[0.16] ring-1 ring-white/25"
-                      : "border-white/[0.07] hover:border-slate-600"
-                  }`}
+                  className={`group rounded-xl border bg-bg1 overflow-hidden cursor-pointer transition ${
+ selected
+ ? "border-accent/60 ring-1 ring-accent/25"
+ : "border-line hover:border-line-strong"
+ }`}
                 >
                   <div
                     onClick={(e) => {
@@ -1265,7 +1284,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         onWatchClip(clip);
                       }
                     }}
-                    className="relative aspect-video bg-[#09090B] overflow-hidden"
+                    className="relative aspect-video bg-bg0 overflow-hidden"
                   >
                     {clip.thumb_path ? (
                       <img
@@ -1274,7 +1293,7 @@ export const ClipsGrid: React.FC<Props> = ({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-[13px] text-slate-500">
+                      <div className="w-full h-full flex items-center justify-center text-[13px] text-text3">
                         {clip.status === "rendering"
                           ? projectStopped
                             ? "Остановлено"
@@ -1289,23 +1308,23 @@ export const ClipsGrid: React.FC<Props> = ({
 
                     {clip.status === "ready" && onWatchClip && (
                       <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-                        <div className="w-11 h-11 rounded-full bg-black/75 border border-white/30 flex items-center justify-center text-white">
+                        <div className="w-11 h-11 rounded-full bg-black/75 border border-line-strong flex items-center justify-center text-text">
                           <Play className="w-5 h-5 fill-current ml-0.5" />
                         </div>
                       </div>
                     )}
 
                     <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                      <span className="px-1.5 py-0.5 rounded bg-black/70 text-[13px] font-semibold text-white">
+                      <span className="px-1.5 py-0.5 rounded bg-black/70 text-[13px] font-semibold text-text">
                         #{clip.index_num + 1}
                       </span>
                       {score != null && (
                         <span
                           title="Оценка отбора по шкале от 0 до 100"
                           aria-label={`Оценка отбора ${score} из 100`}
-                          className="px-1.5 py-0.5 rounded bg-[#FAFAFA] text-[13px] font-bold text-[#09090B] flex items-center gap-0.5 shadow-sm"
+                          className="px-1.5 py-0.5 rounded-md bg-bg0/85 border border-line text-[12px] font-medium text-text flex items-center gap-0.5 tabular-nums"
                         >
-                          <Flame className="w-3 h-3" /> {score}/100
+                          <Flame className="w-3 h-3 text-accent" /> {score}/100
                         </span>
                       )}
                     </div>
@@ -1319,38 +1338,38 @@ export const ClipsGrid: React.FC<Props> = ({
                         }}
                         title="Выбрать клип для автозагрузки в Reels"
                         className={`absolute top-2 right-2 w-6 h-6 rounded-md border flex items-center justify-center transition ${
-                          batchChecked
-                            ? "bg-[#FAFAFA] border-white text-[#09090B]"
-                            : "bg-black/65 border-white/25 text-transparent hover:border-white/70"
-                        }`}
+ batchChecked
+ ? "bg-cta border-white text-cta-ink"
+ : "bg-black/65 border-line-strong text-transparent hover:border-white/70"
+ }`}
                       >
                         <Check className="w-3.5 h-3.5" />
                       </button>
                     )}
 
-                    <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[13px] text-slate-200">
+                    <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[13px] text-text">
                       {Number.isFinite(Number(clip.duration_sec)) ? Number(clip.duration_sec).toFixed(1) : "0.0"} с
                     </span>
                   </div>
 
                   <div className="p-2.5 space-y-2">
-                    <div className="text-[13px] font-medium text-slate-100 line-clamp-2 min-h-[2rem]">
+                    <div className="text-[13px] font-medium text-text line-clamp-2 min-h-[2rem]">
                       {clip.title || `Клип #${clip.index_num + 1}`}
                     </div>
                     {reason && (
-                      <div className="truncate text-xs text-[#A7ACB5]" title={reason}>
+                      <div className="truncate text-xs text-text2" title={reason}>
                         {reason}
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between text-[13px] text-slate-400">
+                    <div className="flex items-center justify-between text-[13px] text-text2">
                       <span
                         className={
                           clip.status === "ready"
-                            ? "text-[#D4D4D8]"
+                            ? "text-text2"
                             : clip.status === "error"
-                            ? "text-[#E57373]"
-                            : "text-[#F4F4F5]"
+                            ? "text-danger"
+                            : "text-text"
                         }
                       >
                         {clip.status === "ready"
@@ -1362,7 +1381,7 @@ export const ClipsGrid: React.FC<Props> = ({
                           : "Рендер…"}
                       </span>
                       {clip.banner_window && (
-                        <span className="flex items-center gap-1 text-[#F4F4F5]">
+                        <span className="flex items-center gap-1 text-text">
                           <Volume2 className="w-3 h-3" />
                           {clip.banner_window[0].toFixed(1)}–{clip.banner_window[1].toFixed(1)} с
                         </span>
@@ -1377,7 +1396,7 @@ export const ClipsGrid: React.FC<Props> = ({
                             : "";
                         return (
                           <span
-                            className="text-[12.5px] px-1.5 py-0.5 rounded bg-[#18181B] text-[#D4D4D8] border border-white/[0.12]"
+                            className="text-[12.5px] px-1.5 py-0.5 rounded bg-card text-text2 border border-line"
                             title={`${last.platforms.join(", ")}${dt ? ` · ${dt.toLocaleString()}` : ""}`}
                           >
                             {last.scheduled_at ? `Reels · ${timeTag}` : "Reels"}
@@ -1387,13 +1406,13 @@ export const ClipsGrid: React.FC<Props> = ({
                     </div>
 
                     {clip.error_text && (
-                      <div className="text-[13px] text-[#E57373] truncate" title={clip.error_text}>
+                      <div className="text-[13px] text-danger leading-snug break-words">
                         {clip.error_text}
                       </div>
                     )}
 
                     {projectStopped && (clip.status === "rendering" || clip.status === "queued") && !clip.error_text && (
-                      <div className="text-[13px] text-[#D4D4D8]">Остановлено вместе с задачей</div>
+                      <div className="text-[13px] text-text2">Остановлено вместе с задачей</div>
                     )}
 
                     <div className="flex items-center gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
@@ -1402,7 +1421,7 @@ export const ClipsGrid: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => onCancelClipRerender(clip.id)}
-                            className="flex-1 py-1.5 px-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] font-medium text-[#D4D4D8] hover:text-[#E57373] flex items-center justify-center gap-1 transition"
+                            className="flex-1 py-1.5 px-2 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text2 hover:text-danger flex items-center justify-center gap-1 transition-colors"
                             title="Отменить перерендер"
                           >
                             <Square className="w-3 h-3 fill-current" />
@@ -1415,7 +1434,7 @@ export const ClipsGrid: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => onWatchClip(clip)}
-                              className="py-1.5 px-2.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-medium flex items-center justify-center gap-1 transition shrink-0"
+                              className="ui-btn !min-h-[32px] !px-3 text-[12.5px] flex-1 bg-raised hover:bg-surface-3 border border-line-strong text-text"
                               title="Показать готовый клип"
                             >
                               <Play className="w-3 h-3 fill-current" />
@@ -1425,7 +1444,7 @@ export const ClipsGrid: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => onEditClip(clip)}
-                            className="flex-1 min-w-[78px] py-1.5 px-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.16] text-[13px] font-medium text-[#F4F4F5] flex items-center justify-center gap-1 transition"
+                            className="ui-btn ui-btn-ghost !min-h-[32px] !px-3 text-[12.5px] flex-1"
                             title="Подрезать клип, поправить слова и оформление"
                           >
                             <Pencil className="w-3 h-3" />
@@ -1433,37 +1452,51 @@ export const ClipsGrid: React.FC<Props> = ({
                           </button>
                         </>
                       )}
-                      <button
-                        type="button"
-                        disabled={!projectStopped && (clip.status === "rendering" || clip.status === "queued")}
-                        onClick={() => onRerenderClip(clip.id)}
-                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-slate-200 flex items-center justify-center gap-1 disabled:opacity-40 transition"
-                        title="Перерендерить с текущими настройками"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${clip.status === "rendering" ? "animate-spin" : ""}`} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!clip.mp4_path}
-                        onClick={() => onRevealClip(clip)}
-                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#252C40] border border-white/[0.07] text-[13px] text-slate-200 disabled:opacity-40"
-                        title="Показать в папке"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!zernioOk || clip.status !== "ready"}
-                        onClick={() => onPublishClip(clip)}
-                        className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#18181B] border border-white/[0.07] text-[13px] text-slate-200 disabled:opacity-35"
-                        title={
-                          zernioOk
-                            ? "Опубликовать или отложить в Instagram Reels"
-                            : "Zernio не настроен (добавьте ключ в Настройках)"
-                        }
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                      </button>
+                      <details className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <summary
+                          className="ui-icon-btn !h-8 !w-8 border border-line bg-card hover:bg-raised"
+                          aria-label="Дополнительные действия"
+                          title="Дополнительные действия"
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </summary>
+                        <div className="absolute right-0 bottom-full mb-1.5 z-20 w-52 rounded-xl border border-line-strong bg-raised p-1.5 ui-popover space-y-0.5">
+                          <button
+                            type="button"
+                            disabled={!projectStopped && (clip.status === "rendering" || clip.status === "queued")}
+                            onClick={() => onRerenderClip(clip.id)}
+                            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-card text-[12.5px] text-text flex items-center gap-2 disabled:opacity-40"
+                            title="Перерендерить с текущими настройками"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 text-text3 ${clip.status === "rendering" ? "animate-spin" : ""}`} />
+                            Перерендерить
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!clip.mp4_path}
+                            onClick={() => onRevealClip(clip)}
+                            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-card text-[12.5px] text-text flex items-center gap-2 disabled:opacity-40"
+                            title="Показать в папке"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5 text-text3" />
+                            Показать в папке
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!zernioOk || clip.status !== "ready"}
+                            onClick={() => onPublishClip(clip)}
+                            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-card text-[12.5px] text-text flex items-center gap-2 disabled:opacity-40"
+                            title={
+                              zernioOk
+                                ? "Опубликовать или отложить в Instagram Reels"
+                                : "Zernio не настроен (добавьте ключ в Настройках)"
+                            }
+                          >
+                            <Send className="w-3.5 h-3.5 text-text3" />
+                            Опубликовать в Reels
+                          </button>
+                        </div>
+                      </details>
                     </div>
                   </div>
                 </div>
