@@ -74,13 +74,13 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
   };
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#0B0B0D] p-3 space-y-2.5">
+    <div className="rounded-xl border border-line bg-bg0 p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="text-[13px] font-medium text-[#F4F4F5]">ИИ: хуки и заголовок</div>
+        <div className="text-[13px] font-medium text-text">ИИ: хуки и заголовок</div>
         <button
           type="button"
           onClick={() => (open ? setOpen(false) : void run())}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] border border-transparent text-[12.5px] font-semibold text-[#09090B] transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent/10 hover:bg-accent/15 border border-accent/40 text-[12.5px] font-medium text-accent-strong transition-colors"
         >
           <Sparkles className="w-3.5 h-3.5" />
           {open ? "Скрыть" : "Сгенерировать"}
@@ -90,7 +90,7 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
       {open && (
         <>
           {loading && (
-            <div className="flex items-center gap-2 text-[13px] text-[#A1A1AA]">
+            <div className="flex items-center gap-2 text-[13px] text-text2">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
               Придумываю хуки и заголовок…
             </div>
@@ -100,13 +100,13 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
             <div className="space-y-2.5">
               {result.hooks.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-[12.5px] text-[#9CA3AF]">Хуки (нажмите, чтобы подставить)</div>
+                  <div className="text-[12.5px] text-text2">Хуки (нажмите, чтобы подставить)</div>
                   {result.hooks.map((hook, i) => (
                     <button
                       key={`${i}-${hook}`}
                       type="button"
                       onClick={() => onPickHook(hook)}
-                      className="w-full text-left px-2.5 py-2 rounded-lg bg-[#111113] hover:bg-[#18181B] border border-white/[0.08] text-[13px] text-[#F4F4F5] transition-colors"
+                      className="w-full text-left px-2.5 py-2 rounded-lg bg-bg1 hover:bg-card border border-line text-[13px] text-text transition-colors"
                     >
                       {hook}
                     </button>
@@ -117,13 +117,13 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
               {result.title && (
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[12.5px] text-[#9CA3AF]">Заголовок</div>
-                    <div className="text-[13px] text-[#F4F4F5] leading-relaxed">{result.title}</div>
+                    <div className="text-[12.5px] text-text2">Заголовок</div>
+                    <div className="text-[13px] text-text leading-relaxed">{result.title}</div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void doCopy("title", result.title)}
-                    className="shrink-0 p-1.5 rounded-md text-[#9CA3AF] hover:text-[#F4F4F5] hover:bg-white/[0.06] transition-colors"
+                    className="shrink-0 p-1.5 rounded-md text-text2 hover:text-text hover:bg-raised transition-colors"
                     title="Скопировать заголовок"
                     aria-label="Скопировать заголовок"
                   >
@@ -135,15 +135,15 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
               {result.description && (
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[12.5px] text-[#9CA3AF]">Описание</div>
-                    <div className="text-[13px] text-[#D4D4D8] leading-relaxed whitespace-pre-line">
+                    <div className="text-[12.5px] text-text2">Описание</div>
+                    <div className="text-[13px] text-text2 leading-relaxed whitespace-pre-line">
                       {result.description}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void doCopy("description", result.description)}
-                    className="shrink-0 p-1.5 rounded-md text-[#9CA3AF] hover:text-[#F4F4F5] hover:bg-white/[0.06] transition-colors"
+                    className="shrink-0 p-1.5 rounded-md text-text2 hover:text-text hover:bg-raised transition-colors"
                     title="Скопировать описание"
                     aria-label="Скопировать описание"
                   >
@@ -155,8 +155,8 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
               {result.hashtags.length > 0 && (
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[12.5px] text-[#9CA3AF]">Хэштеги</div>
-                    <div className="text-[13px] text-[#D4D4D8] leading-relaxed">
+                    <div className="text-[12.5px] text-text2">Хэштеги</div>
+                    <div className="text-[13px] text-text2 leading-relaxed">
                       {result.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ")}
                     </div>
                   </div>
@@ -168,7 +168,7 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
                         result.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ")
                       )
                     }
-                    className="shrink-0 p-1.5 rounded-md text-[#9CA3AF] hover:text-[#F4F4F5] hover:bg-white/[0.06] transition-colors"
+                    className="shrink-0 p-1.5 rounded-md text-text2 hover:text-text hover:bg-raised transition-colors"
                     title="Скопировать хэштеги"
                     aria-label="Скопировать хэштеги"
                   >
@@ -179,9 +179,9 @@ export const AiClipCopyPanel: React.FC<Props> = ({ aiEnabled, transcript, onPick
             </div>
           )}
 
-          {err && <div className="text-[12.5px] text-[#E57373] leading-relaxed">{err}</div>}
+          {err && <div className="text-[12.5px] text-danger leading-relaxed">{err}</div>}
           {result && (
-            <div className="text-[12.5px] text-[#9CA3AF] tabular-nums">
+            <div className="text-[12.5px] text-text2 tabular-nums">
               Осталось {result.remaining} из {result.limit || 12} запросов в час
             </div>
           )}

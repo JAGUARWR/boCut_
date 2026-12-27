@@ -203,7 +203,7 @@ export const RetentionLiveCanvas: React.FC<RetentionLiveCanvasProps> = ({
   return (
     <div
       ref={wrapRef}
-      className={`relative w-full h-full overflow-hidden bg-[#04060C] ${className}`}
+      className={`relative w-full h-full overflow-hidden bg-bg0 ${className}`}
       data-retention-live={target.scene}
     >
       <canvas
@@ -212,7 +212,7 @@ export const RetentionLiveCanvas: React.FC<RetentionLiveCanvasProps> = ({
         aria-label={`Живое превью залипалки: ${target.scene}`}
       />
       {showControls && (
-        <div className="absolute bottom-2 right-2 z-10 flex items-center gap-1 rounded-lg border border-white/10 bg-black/60 p-1 backdrop-blur-sm">
+        <div className="absolute bottom-2 right-2 z-10 flex items-center gap-1 rounded-lg border border-line-strong bg-black/60 p-1 backdrop-blur-sm">
           <button
             type="button"
             data-testid="retention-live-pause"
@@ -223,7 +223,7 @@ export const RetentionLiveCanvas: React.FC<RetentionLiveCanvasProps> = ({
             }}
             title={paused ? "Продолжить" : "Пауза"}
             aria-label={paused ? "Продолжить симуляцию" : "Пауза симуляции"}
-            className="p-1.5 rounded-md text-slate-200 hover:text-white hover:bg-white/10 transition-colors"
+            className="p-1.5 rounded-md text-text hover:text-text hover:bg-raised transition-colors"
           >
             {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
           </button>
@@ -239,7 +239,7 @@ export const RetentionLiveCanvas: React.FC<RetentionLiveCanvasProps> = ({
             }}
             title="Заново"
             aria-label="Запустить симуляцию заново"
-            className="p-1.5 rounded-md text-slate-200 hover:text-white hover:bg-white/10 transition-colors"
+            className="p-1.5 rounded-md text-text hover:text-text hover:bg-raised transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>

@@ -41,7 +41,7 @@ export function HookControls({
   const outlineWidth = Math.max(0, Math.min(8, Math.round(safeNum(get("hook_outline_width", 3), 3))));
   const durationSec = Math.max(1.5, Math.min(10, safeNum(get("hook_duration_sec", 3.5), 3.5)));
   const maxWidthPct = Math.max(50, Math.min(96, Math.round(safeNum(get("hook_max_width_pct", 84), 84))));
-  const uppercase = Boolean(get("hook_uppercase", false));
+  const hookUppercase = Boolean(get("hook_uppercase", false));
   const xPct = Math.max(10, Math.min(90, safeNum(get("hook_x_pct", 50), 50)));
   const yPct = Math.max(8, Math.min(88, safeNum(get("hook_y_pct", 20), 20)));
   const fontOptions = Array.isArray(fonts) && fonts.length > 0 ? fonts : DEFAULT_FONTS;
@@ -49,16 +49,16 @@ export function HookControls({
   return (
     <div
       className={`${
-        compact ? "p-3" : "p-4"
-      } rounded-xl bg-[#09090B] border border-white/[0.08] space-y-3`}
+ compact ? "p-3" : "p-4"
+ } rounded-xl bg-bg0 border border-line space-y-3`}
     >
       <div className="flex items-center justify-between gap-2">
-        <label className="inline-flex items-center gap-2 text-[13px] font-medium text-[#F3F4F6] cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-[13px] font-medium text-text cursor-pointer">
           <input
             type="checkbox"
             checked={enabled}
             onChange={(e) => onChange({ hook_enabled: e.target.checked })}
-            className="rounded accent-[#E4E4E7]"
+            className="rounded accent-cta-hover"
           />
           Авто-хук (текст в начале клипа)
         </label>
@@ -66,7 +66,7 @@ export function HookControls({
           <button
             type="button"
             onClick={() => onChange({ hook_x_pct: 50 })}
-            className="px-2 py-0.5 rounded bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[13px] text-[#9CA3AF] hover:text-[#F3F4F6]"
+            className="px-2 py-0.5 rounded bg-card hover:bg-raised border border-line text-[13px] text-text2 hover:text-text"
           >
             По центру
           </button>
@@ -74,14 +74,14 @@ export function HookControls({
       </div>
 
       {enabled && (
-        <div className="space-y-3 pt-1 border-t border-white/[0.06]">
+        <div className="space-y-3 pt-1 border-t border-line">
           {mode === "wizard" ? (
             <>
-              <p className="text-[13px] text-[#9CA3AF] leading-snug">
+              <p className="text-[13px] text-text2 leading-snug">
                 Локальный алгоритм сам выберет цепляющую фразу из речи в начале каждого клипа. Ниже можно заранее настроить вид и подвигать на превью.
               </p>
               <div>
-                <label className="block text-[13px] text-[#9CA3AF] mb-1">
+                <label className="block text-[13px] text-text2 mb-1">
                   Текст для примера на превью
                 </label>
                 <input
@@ -89,13 +89,13 @@ export function HookControls({
                   value={sampleText ?? ""}
                   onChange={(e) => onSampleTextChange?.(e.target.value)}
                   placeholder="Почему этот момент все пересматривают?"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-white/[0.08] text-[13px] text-[#F3F4F6]"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-bg1 border border-line text-[13px] text-text"
                 />
               </div>
             </>
           ) : (
             <div>
-              <label className="block text-[13px] text-[#9CA3AF] mb-1">
+              <label className="block text-[13px] text-text2 mb-1">
                 Текст хука этого клипа
               </label>
               <input
@@ -103,18 +103,18 @@ export function HookControls({
                 value={hookText}
                 onChange={(e) => onChange({ hook_text: e.target.value, hook_enabled: true })}
                 placeholder="Короткий цепляющий заголовок (3-7 слов)"
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-white/[0.08] text-[13px] text-[#F3F4F6]"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-bg1 border border-line text-[13px] text-text"
               />
             </div>
           )}
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[13px] text-[#9CA3AF] mb-1">Шрифт</label>
+              <label className="block text-[13px] text-text2 mb-1">Шрифт</label>
               <select
                 value={fontName}
                 onChange={(e) => onChange({ hook_font_name: e.target.value })}
-                className="w-full px-2 py-1.5 rounded-lg bg-[#111113] border border-white/[0.08] text-[13px] text-[#F3F4F6]"
+                className="w-full px-2 py-1.5 rounded-lg bg-bg1 border border-line text-[13px] text-text"
               >
                 {fontOptions.map((f) => (
                   <option key={f} value={f}>
@@ -124,7 +124,7 @@ export function HookControls({
               </select>
             </div>
             <div>
-              <label className="block text-[13px] text-[#9CA3AF] mb-1">Стиль плашки</label>
+              <label className="block text-[13px] text-text2 mb-1">Стиль плашки</label>
               <select
                 value={bgStyle}
                 onChange={(e) =>
@@ -132,7 +132,7 @@ export function HookControls({
                     hook_bg_style: e.target.value as StudioConfig["hook_bg_style"],
                   })
                 }
-                className="w-full px-2 py-1.5 rounded-lg bg-[#111113] border border-white/[0.08] text-[13px] text-[#F3F4F6]"
+                className="w-full px-2 py-1.5 rounded-lg bg-bg1 border border-line text-[13px] text-text"
               >
                 <option value="none">Без фона</option>
                 <option value="dark_box">Тёмная</option>
@@ -144,102 +144,107 @@ export function HookControls({
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <div className="flex justify-between text-[13px] text-[#9CA3AF] mb-0.5">
+              <div className="flex justify-between text-[13px] text-text2 mb-0.5">
                 <span>Размер шрифта</span>
-                <span className="tabular-nums text-[#F3F4F6]">{fontSize}px</span>
+                <span className="tabular-nums text-text">{fontSize}px</span>
               </div>
               <input
                 type="range"
+                aria-label="Размер шрифта хука"
                 min={28}
                 max={110}
                 step={2}
                 value={fontSize}
                 onChange={(e) => onChange({ hook_font_size: Number(e.target.value) })}
-                className="w-full accent-[#F3F4F6]"
+                className="w-full accent-text"
               />
             </div>
             <div>
-              <div className="flex justify-between text-[13px] text-[#9CA3AF] mb-0.5">
+              <div className="flex justify-between text-[13px] text-text2 mb-0.5">
                 <span>Длительность</span>
-                <span className="tabular-nums text-[#F3F4F6]">{durationSec.toFixed(1)} сек</span>
+                <span className="tabular-nums text-text">{durationSec.toFixed(1)} сек</span>
               </div>
               <input
                 type="range"
+                aria-label="Длительность показа хука"
                 min={1.5}
                 max={10}
                 step={0.5}
                 value={durationSec}
                 onChange={(e) => onChange({ hook_duration_sec: Number(e.target.value) })}
-                className="w-full accent-[#F3F4F6]"
+                className="w-full accent-text"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <div className="flex justify-between text-[13px] text-[#9CA3AF] mb-0.5">
+              <div className="flex justify-between text-[13px] text-text2 mb-0.5">
                 <span>Прозрачность плашки</span>
-                <span className="tabular-nums text-[#F3F4F6]">{Math.round(bgOpacity * 100)}%</span>
+                <span className="tabular-nums text-text">{Math.round(bgOpacity * 100)}%</span>
               </div>
               <input
                 type="range"
+                aria-label="Прозрачность плашки хука"
                 min={0}
                 max={1}
                 step={0.05}
                 value={bgOpacity}
                 onChange={(e) => onChange({ hook_bg_opacity: Number(e.target.value) })}
-                className="w-full accent-[#F3F4F6]"
+                className="w-full accent-text"
               />
             </div>
             <div>
-              <div className="flex justify-between text-[13px] text-[#9CA3AF] mb-0.5">
+              <div className="flex justify-between text-[13px] text-text2 mb-0.5">
                 <span>Обводка</span>
-                <span className="tabular-nums text-[#F3F4F6]">{outlineWidth}px</span>
+                <span className="tabular-nums text-text">{outlineWidth}px</span>
               </div>
               <input
                 type="range"
+                aria-label="Обводка текста хука"
                 min={0}
                 max={8}
                 step={1}
                 value={outlineWidth}
                 onChange={(e) => onChange({ hook_outline_width: Number(e.target.value) })}
-                className="w-full accent-[#F3F4F6]"
+                className="w-full accent-text"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <div className="flex justify-between text-[13px] text-[#9CA3AF] mb-0.5">
+              <div className="flex justify-between text-[13px] text-text2 mb-0.5">
                 <span>Ширина блока</span>
-                <span className="tabular-nums text-[#F3F4F6]">{maxWidthPct}%</span>
+                <span className="tabular-nums text-text">{maxWidthPct}%</span>
               </div>
               <input
                 type="range"
+                aria-label="Ширина блока хука"
                 min={50}
                 max={96}
                 step={2}
                 value={maxWidthPct}
                 onChange={(e) => onChange({ hook_max_width_pct: Number(e.target.value) })}
-                className="w-full accent-[#F3F4F6]"
+                className="w-full accent-text"
               />
             </div>
             <div className="flex items-center justify-between gap-2 pt-2">
-              <label className="inline-flex items-center gap-1.5 text-[13px] text-[#D1D5DB] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-[13px] text-text2 cursor-pointer">
                 <input
                   type="color"
                   value={textColor}
                   onChange={(e) => onChange({ hook_text_color: e.target.value })}
-                  className="w-6 h-5 rounded bg-transparent border border-white/[0.1] cursor-pointer"
+                  className="w-6 h-5 rounded bg-transparent border border-line-strong cursor-pointer"
                 />
                 Цвет
               </label>
-              <label className="inline-flex items-center gap-1.5 text-[13px] text-[#D1D5DB] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-[13px] text-text2 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={uppercase}
+                  checked={hookUppercase}
                   onChange={(e) => onChange({ hook_uppercase: e.target.checked })}
-                  className="rounded accent-[#E4E4E7]"
+                  className="rounded accent-cta-hover"
                 />
                 КАПС
               </label>
@@ -248,33 +253,35 @@ export function HookControls({
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <div className="flex justify-between text-[13px] text-[#9CA3AF] mb-0.5">
+              <div className="flex justify-between text-[13px] text-text2 mb-0.5">
                 <span>Позиция X</span>
-                <span className="tabular-nums text-[#F3F4F6]">{Math.round(xPct)}%</span>
+                <span className="tabular-nums text-text">{Math.round(xPct)}%</span>
               </div>
               <input
                 type="range"
+                aria-label="Позиция хука по горизонтали"
                 min={10}
                 max={90}
                 step={1}
                 value={Math.round(xPct)}
                 onChange={(e) => onChange({ hook_x_pct: Number(e.target.value) })}
-                className="w-full accent-[#F3F4F6]"
+                className="w-full accent-text"
               />
             </div>
             <div>
-              <div className="flex justify-between text-[13px] text-[#9CA3AF] mb-0.5">
+              <div className="flex justify-between text-[13px] text-text2 mb-0.5">
                 <span>Позиция Y</span>
-                <span className="tabular-nums text-[#F3F4F6]">{Math.round(yPct)}%</span>
+                <span className="tabular-nums text-text">{Math.round(yPct)}%</span>
               </div>
               <input
                 type="range"
+                aria-label="Позиция хука по вертикали"
                 min={8}
                 max={88}
                 step={1}
                 value={Math.round(yPct)}
                 onChange={(e) => onChange({ hook_y_pct: Number(e.target.value) })}
-                className="w-full accent-[#F3F4F6]"
+                className="w-full accent-text"
               />
             </div>
           </div>

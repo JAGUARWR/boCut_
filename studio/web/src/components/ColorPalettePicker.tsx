@@ -58,8 +58,8 @@ export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hi
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] text-[#A1A1AA]">{label}</span>
-        <span className="text-[12.5px] text-[#9CA3AF] tabular-nums">{value || "—"}</span>
+        <span className="text-[13px] text-text2">{label}</span>
+        <span className="text-[12.5px] text-text2 tabular-nums">{value || "—"}</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
@@ -73,8 +73,8 @@ export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hi
               aria-label={`${label}: ${preset.name}`}
               onClick={() => apply(preset.hex)}
               className={`relative w-7 h-7 rounded-lg border transition-colors ${
-                active ? "border-white/70" : "border-white/[0.14] hover:border-white/[0.35]"
-              }`}
+ active ? "border-white/70" : "border-line-strong hover:border-line-strong"
+ }`}
               style={{ backgroundColor: preset.hex }}
             >
               {active && (
@@ -93,7 +93,7 @@ export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hi
           type="color"
           value={normalizeHex(value) || "#FFFFFF"}
           onChange={(e) => apply(e.target.value)}
-          className="w-8 h-8 rounded-lg bg-transparent border border-white/[0.12] cursor-pointer"
+          className="w-8 h-8 rounded-lg bg-transparent border border-line cursor-pointer"
           aria-label={`${label}: выбрать свой цвет`}
         />
         <input
@@ -136,11 +136,11 @@ export const ColorPalettePicker: React.FC<Props> = ({ label, value, onChange, hi
           }}
           aria-invalid={invalid}
           placeholder="#RRGGBB"
-          className={`w-28 bg-[#09090B] border rounded-lg px-2.5 py-1.5 text-[12.5px] text-[#F4F4F5] tabular-nums ${
-            invalid ? "border-[#E57373]/70" : "border-white/[0.12] focus:border-[#FAFAFA]"
-          }`}
+          className={`w-28 bg-bg0 border rounded-lg px-2.5 py-1.5 text-[12.5px] text-text tabular-nums ${
+ invalid ? "border-danger/70" : "border-line focus:border-cta"
+ }`}
         />
-        {hint && <span className="text-[12.5px] text-[#9CA3AF]">{hint}</span>}
+        {hint && <span className="text-[12.5px] text-text2">{hint}</span>}
       </div>
     </div>
   );

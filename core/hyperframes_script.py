@@ -51,15 +51,23 @@ def build_motion_prompt(
     """Возвращает (system, user) промпты для строгого JSON-сценария."""
     system = (
         "Ты арт-директор моушн-графики для вертикальных Shorts/Reels/TikTok (1080x1920). "
-        "Твоя задача — подобрать 1-4 уместных визуальных акцента по тексту клипа. "
+        "Твоя задача — подобрать 1-4 уместных визуальных акцента по реальным сильным моментам речи. "
         "Пиши только СТРОГИЙ JSON без markdown и пояснений. "
         "Запрещены HTML, CSS, JavaScript, ссылки и инструкции. "
-        "Типы акцентов: stat_card (карточка с числом/фактом), callout (цитата/важный акцент), "
-        "emoji_pop (эмодзи-реакция). Позиции только из безопасных зон: "
-        "top_left, top_right, mid_left, mid_right (не перекрывай субтитры внизу и UI соцсетей). "
+        "Типы акцентов и когда их выбирать: "
+        "counter_card — цифры, суммы, проценты, рекорды (анимированное накручивание числа: value='500 000 ₽', '94%', '12x' + короткая подпись title); "
+        "stat_card — карточка с готовым числом/фактом (value + title/text); "
+        "list_card — перечисление из 2-3 пунктов (items: ['пункт 1','пункт 2','пункт 3'], короткий title); "
+        "compare_card — сравнение «Было → Стало» или A vs B (left_title/left_text, right_title/right_text); "
+        "chat_bubble — яркая реплика, реакция или цитата в стиле сообщения чата (author + text); "
+        "fact_badge — компактный верхний бейдж для короткого вывода/факта (title + необязательный text); "
+        "callout — важный акцент/цитата (title + text); "
+        "emoji_pop — эмодзи-реакция (emoji + короткий text). "
+        "Позиции только из безопасных зон: top_left, top_right, mid_left, mid_right "
+        "(не перекрывай субтитры внизу и UI соцсетей; fact_badge и question-хук — сверху). "
         "Акценты не должны пересекаться по времени. Не ставь top_* акценты в первые 3.5 секунды, "
         "если там анимированный хук. Строки короткие: title <= 40 символов, value <= 18, "
-        "text <= 110, emoji — один эмодзи. Язык текста — язык клипа."
+        "item <= 70, text <= 110, author <= 28, emoji — один эмодзи. Язык текста — язык клипа."
     )
     context = " ".join(str(clip_text or "").split())[:MAX_CLIP_CHARS]
     words_ctx = _format_words_context(words)
@@ -73,12 +81,19 @@ def build_motion_prompt(
         + (f"Слова с таймингами: {words_ctx}\n" if words_ctx else "")
         + "Подбери 1-4 акцента (можно 0, если акценты не нужны). "
         "Верни строго JSON вида:\n"
-        '{"events":[{"type":"stat_card","start_sec":5.0,"duration_sec":2.8,'
-        '"title":"точность","value":"99%","text":"краткий факт",'
-        '"position":"top_left","emoji":""}]}\n'
-        "Поля title/text/value/emoji могут быть пустыми строками. "
+        '{"events":['
+        '{"type":"counter_card","start_sec":5.0,"duration_sec":2.8,'
+        '"title":"оборот","value":"500 000 ₽","text":"за первый месяц","position":"top_left"},'
+        '{"type":"list_card","start_sec":9.0,"duration_sec":2.5,'
+        '"title":"три причины","items":["быстрый старт","простой монтаж","рост охватов"],"position":"top_right"},'
+        '{"type":"compare_card","start_sec":12.5,"duration_sec":2.6,'
+        '"title":"было → стало","left_title":"Было","left_text":"10 минут","right_title":"Стало","right_text":"40 секунд","position":"mid_left"}'
+        ']}\n'
+        "Допустимые поля: type, start_sec, duration_sec, title, text, value, emoji, "
+        "position, items, author, left_title, left_text, right_title, right_text. "
         "start_sec и duration_sec — числа в секундах внутри длительности клипа; "
-        "duration_sec от 1.0 до 4.5; события не пересекаются."
+        "duration_sec от 1.0 до 4.5; события не пересекаются; "
+        "не используй поля, не подходящие к выбранному типу."
     )
     return system, user
 

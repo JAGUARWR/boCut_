@@ -9,9 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from core import hardware, paths, retention_bg, time_range
-from core.hyperframes_templates import normalize_style_id
+from core.hyperframes_sfx import normalize_sfx_volume
+from core.hyperframes_templates import normalize_hook_style, normalize_style_id
 from core.pipeline import JobConfig
-from core.processor import MAX_MUSIC_CLIP_DURATION, BannerSettings, SplitSettings
+from core.processor import (
+    MAX_MUSIC_CLIP_DURATION,
+    BannerSettings,
+    SplitSettings,
+    normalize_screen_region,
+)
 from utils import env_file
 
 _UNIQUIFY_MODES = ("off", "light", "light_no_zoom")
@@ -55,6 +61,7 @@ def default_studio_config() -> dict:
         "cam_pct": 35,
         "webcam_region": [0.69, 0.66, 0.30, 0.33],
         "webcam_locked": False,
+        "screen_region": None,              # [x,y,w,h] 0..1 фокус нижнего экрана; None = авто-центр
         "separator": False,
         "sep_color": "white",
         "retention_enabled": False,         # False = залипалка выключена явно
@@ -141,9 +148,12 @@ def default_studio_config() -> dict:
         "hook_uppercase": False,
         "hf_enabled": True,
         "hf_subtitle_style": "pop",         # pop | neon | plate
+        "hf_hook_style": "punch",           # punch | question | quote
         "hf_ai_overlays": False,            # AI-плашки через Gemini Flash (core.ai)
-        "hf_progress_bar": False,           # тонкий прогресс-бар удержания
+        "hf_progress_bar": False,           # тонкий прогресс-бар удержания у верхней кромки
         "hf_overlay_events": None,          # список AI-плашек per-clip overrides
+        "hf_sfx_enabled": True,             # мягкие авто-SFX на хук и плашки
+        "hf_sfx_volume": 0.20,              # 0.0..0.60, 0.20 — комфортный фон
     }
 
 
@@ -410,6 +420,11 @@ def _normalize_config_types(cfg: dict, *, explicit_retention_enabled: bool | Non
     cfg["music_volume"] = max(0.05, min(1.0, float(vol if vol is not None else 0.25)))
     cfg["music_fade_out"] = bool(_as_bool(cfg.get("music_fade_out"), True))
     cfg["hf_subtitle_style"] = normalize_style_id(cfg.get("hf_subtitle_style"))
+    cfg["hf_hook_style"] = normalize_hook_style(cfg.get("hf_hook_style"))
+    cfg["hf_sfx_enabled"] = bool(_as_bool(cfg.get("hf_sfx_enabled"), True))
+    cfg["hf_sfx_volume"] = normalize_sfx_volume(cfg.get("hf_sfx_volume"), 0.20)
+    norm_screen = normalize_screen_region(cfg.get("screen_region"))
+    cfg["screen_region"] = list(norm_screen) if norm_screen is not None else None
     raw_hf_events = cfg.get("hf_overlay_events")
     if isinstance(raw_hf_events, list):
         cfg["hf_overlay_events"] = [
@@ -452,6 +467,7 @@ def merge_studio_config(base: dict | None, overrides: dict | None = None) -> dic
                     "overlay_end",
                     "music_file",
                     "hf_overlay_events",
+                    "screen_region",
                 )
                 or k in RETENTION_KEYS
             ):
@@ -811,6 +827,12 @@ def build_job_config(
         hook_uppercase=bool(cfg.get("hook_uppercase", False)),
         source_mode=pipeline_source_mode,
         split=split_settings,
+        screen_region=(
+            tuple(cfg["screen_region"])
+            if isinstance(cfg.get("screen_region"), (list, tuple))
+            and len(cfg.get("screen_region")) == 4
+            else None
+        ),
         auto_detect_webcam=(
             not is_movies
             and crop_mode_raw in ("split", "webcam_retention", "webcam_blur")
@@ -847,8 +869,11 @@ def build_job_config(
         music_fade_out=music_fade_out,
         hf_enabled=_as_bool(cfg.get("hf_enabled"), True),
         hf_subtitle_style=normalize_style_id(cfg.get("hf_subtitle_style")),
+        hf_hook_style=normalize_hook_style(cfg.get("hf_hook_style")),
         hf_ai_overlays=_as_bool(cfg.get("hf_ai_overlays"), False),
         hf_progress_bar=_as_bool(cfg.get("hf_progress_bar"), False),
+        hf_sfx_enabled=bool(_as_bool(cfg.get("hf_sfx_enabled"), True)),
+        hf_sfx_volume=normalize_sfx_volume(cfg.get("hf_sfx_volume"), 0.20),
         hf_overlay_events=(
             cfg.get("hf_overlay_events")
             if isinstance(cfg.get("hf_overlay_events"), list)

@@ -282,7 +282,7 @@ export const BatchReelsModal: React.FC<Props> = ({
           const summary =
             nextJob.status === "cancelled"
               ? `⏹ Остановлено: запланировано ${nextJob.done} из ${nextJob.total}`
-              : `✅ Автозагрузка Reels завершена: ${nextJob.done} запланировано, ${nextJob.skipped} пропущено, ${nextJob.failed} с ошибкой`;
+              : `Автозагрузка Reels завершена: ${nextJob.done} запланировано, ${nextJob.skipped} пропущено, ${nextJob.failed} с ошибкой`;
           onUpdated(summary);
         }
       } catch {
@@ -344,7 +344,7 @@ export const BatchReelsModal: React.FC<Props> = ({
       setJob(created);
       if (created.status !== "running") {
         onUpdated(
-          `✅ Завершено: ${created.done} запланировано, ${created.skipped} пропущено, ${created.failed} с ошибкой`
+          `Завершено: ${created.done} запланировано, ${created.skipped} пропущено, ${created.failed} с ошибкой`
         );
       }
     } catch (e) {
@@ -371,17 +371,17 @@ export const BatchReelsModal: React.FC<Props> = ({
   const jobItemMap = new Map((job?.items || []).map((it) => [it.clip_id, it]));
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80  flex items-center justify-center p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Расписание публикаций" className="w-full max-w-4xl rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col max-h-[calc(var(--ui-vh)-32px)] overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Расписание публикаций" className="w-full max-w-4xl rounded-2xl border border-line-strong bg-bg1 shadow-none flex flex-col max-h-[calc(var(--ui-vh)-32px)] overflow-hidden modal-surface">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-white/[0.07] flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-line flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <CalendarClock className="w-5 h-5 text-[#F4F4F5]" />
+            <CalendarClock className="w-5 h-5 text-text" />
             <div>
-              <h2 className="text-sm font-semibold text-white">
+              <h2 className="text-sm font-semibold text-text">
                 Расписание публикаций в Instagram Reels
               </h2>
-              <p className="text-[13px] text-slate-400">
+              <p className="text-[13px] text-text2">
                 Выберите аккаунт, порядок клипов и время публикации.
               </p>
             </div>
@@ -391,7 +391,7 @@ export const BatchReelsModal: React.FC<Props> = ({
             disabled={submitting}
             onClick={onClose}
             aria-label="Закрыть"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333] transition"
+            className="p-1.5 rounded-lg text-text2 hover:text-text hover:bg-raised transition"
           >
             <X className="w-4 h-4" />
           </button>
@@ -399,16 +399,16 @@ export const BatchReelsModal: React.FC<Props> = ({
 
         <div className="p-5 space-y-4 overflow-y-auto">
           {/* Account section */}
-          <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-2">
+          <div className="rounded-xl bg-bg0 border border-line p-3.5 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-slate-300">
+              <span className="text-[13px] font-medium text-text2">
                 Аккаунт Instagram Reels в Zernio
               </span>
               <button
                 type="button"
                 disabled={loadingAccs || Boolean(job)}
                 onClick={() => loadAccounts(true)}
-                className="flex items-center gap-1 text-[13px] text-slate-400 hover:text-slate-200 transition disabled:opacity-50"
+                className="flex items-center gap-1 text-[13px] text-text2 hover:text-text transition disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${loadingAccs ? "animate-spin" : ""}`} />
                 Обновить
@@ -417,11 +417,11 @@ export const BatchReelsModal: React.FC<Props> = ({
 
             {accounts.length > 0 ? (
               accounts.length === 1 ? (
-                <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#18181B] border border-white/[0.12] text-[13px] text-[#D4D4D8]">
+                <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-card border border-line text-[13px] text-text2">
                   <span className="font-semibold">
-                    📸 @{accounts[0].username || accounts[0].display_name}
+                    @{accounts[0].username || accounts[0].display_name}
                   </span>
-                  <span className="flex items-center gap-1 text-[13px] text-[#D4D4D8]">
+                  <span className="flex items-center gap-1 text-[13px] text-text2">
                     <CheckCircle2 className="w-3.5 h-3.5" /> Подключён
                   </span>
                 </div>
@@ -430,7 +430,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                   disabled={Boolean(job)}
                   value={accountId}
                   onChange={(e) => setAccountId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#111113] border border-[#2A3045] text-[13px] text-slate-100 outline-none"
+                  className="w-full px-3 py-2 rounded-lg bg-bg1 border border-line-strong text-[13px] text-text outline-none"
                 >
                   {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -440,7 +440,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                 </select>
               )
             ) : (
-              <div className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-[#18181B] border border-white/[0.12] text-[13px] text-[#D4D4D8]">
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-card border border-line text-[13px] text-text2">
                 <span>
                   {accountsErr || "Instagram-аккаунт не подключён в Zernio. Добавьте ZERNIO_API_KEY в Настройках."}
                 </span>
@@ -450,7 +450,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                     onClose();
                     onOpenSettings();
                   }}
-                  className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#18181B] border border-white/[0.12] text-[13px] font-medium text-[#D4D4D8] transition"
+                  className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-card hover:bg-card border border-line text-[13px] font-medium text-text2 transition"
                 >
                   <Settings className="w-3.5 h-3.5" />
                   Открыть настройки Zernio
@@ -463,18 +463,18 @@ export const BatchReelsModal: React.FC<Props> = ({
           {!job && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {/* Timing strategy */}
-              <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-3">
+              <div className="rounded-xl bg-bg0 border border-line p-3.5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-semibold text-slate-200">Режим расписания</span>
-                  <div className="inline-flex rounded-lg bg-[#111113] p-0.5 border border-white/[0.07]">
+                  <span className="text-[13px] font-semibold text-text">Режим расписания</span>
+                  <div className="inline-flex rounded-lg bg-bg1 p-0.5 border border-line">
                     <button
                       type="button"
                       onClick={() => setMode("interval")}
                       className={`px-2.5 py-1 rounded-md text-[13px] font-medium transition ${
-                        mode === "interval"
-                          ? "bg-[#FAFAFA] text-[#09090B]"
-                          : "text-slate-400 hover:text-slate-200"
-                      }`}
+ mode === "interval"
+ ? "bg-cta text-cta-ink"
+ : "text-text2 hover:text-text"
+ }`}
                     >
                       По интервалу
                     </button>
@@ -482,10 +482,10 @@ export const BatchReelsModal: React.FC<Props> = ({
                       type="button"
                       onClick={() => setMode("spread_days")}
                       className={`px-2.5 py-1 rounded-md text-[13px] font-medium transition ${
-                        mode === "spread_days"
-                          ? "bg-[#FAFAFA] text-[#09090B]"
-                          : "text-slate-400 hover:text-slate-200"
-                      }`}
+ mode === "spread_days"
+ ? "bg-cta text-cta-ink"
+ : "text-text2 hover:text-text"
+ }`}
                     >
                       Раскидать на дни
                     </button>
@@ -508,10 +508,10 @@ export const BatchReelsModal: React.FC<Props> = ({
                             setMaxHours(p.max);
                           }}
                           className={`px-2.5 py-1 rounded-lg text-[13px] border transition ${
-                            minHours === p.min && maxHours === p.max
-                              ? "bg-[#222226] border-white/[0.16] text-[#F4F4F5]"
-                              : "bg-[#111113] border-[#262B3D] text-slate-300 hover:bg-[#1E2333]"
-                          }`}
+ minHours === p.min && maxHours === p.max
+ ? "bg-raised border-line-strong text-text"
+ : "bg-bg1 border-raised text-text2 hover:bg-raised"
+ }`}
                         >
                           {p.label}
                         </button>
@@ -519,25 +519,25 @@ export const BatchReelsModal: React.FC<Props> = ({
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="text-[13px] text-slate-400 block mb-1">От (часов)</label>
+                        <label className="text-[13px] text-text2 block mb-1">От (часов)</label>
                         <input
                           type="number"
                           min={0.5}
                           step={0.5}
                           value={minHours}
                           onChange={(e) => setMinHours(Number(e.target.value))}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-[#262B3D] text-[13px] text-slate-100 outline-none"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-bg1 border border-raised text-[13px] text-text outline-none"
                         />
                       </div>
                       <div>
-                        <label className="text-[13px] text-slate-400 block mb-1">До (часов)</label>
+                        <label className="text-[13px] text-text2 block mb-1">До (часов)</label>
                         <input
                           type="number"
                           min={0.5}
                           step={0.5}
                           value={maxHours}
                           onChange={(e) => setMaxHours(Number(e.target.value))}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-[#262B3D] text-[13px] text-slate-100 outline-none"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-bg1 border border-raised text-[13px] text-text outline-none"
                         />
                       </div>
                     </div>
@@ -545,7 +545,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                 ) : (
                   <div className="space-y-2">
                     <div>
-                      <label className="text-[13px] text-slate-400 block mb-1">
+                      <label className="text-[13px] text-text2 block mb-1">
                         Количество дней
                       </label>
                       <input
@@ -554,37 +554,37 @@ export const BatchReelsModal: React.FC<Props> = ({
                         max={60}
                         value={days}
                         onChange={(e) => setDays(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-[#262B3D] text-[13px] text-slate-100 outline-none"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-bg1 border border-raised text-[13px] text-text outline-none"
                       />
                     </div>
-                    <p className="text-[13px] text-[#F4F4F5]">
+                    <p className="text-[13px] text-text">
                       ≈ {avgPerDay} постов в день ({rows.length} клипов на {days} дн.)
                     </p>
                   </div>
                 )}
 
-                <div className="space-y-1.5 pt-1 border-t border-[#1F2433]">
+                <div className="space-y-1.5 pt-1 border-t border-raised">
                   <div className="flex items-center justify-between">
-                    <label className="text-[13px] text-slate-400">Начать с</label>
+                    <label className="text-[13px] text-text2">Начать с</label>
                     <div className="flex gap-1">
                       <button
                         type="button"
                         onClick={() => setStartInput(presetStartMinutes(30))}
-                        className="px-2 py-0.5 rounded bg-[#111113] border border-[#262B3D] text-[12.5px] text-slate-300 hover:text-white"
+                        className="px-2 py-0.5 rounded bg-bg1 border border-raised text-[12.5px] text-text2 hover:text-text"
                       >
                         +30 мин
                       </button>
                       <button
                         type="button"
                         onClick={() => setStartInput(presetDayHour(0, 18))}
-                        className="px-2 py-0.5 rounded bg-[#111113] border border-[#262B3D] text-[12.5px] text-slate-300 hover:text-white"
+                        className="px-2 py-0.5 rounded bg-bg1 border border-raised text-[12.5px] text-text2 hover:text-text"
                       >
                         Сегодня 18:00
                       </button>
                       <button
                         type="button"
                         onClick={() => setStartInput(presetDayHour(1, 10))}
-                        className="px-2 py-0.5 rounded bg-[#111113] border border-[#262B3D] text-[12.5px] text-slate-300 hover:text-white"
+                        className="px-2 py-0.5 rounded bg-bg1 border border-raised text-[12.5px] text-text2 hover:text-text"
                       >
                         Завтра 10:00
                       </button>
@@ -594,14 +594,14 @@ export const BatchReelsModal: React.FC<Props> = ({
                     type="datetime-local"
                     value={startInput}
                     onChange={(e) => setStartInput(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-[#262B3D] text-[13px] text-slate-100 outline-none"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-bg1 border border-raised text-[13px] text-text outline-none"
                   />
-                  <label className="flex items-center gap-2 text-[13px] text-slate-300 pt-1 cursor-pointer">
+                  <label className="flex items-center gap-2 text-[13px] text-text2 pt-1 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={activeHoursEnabled}
                       onChange={(e) => setActiveHoursEnabled(e.target.checked)}
-                      className="rounded border-slate-600 accent-[#E4E4E7]"
+                      className="rounded border-line-strong accent-cta-hover"
                     />
                     Не публиковать ночью (09:00–23:00)
                   </label>
@@ -609,8 +609,8 @@ export const BatchReelsModal: React.FC<Props> = ({
               </div>
 
               {/* Captions & options */}
-              <div className="rounded-xl bg-[#09090B] border border-white/[0.07] p-3.5 space-y-3">
-                <span className="text-[13px] font-semibold text-slate-200 block">
+              <div className="rounded-xl bg-bg0 border border-line p-3.5 space-y-3">
+                <span className="text-[13px] font-semibold text-text block">
                   Подписи для Reels
                 </span>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -618,10 +618,10 @@ export const BatchReelsModal: React.FC<Props> = ({
                     type="button"
                     onClick={() => setCaptionMode("template")}
                     className={`px-2 py-1.5 rounded-lg text-[13px] border transition ${
-                      captionMode === "template"
-                        ? "bg-[#222226] border-white/[0.16] text-[#F4F4F5]"
-                        : "bg-[#111113] border-[#262B3D] text-slate-400"
-                    }`}
+ captionMode === "template"
+ ? "bg-raised border-line-strong text-text"
+ : "bg-bg1 border-raised text-text2"
+ }`}
                   >
                     Заголовок + теги
                   </button>
@@ -629,17 +629,17 @@ export const BatchReelsModal: React.FC<Props> = ({
                     type="button"
                     onClick={() => setCaptionMode("title")}
                     className={`px-2 py-1.5 rounded-lg text-[13px] border transition ${
-                      captionMode === "title"
-                        ? "bg-[#222226] border-white/[0.16] text-[#F4F4F5]"
-                        : "bg-[#111113] border-[#262B3D] text-slate-400"
-                    }`}
+ captionMode === "title"
+ ? "bg-raised border-line-strong text-text"
+ : "bg-bg1 border-raised text-text2"
+ }`}
                   >
                     Только заголовок
                   </button>
                 </div>
 
                 <div>
-                  <label className="text-[13px] text-slate-400 block mb-1">
+                  <label className="text-[13px] text-text2 block mb-1">
                     Шаблон хэштегов
                   </label>
                   <input
@@ -647,16 +647,16 @@ export const BatchReelsModal: React.FC<Props> = ({
                     value={hashtagsTemplate}
                     onChange={(e) => setHashtagsTemplate(e.target.value)}
                     placeholder="#reels #тренды #видео"
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#111113] border border-[#262B3D] text-[13px] text-slate-100 outline-none"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-bg1 border border-raised text-[13px] text-text outline-none"
                   />
                 </div>
 
-                <label className="flex items-center gap-2 text-[13px] text-slate-300 pt-1 cursor-pointer">
+                <label className="flex items-center gap-2 text-[13px] text-text2 pt-1 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={skipAlready}
                     onChange={(e) => setSkipAlready(e.target.checked)}
-                    className="rounded border-slate-600 accent-emerald-500"
+                    className="rounded border-line-strong accent-success"
                   />
                   Пропускать уже запланированные в Reels
                 </label>
@@ -665,7 +665,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                   type="button"
                   disabled={previewLoading}
                   onClick={() => refreshSchedule()}
-                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-[13px] font-medium bg-[#1A1E2B] hover:bg-[#242B3E] border border-[#2D354C] text-slate-200 transition"
+                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-[13px] font-medium bg-card hover:bg-raised border border-line-strong text-text transition"
                 >
                   {previewLoading ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -680,22 +680,22 @@ export const BatchReelsModal: React.FC<Props> = ({
 
           {/* Progress banner during/after run */}
           {job && (
-            <div className="rounded-xl bg-[#09090B] border border-[#2A3045] p-3.5 space-y-2">
+            <div className="rounded-xl bg-bg0 border border-line-strong p-3.5 space-y-2">
               <div className="flex items-center justify-between text-[13px]">
-                <span className="font-semibold text-white">
+                <span className="font-semibold text-text">
                   {job.status === "running"
                     ? `Отправка в Zernio… (${processedCount} / ${job.total})`
                     : job.status === "cancelled"
                     ? `Остановлено (${processedCount} / ${job.total})`
                     : `Готово (${job.done} запланировано, ${job.skipped} пропущено, ${job.failed} с ошибкой)`}
                 </span>
-                <span className="text-slate-400">{progressPct}%</span>
+                <span className="text-text2">{progressPct}%</span>
               </div>
-              <div className="w-full h-2 rounded-full bg-[#1C2130] overflow-hidden">
+              <div className="w-full h-2 rounded-full bg-card overflow-hidden">
                 <div
-                  className={`h-full transition-all duration-300 ${
-                    job.failed > 0 ? "bg-[#18181B]" : "bg-[#18181B]"
-                  }`}
+                  className={`h-full transition-colors duration-300 ${
+ job.failed > 0 ? "bg-card" : "bg-card"
+ }`}
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
@@ -703,12 +703,12 @@ export const BatchReelsModal: React.FC<Props> = ({
           )}
 
           {/* Schedule preview / status table */}
-          <div className="rounded-xl border border-white/[0.07] bg-[#09090B] overflow-hidden">
-            <div className="px-3.5 py-2 border-b border-white/[0.07] flex items-center justify-between text-[13px] text-slate-400">
+          <div className="rounded-xl border border-line bg-bg0 overflow-hidden">
+            <div className="px-3.5 py-2 border-b border-line flex items-center justify-between text-[13px] text-text2">
               <span>Очередь публикации ({rows.length} клипов)</span>
               <span>Время можно поправить вручную в любой строке</span>
             </div>
-            <div className="max-h-64 overflow-y-auto divide-y divide-[#1D2230]">
+            <div className="max-h-64 overflow-y-auto divide-y divide-raised">
               {rows.map((row, idx) => {
                 const clip = clipMap.get(row.clip_id);
                 const already = clip ? isAlreadyScheduledIg(clip) : false;
@@ -718,7 +718,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                     key={row.clip_id}
                     className="px-3.5 py-2 flex flex-wrap md:flex-nowrap items-center gap-2 text-[13px]"
                   >
-                    <div className="flex items-center gap-1 shrink-0 w-16 text-slate-400">
+                    <div className="flex items-center gap-1 shrink-0 w-16 text-text2">
                       <span className="font-mono text-[13px] w-6">#{idx + 1}</span>
                       {!job && (
                         <>
@@ -726,7 +726,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                             type="button"
                             disabled={idx === 0}
                             onClick={() => moveRow(idx, -1)}
-                            className="p-0.5 rounded hover:bg-[#1E2333] disabled:opacity-30"
+                            className="p-0.5 rounded hover:bg-raised disabled:opacity-30"
                             title="Выше"
                           >
                             <ArrowUp className="w-3 h-3" />
@@ -735,7 +735,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                             type="button"
                             disabled={idx === rows.length - 1}
                             onClick={() => moveRow(idx, 1)}
-                            className="p-0.5 rounded hover:bg-[#1E2333] disabled:opacity-30"
+                            className="p-0.5 rounded hover:bg-raised disabled:opacity-30"
                             title="Ниже"
                           >
                             <ArrowDown className="w-3 h-3" />
@@ -744,13 +744,13 @@ export const BatchReelsModal: React.FC<Props> = ({
                       )}
                     </div>
 
-                    <div className="min-w-[140px] flex-1 truncate text-slate-200">
-                      <span className="text-slate-400 mr-1">
+                    <div className="min-w-[140px] flex-1 truncate text-text">
+                      <span className="text-text2 mr-1">
                         #{(clip?.index_num ?? idx) + 1}
                       </span>
                       {clip?.title || `Клип ${(clip?.index_num ?? idx) + 1}`}
                       {already && !job && (
-                        <span className="ml-2 px-1.5 py-0.5 rounded bg-[#18181B] text-[#D4D4D8] text-[12.5px]">
+                        <span className="ml-2 px-1.5 py-0.5 rounded bg-card text-text2 text-[12.5px]">
                           уже в Reels
                         </span>
                       )}
@@ -768,7 +768,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                           )
                         );
                       }}
-                      className="px-2 py-1 rounded-lg bg-[#111113] border border-[#262B3D] text-[13px] text-slate-200 outline-none shrink-0"
+                      className="px-2 py-1 rounded-lg bg-bg1 border border-raised text-[13px] text-text outline-none shrink-0"
                     />
 
                     <input
@@ -784,29 +784,29 @@ export const BatchReelsModal: React.FC<Props> = ({
                           )
                         );
                       }}
-                      className="w-48 px-2 py-1 rounded-lg bg-[#111113] border border-[#262B3D] text-[13px] text-slate-200 outline-none"
+                      className="w-48 px-2 py-1 rounded-lg bg-bg1 border border-raised text-[13px] text-text outline-none"
                     />
 
                     {jItem && (
                       <span
                         title={jItem.error || ""}
                         className={`shrink-0 px-2 py-0.5 rounded text-[13px] font-medium ${
-                          jItem.status === "scheduled" || jItem.status === "done"
-                            ? "bg-[#18181B] text-[#D4D4D8]"
-                            : jItem.status === "uploading"
-                            ? "bg-[#18181B] text-[#F4F4F5]"
-                            : jItem.status === "skipped"
-                            ? "bg-slate-700/40 text-slate-300"
-                            : jItem.status === "error" || jItem.status === "failed"
-                            ? "bg-red-500/20 text-[#E57373]"
-                            : "bg-slate-800 text-slate-400"
-                        }`}
+ jItem.status === "scheduled" || jItem.status === "done"
+ ? "bg-card text-text2"
+ : jItem.status === "uploading"
+ ? "bg-card text-text"
+ : jItem.status === "skipped"
+ ? "bg-raised/40 text-text2"
+ : jItem.status === "error" || jItem.status === "failed"
+ ? "bg-danger/20 text-danger"
+ : "bg-raised text-text2"
+ }`}
                       >
                         {jItem.status === "pending" && "⏳ ждёт"}
-                        {jItem.status === "uploading" && "🔄 загрузка"}
-                        {(jItem.status === "scheduled" || jItem.status === "done") && "✅ запланирован"}
+                        {jItem.status === "uploading" && "загрузка"}
+                        {(jItem.status === "scheduled" || jItem.status === "done") && "запланирован"}
                         {jItem.status === "skipped" && "⏭ пропущен"}
-                        {(jItem.status === "error" || jItem.status === "failed") && `❌ ${jItem.error || "ошибка"}`}
+                        {(jItem.status === "error" || jItem.status === "failed") && `${jItem.error || "ошибка"}`}
                       </span>
                     )}
                   </div>
@@ -816,15 +816,15 @@ export const BatchReelsModal: React.FC<Props> = ({
           </div>
 
           {error && (
-            <div className="text-[13px] text-[#E57373] bg-[#18181B] border border-white/[0.07] rounded-lg px-3 py-2">
+            <div className="text-[13px] text-danger bg-card border border-line rounded-lg px-3 py-2">
               {error}
             </div>
           )}
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-white/[0.07] bg-[#111113] flex items-center justify-between">
-          <span className="text-[13px] text-slate-400">
+        <div className="px-5 py-3.5 border-t border-line bg-bg1 flex items-center justify-between">
+          <span className="text-[13px] text-text2">
             Между запросами к Zernio выдерживается пауза 1.5 сек во избежание лимитов API
           </span>
           <div className="flex items-center gap-2">
@@ -832,7 +832,7 @@ export const BatchReelsModal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleCancelJob}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-semibold bg-red-600 hover:bg-red-500 text-white transition"
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-medium bg-danger/15 hover:bg-danger/25 border border-danger/40 text-danger transition"
               >
                 <StopCircle className="w-3.5 h-3.5" />
                 Остановить
@@ -843,7 +843,7 @@ export const BatchReelsModal: React.FC<Props> = ({
                   type="button"
                   disabled={submitting}
                   onClick={onClose}
-                  className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-[#1A1E2B] hover:bg-[#23283A] border border-[#2B3248] text-slate-300 transition"
+                  className="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-card hover:bg-raised border border-line-strong text-text2 transition"
                 >
                   {job ? "Закрыть" : "Отмена"}
                 </button>
@@ -852,14 +852,14 @@ export const BatchReelsModal: React.FC<Props> = ({
                     type="button"
                     disabled={submitting || previewLoading || accounts.length === 0 || rows.length === 0}
                     onClick={handleStartBatch}
-                    className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-semibold bg-white/[0.06] hover:bg-white/[0.06] text-white transition disabled:opacity-50"
+                    className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-semibold bg-raised hover:bg-raised text-text transition disabled:opacity-50"
                   >
                     {submitting ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Rocket className="w-3.5 h-3.5" />
                     )}
-                    🚀 Запланировать {rows.length} Reels
+                    Запланировать {rows.length} Reels
                   </button>
                 )}
               </>

@@ -17,13 +17,13 @@ export const Drawer: React.FC<{
         onClick={onClose}
         aria-hidden="true"
       />
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} className="relative z-10 w-full max-w-[360px] h-full bg-[#111113] border-l border-white/[0.07] flex flex-col overflow-hidden">
-        <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
-          <span className="text-[13px] font-medium text-[#F4F4F5]">{title}</span>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} className="relative z-10 w-full max-w-[360px] h-full bg-bg1 border-l border-line flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+          <span className="text-[13px] font-medium text-text">{title}</span>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#222226] transition-colors"
+            className="p-1.5 rounded-lg text-text2 hover:text-text hover:bg-raised transition-colors"
             aria-label="Закрыть"
           >
             <X className="w-4 h-4" />

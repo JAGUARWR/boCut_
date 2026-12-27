@@ -1,4 +1,5 @@
 ﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { api, nativePickVideo } from "./api";
 import { normalizeStudioConfig, retentionPatchFromPreset } from "./utils/configNorm";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -24,7 +25,7 @@ const StreamersView = React.lazy(() => import("./components/StreamersView").then
 const SettingsView = React.lazy(() => import("./components/SettingsView").then(m => ({ default: m.SettingsView })));
 const HorizontalCutterView = React.lazy(() => import("./components/HorizontalCutterView"));
 const DownloaderView = React.lazy(() => import("./components/DownloaderView").then(m => ({ default: m.DownloaderView })));
-const loadingPanel = <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/70 text-white">Загрузка…</div>;
+const loadingPanel = <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/70 text-text">Загрузка…</div>;
 
 const FALLBACK_CONFIG: StudioConfig = {
   source_mode: "video",
@@ -41,6 +42,7 @@ const FALLBACK_CONFIG: StudioConfig = {
   cam_top: true,
   cam_pct: 35,
   webcam_region: [0.69, 0.66, 0.3, 0.33],
+  screen_region: null,
   webcam_locked: false,
   separator: false,
   sep_color: "white",
@@ -101,9 +103,12 @@ const FALLBACK_CONFIG: StudioConfig = {
   hook_y: 220,
   hf_enabled: true,
   hf_subtitle_style: "pop",
+  hf_hook_style: "punch",
   hf_ai_overlays: false,
   hf_progress_bar: false,
   hf_overlay_events: null,
+  hf_sfx_enabled: true,
+  hf_sfx_volume: 0.2,
 };
 
 export default function App() {
@@ -741,14 +746,14 @@ export default function App() {
 
   if (!sessionReady) {
     return (
-      <div className="h-full w-full flex items-center justify-center bg-[#09090B] text-[13px] text-[#A1A1AA]">
+      <div className="h-full w-full flex items-center justify-center bg-bg0 text-[13px] text-text2">
         Инициализация защищённой сессии boCut Studio…
       </div>
     );
   }
 
   return (
-    <div className="h-full w-full overflow-hidden flex bg-[#09090B] text-[#F4F4F5]">
+    <div className="h-full w-full overflow-hidden flex bg-bg0 text-text">
       <SidebarConfig
         tab={tab}
         onTabChange={(next) => {
@@ -1186,14 +1191,15 @@ export default function App() {
       />
 
       {publishNotice && (
-        <div className="fixed bottom-4 right-4 z-40 px-4 py-2.5 rounded-xl bg-[#18181B] border border-white/[0.12] text-[13px] text-[#D4D4D8] shadow-2xl flex items-center gap-3">
+        <div className="fixed bottom-4 right-4 z-40 px-4 py-2.5 rounded-xl bg-card border border-line text-[13px] text-text2 shadow-none flex items-center gap-3">
           <span>{publishNotice}</span>
           <button
             type="button"
+            aria-label="Скрыть уведомление"
             onClick={() => setPublishNotice("")}
-            className="text-[#D4D4D8]/70 hover:text-white"
+            className="p-0.5 rounded-md text-text2 hover:text-text hover:bg-raised transition-colors"
           >
-            ✕
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}

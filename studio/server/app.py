@@ -52,6 +52,7 @@ from core import (
 from core import (
     updater as core_updater,
 )
+from core.pipeline import CLIP_BOUNDARY_ADJUST_LIMIT, MIN_EDITABLE_CLIP_DURATION
 from core.processor import MAX_MUSIC_CLIP_DURATION
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
@@ -1214,7 +1215,7 @@ def create_app(
             for k, v in extra_overrides.items():
                 if v is not None or k in (
                     "subtitle_y_pct", "overlay_image_path", "overlay_start", "overlay_end",
-                    "music_file", "hf_overlay_events",
+                    "music_file", "hf_overlay_events", "screen_region",
                 ):
                     ov[k] = v
         return merge_studio_config(base, ov)
@@ -1791,11 +1792,15 @@ def create_app(
                 src_dur = None
 
         min_limit = frag_offset
-        max_limit = (frag_offset + src_dur) if src_dur is not None else (end_sec + 10.0)
-        min_start = round(max(min_limit, start_sec - 10.0), 3)
-        max_end = round(min(max_limit, end_sec + 10.0), 3)
+        max_limit = (
+            frag_offset + src_dur
+            if src_dur is not None
+            else end_sec + CLIP_BOUNDARY_ADJUST_LIMIT
+        )
+        min_start = round(max(min_limit, start_sec - CLIP_BOUNDARY_ADJUST_LIMIT), 3)
+        max_end = round(min(max_limit, end_sec + CLIP_BOUNDARY_ADJUST_LIMIT), 3)
         if max_end <= min_start:
-            max_end = round(min_start + max(1.0, end_sec - start_sec), 3)
+            max_end = round(min_start + max(MIN_EDITABLE_CLIP_DURATION, end_sec - start_sec), 3)
         return src_media, frag_offset, min_start, max_end, max_limit
 
     def _merged_editor_words(clip: dict, project_id: str, min_start: float, max_end: float) -> list[dict]:
@@ -1803,25 +1808,113 @@ def create_app(
         transcript = studio_db.get_project_transcript(project_id)
         if not transcript:
             return existing
-        if not existing:
-            return [
-                {"word": w["word"], "start": float(w["start"]), "end": float(w["end"])}
-                for w in transcript
-                if float(w["end"]) > min_start and float(w["start"]) < max_end
-            ]
-        first_t = min(float(w["start"]) for w in existing)
-        last_t = max(float(w["end"]) for w in existing)
-        prefix = [
-            {"word": w["word"], "start": float(w["start"]), "end": float(w["end"])}
-            for w in transcript
-            if float(w["end"]) > min_start and float(w["start"]) < first_t - 0.02
-        ]
-        suffix = [
-            {"word": w["word"], "start": float(w["start"]), "end": float(w["end"])}
-            for w in transcript
-            if float(w["start"]) < max_end and float(w["end"]) > last_t + 0.02
-        ]
-        return prefix + existing + suffix
+        # The stored clip words may contain manual text edits and flags.  Use
+        # the project transcript as the source of truth for the complete
+        # editor window, while carrying those edits over by timestamp.
+        def find_existing(tw: dict) -> dict | None:
+            ts, te = float(tw["start"]), float(tw["end"])
+            for ew in existing:
+                if (
+                    abs(float(ew.get("start", 0.0)) - ts) <= 0.03
+                    and abs(float(ew.get("end", 0.0)) - te) <= 0.03
+                ):
+                    return ew
+            return None
+
+        merged: list[dict] = []
+        seen: set[tuple[float, float, str]] = set()
+        for tw in transcript:
+            try:
+                ts, te = float(tw["start"]), float(tw["end"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if te <= min_start or ts >= max_end:
+                continue
+            ew = find_existing(tw)
+            item = dict(tw)
+            if ew:
+                item.update({k: ew[k] for k in ("word", "hidden", "censored") if k in ew})
+            key = (round(ts, 3), round(te, 3), str(item.get("word") or ""))
+            if key not in seen:
+                merged.append(item)
+                seen.add(key)
+        # Preserve manually inserted words that are not in the transcript.
+        for ew in existing:
+            try:
+                ts, te = float(ew.get("start", 0.0)), float(ew.get("end", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if te <= min_start or ts >= max_end:
+                continue
+            key = (round(ts, 3), round(te, 3), str(ew.get("word") or ""))
+            if key not in seen:
+                merged.append(dict(ew))
+                seen.add(key)
+        merged.sort(key=lambda x: (float(x.get("start", 0.0)), float(x.get("end", 0.0))))
+        return merged
+
+    def _merge_clip_words_with_transcript(
+        clip: dict,
+        project_id: str,
+        words: list[dict[str, Any]] | None,
+        start_sec: float,
+        end_sec: float,
+    ) -> list[dict[str, Any]]:
+        """Return all transcript words in the new interval with edit flags kept."""
+        provided = [dict(w) for w in (words or []) if isinstance(w, dict)]
+        current = [dict(w) for w in (clip.get("words") or []) if isinstance(w, dict)]
+        transcript = studio_db.get_project_transcript(project_id)
+        # New values from the editor take precedence over the previously
+        # stored clip flags when timestamps are the same.
+        source = current + provided
+
+        def matching(tw: dict) -> dict | None:
+            try:
+                ts, te = float(tw["start"]), float(tw["end"])
+            except (KeyError, TypeError, ValueError):
+                return None
+            for ew in reversed(source):
+                try:
+                    if abs(float(ew.get("start", 0.0)) - ts) <= 0.03 and abs(float(ew.get("end", 0.0)) - te) <= 0.03:
+                        return ew
+                except (TypeError, ValueError):
+                    continue
+            return None
+
+        merged: list[dict[str, Any]] = []
+        seen: set[tuple[float, float, str]] = set()
+        for tw in transcript:
+            try:
+                ts, te = float(tw["start"]), float(tw["end"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if te <= start_sec or ts >= end_sec:
+                continue
+            item = {"word": str(tw.get("word") or "").strip(), "start": ts, "end": te}
+            old = matching(tw)
+            if old:
+                item.update({k: old[k] for k in ("word", "hidden", "censored") if k in old})
+            if not item["word"]:
+                continue
+            key = (round(ts, 3), round(te, 3), str(item["word"]))
+            if key not in seen:
+                merged.append(item)
+                seen.add(key)
+        # Keep manually inserted words that overlap the selected interval.
+        for ew in source:
+            try:
+                ts, te = float(ew.get("start", 0.0)), float(ew.get("end", 0.0))
+            except (TypeError, ValueError):
+                continue
+            text = str(ew.get("word") or "").strip()
+            if not text or te <= start_sec or ts >= end_sec:
+                continue
+            key = (round(ts, 3), round(te, 3), text)
+            if key not in seen:
+                merged.append(dict(ew))
+                seen.add(key)
+        merged.sort(key=lambda x: (float(x.get("start", 0.0)), float(x.get("end", 0.0))))
+        return merged
 
     def _clip_time(value: Any) -> float:
         try:
@@ -1870,17 +1963,30 @@ def create_app(
         new_start = _clip_time(start_sec) if start_sec is not None else cur_start
         new_end = _clip_time(end_sec) if end_sec is not None else cur_end
 
-        new_start = max(new_start, frag_offset)
-        new_end = min(new_end, max_limit)
-        if new_end - new_start < 1.0:
-            raise HTTPException(status_code=400, detail="Длительность клипа должна быть не меньше 1 секунды")
+        # Clamp both edges to the real source interval.  A malformed request
+        # cannot produce a negative or too-short render window.
+        source_span = max(0.0, max_limit - frag_offset)
+        if source_span < MIN_EDITABLE_CLIP_DURATION - 1e-6:
+            raise HTTPException(status_code=400, detail="Исходное видео короче минимальной длительности клипа")
+        min_duration = MIN_EDITABLE_CLIP_DURATION
+        new_start = min(max(new_start, frag_offset), max_limit - min_duration)
+        new_end = min(max(new_end, frag_offset + min_duration), max_limit)
+        if new_end - new_start < min_duration:
+            if start_sec is not None and end_sec is None:
+                new_end = min(max_limit, new_start + min_duration)
+            else:
+                new_start = max(frag_offset, new_end - min_duration)
+        if new_end - new_start < min_duration - 1e-6:
+            raise HTTPException(status_code=400, detail="Длительность клипа должна быть не меньше 3 секунд")
         try:
             effective_cfg = _effective_clip_config(clip, proj, overrides or {})
             if (
                 str(effective_cfg.get("music_file") or "").strip()
                 and new_end - new_start > MAX_MUSIC_CLIP_DURATION + 1e-6
             ):
-                new_end = round(new_start + MAX_MUSIC_CLIP_DURATION, 3)
+                new_end = min(max_limit, round(new_start + MAX_MUSIC_CLIP_DURATION, 3))
+                if new_end - new_start < min_duration:
+                    new_start = max(frag_offset, new_end - min_duration)
         except Exception:
             pass
 
@@ -1897,8 +2003,20 @@ def create_app(
             fields["hook_text"] = hook_text.strip()[:140]
         elif overrides is not None and "hook_text" in overrides:
             fields["hook_text"] = str(overrides.get("hook_text") or "").strip()[:140]
-        if words is not None:
-            fields["words"] = _sanitize_words(words)
+        if words is not None or start_sec is not None or end_sec is not None:
+            # Always refresh from the full project transcript when the time
+            # window changes.  This prevents a stale narrow cache from dropping
+            # subtitles and HyperFrames in newly added context.
+            sanitized_input = _sanitize_words(words) if words is not None else None
+            fields["words"] = _sanitize_words(
+                _merge_clip_words_with_transcript(
+                    clip,
+                    clip["project_id"],
+                    sanitized_input,
+                    new_start,
+                    new_end,
+                )
+            )
         if overrides is not None:
             fields["overrides_patch"] = overrides
 

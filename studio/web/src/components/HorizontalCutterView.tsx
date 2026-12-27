@@ -760,13 +760,13 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
 
           <footer className="hc-export">
             <label>Экспорт
-              <select value={merge ? "merge" : "split"} onChange={e => setMerge(e.target.value === "merge")} disabled={locked}>
+              <select aria-label="Формат экспорта" value={merge ? "merge" : "split"} onChange={e => setMerge(e.target.value === "merge")} disabled={locked}>
                 <option value="split">Отдельными клипами</option>
                 <option value="merge">Склеить в 1 видео для YouTube</option>
               </select>
             </label>
             <label>Режим
-              <select value={copy && canCopy && !bannerFile ? "copy" : "exact"} onChange={e => setCopy(e.target.value === "copy")} disabled={locked}>
+              <select aria-label="Режим кодирования" value={copy && canCopy && !bannerFile ? "copy" : "exact"} onChange={e => setCopy(e.target.value === "copy")} disabled={locked}>
                 <option value="exact">Точно по кадрам (16:9)</option>
                 <option value="copy" disabled={!canCopy || Boolean(bannerFile)}>{censor ? "Быстро · копировать видео" : "Быстро без перекодирования"}</option>
               </select>
@@ -810,7 +810,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
                 <label className="hc-banner-upload" title="Загрузить изображение или видео баннера в папку баннеров">
                   {bannerBusy ? <Loader2 size={14} className="animate-spin"/> : <Upload size={14}/>}
                   Загрузить
-                  <input type="file" accept="image/*,video/*" disabled={locked || bannerBusy}
+                  <input type="file" aria-label="Загрузить файл баннера" accept="image/*,video/*" disabled={locked || bannerBusy}
                     onChange={e => {
                       const file = e.target.files?.[0];
                       e.target.value = "";
@@ -825,7 +825,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
                   </select>
                 </label>
                 <label>Когда
-                  <select value={bannerTiming} disabled={locked || !bannerFile}
+                  <select aria-label="Когда показывать баннер" value={bannerTiming} disabled={locked || !bannerFile}
                     onChange={e => setBannerTiming(e.target.value as "middle" | "start" | "end" | "custom")}>
                     <option value="middle">В середине</option>
                     <option value="start">В начале</option>
@@ -849,7 +849,7 @@ export default function HorizontalCutterView({ active }: { active: boolean }) {
                     onChange={e => setBannerScale(e.target.value)} />
                 </label>
                 <label>Место
-                  <select value={bannerPos} disabled={locked || !bannerFile}
+                  <select aria-label="Место баннера" value={bannerPos} disabled={locked || !bannerFile}
                     onChange={e => setBannerPos(e.target.value as "bottom" | "top" | "center" | "bottom_right" | "bottom_left")}>
                     <option value="bottom">Снизу</option>
                     <option value="top">Сверху</option>

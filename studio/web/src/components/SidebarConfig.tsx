@@ -1,5 +1,16 @@
 ﻿import React from "react";
-import { Clapperboard, Download, ExternalLink, Film, FolderKanban, Heart, Radio, RefreshCw, Scissors, Settings } from "lucide-react";
+import {
+  Clapperboard,
+  Download,
+  ExternalLink,
+  Film,
+  FolderKanban,
+  Heart,
+  Radio,
+  RefreshCw,
+  Scissors,
+  Settings,
+} from "lucide-react";
 import { api } from "../api";
 import type { AssetsInfo, HealthInfo, MusicTrack, StudioConfig } from "../types";
 import type { UpdateController } from "../hooks/useUpdateStatus";
@@ -19,13 +30,26 @@ interface Props {
   onMusicUpdated?: (items: MusicTrack[]) => void;
 }
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
-  { id: "studio", label: "Студия", icon: <Film className="w-4 h-4 stroke-[1.5]" /> },
-  { id: "horizontal", label: "16:9 Нарезка", icon: <Clapperboard className="w-4 h-4 stroke-[1.5]" /> },
-  { id: "downloader", label: "Загрузчик", icon: <Download className="w-4 h-4 stroke-[1.5]" /> },
-  { id: "projects", label: "Проекты", icon: <FolderKanban className="w-4 h-4 stroke-[1.5]" /> },
-  { id: "streamers", label: "Стримеры", icon: <Radio className="w-4 h-4 stroke-[1.5]" /> },
-  { id: "settings", label: "Настройки", icon: <Settings className="w-4 h-4 stroke-[1.5]" /> },
+const NAV_GROUPS: Array<{
+  label: string;
+  items: Array<{ id: NavTab; label: string; icon: React.ReactNode }>;
+}> = [
+  {
+    label: "Монтаж",
+    items: [
+      { id: "studio", label: "Студия 9:16", icon: <Film className="w-4 h-4" strokeWidth={1.5} /> },
+      { id: "horizontal", label: "16:9 Нарезка", icon: <Clapperboard className="w-4 h-4" strokeWidth={1.5} /> },
+      { id: "projects", label: "Проекты", icon: <FolderKanban className="w-4 h-4" strokeWidth={1.5} /> },
+    ],
+  },
+  {
+    label: "Инструменты",
+    items: [
+      { id: "downloader", label: "Скачиватель", icon: <Download className="w-4 h-4" strokeWidth={1.5} /> },
+      { id: "streamers", label: "Стримеры", icon: <Radio className="w-4 h-4" strokeWidth={1.5} /> },
+      { id: "settings", label: "Настройки", icon: <Settings className="w-4 h-4" strokeWidth={1.5} /> },
+    ],
+  },
 ];
 
 export const SidebarConfig: React.FC<Props> = ({
@@ -40,7 +64,7 @@ export const SidebarConfig: React.FC<Props> = ({
 }) => {
   const encoderLabel = health
     ? health.encoder_badge || (health.nvenc ? "NVENC" : "CPU")
-    : "…";
+    : "—";
   const freeGb = health?.free_storage_gb != null ? `${Math.round(health.free_storage_gb)} ГБ` : "";
   const upd = update?.status;
   const showUpdate = Boolean(
@@ -52,57 +76,62 @@ export const SidebarConfig: React.FC<Props> = ({
   const installBlocked = !upd?.can_install || Boolean(update?.busy);
 
   return (
-    <aside className="w-[216px] shrink-0 border-r border-white/[0.07] bg-[#111113] flex flex-col h-full overflow-y-auto select-none">
+    <aside className="app-sidebar shrink-0 flex flex-col h-full overflow-y-auto select-none" aria-label="Навигация и быстрые настройки">
       {/* Brand */}
-      <div className="px-4 py-4 border-b border-white/[0.07] flex items-center gap-2.5">
-        <div className="w-7 h-7 rounded-lg bg-[#18181B] border border-white/[0.08] flex items-center justify-center text-[#F4F4F5]">
-          <Scissors className="w-3.5 h-3.5 stroke-[1.5]" />
+      <div className="px-4 py-4 border-b border-line flex items-center gap-3">
+        <div className="w-8 h-8 rounded-lg bg-card border border-line flex items-center justify-center text-accent shrink-0 ui-inset-highlight">
+          <Scissors className="w-4 h-4" strokeWidth={1.5} />
         </div>
         <div className="min-w-0">
-          <div className="text-[13px] font-medium text-[#F4F4F5] leading-none tracking-tight">
-            boCut Studio
-          </div>
-          <div className="text-[13px] text-[#A1A1AA] mt-1 tabular-nums leading-none">
+          <div className="text-[13px] font-semibold text-text leading-none">boCut Studio</div>
+          <div className="text-[11.5px] text-text3 mt-1 tabular-nums leading-none">
             v{health?.app_version || "1.9.0"}
           </div>
         </div>
       </div>
 
-      {/* Navigation */}
-      <nav className="flex-1 p-2.5 space-y-0.5">
-        {NAV_ITEMS.map((item) => {
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onTabChange(item.id)}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] transition-colors ${
-                active
-                  ? "bg-[#18181B] text-[#F4F4F5] font-medium"
-                  : "text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#18181B]/50"
-              }`}
-            >
-              <span className={active ? "text-[#F4F4F5]" : "text-[#A1A1AA]"}>
-                {item.icon}
-              </span>
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
+      {/* Navigation: two clear groups instead of one flat list */}
+      <nav className="py-1" aria-label="Разделы">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label}>
+            <div className="app-nav-section">{group.label}</div>
+            <div className="px-2 space-y-0.5">
+              {group.items.map((item) => {
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => onTabChange(item.id)}
+                    className="app-nav-item"
+                  >
+                    <span className={active ? "text-accent" : "text-text3"}>{item.icon}</span>
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </nav>
 
+      {/* Quick project settings: grouped by what they change */}
       {config && onConfigPatch && (
-        <div className="px-2.5 pb-2.5 border-t border-white/[0.06] pt-2.5">
-          <MusicControls
-            compact
-            value={config}
-            fallback={config}
-            music={assets?.music}
-            onChange={onConfigPatch}
-            onMusicUpdated={onMusicUpdated}
-          />
-          <div className="mt-2">
+        <div className="px-3 py-3 border-t border-line space-y-4">
+          <div className="space-y-2">
+            <div className="ui-meta px-1">Музыка</div>
+            <MusicControls
+              compact
+              value={config}
+              fallback={config}
+              music={assets?.music}
+              onChange={onConfigPatch}
+              onMusicUpdated={onMusicUpdated}
+            />
+          </div>
+          <div className="space-y-2">
+            <div className="ui-meta px-1">Моушн-графика</div>
             <HyperframesControls
               compact
               value={config}
@@ -115,29 +144,29 @@ export const SidebarConfig: React.FC<Props> = ({
 
       {/* Update available */}
       {showUpdate && upd && (
-        <div className="p-2.5 border-t border-white/[0.06]">
-          <div className="rounded-xl border border-white/[0.12] bg-[#18181B] p-3 space-y-2">
-            <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#F4F4F5]">
-              <RefreshCw className="w-3.5 h-3.5 text-[#A1A1AA]" />
-              <span className="truncate">Доступна v{upd.latest_version}</span>
+        <div className="p-3 border-t border-line">
+          <div className="ui-card p-3 space-y-2">
+            <div className="flex items-center gap-2 text-[12.5px] font-medium text-text">
+              <RefreshCw className="w-3.5 h-3.5 text-text3 shrink-0" />
+              <span className="truncate">Доступно v{upd.latest_version}</span>
             </div>
 
             {isDownloading && (
-              <div className="space-y-1">
-                <div className="h-1 w-full rounded-full bg-[#27272A] overflow-hidden">
+              <div className="space-y-1.5">
+                <div className="h-1 w-full rounded-full bg-raised overflow-hidden">
                   <div
-                    className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+                    className="h-full bg-accent transition-[width] duration-300"
                     style={{ width: `${percent}%` }}
                   />
                 </div>
-                <div className="text-[12.5px] text-[#A1A1AA] tabular-nums">
-                  {upd.status === "verifying" ? "Проверка файла…" : `Скачивание ${percent}%`}
+                <div className="text-[12px] text-text2 tabular-nums">
+                  {upd.status === "verifying" ? "Проверка файла…" : `Загрузка ${percent}%`}
                 </div>
               </div>
             )}
 
             {upd.status === "installing" && (
-              <div className="text-[12.5px] text-[#A1A1AA]">Установка и перезапуск…</div>
+              <div className="text-[12px] text-text2">Установка обновления…</div>
             )}
 
             <button
@@ -147,27 +176,27 @@ export const SidebarConfig: React.FC<Props> = ({
                 if (isReady) void update?.install();
                 else if (upd.status === "available") void update?.download();
               }}
-              title={isReady && installBlocked ? "Дождитесь окончания рендера" : undefined}
-              className="w-full px-2.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-medium disabled:opacity-50 disabled:pointer-events-none transition-colors"
+              title={isReady && installBlocked ? "Дождитесь завершения рендера" : undefined}
+              className="ui-btn ui-btn-primary w-full !min-h-[32px] !px-3 text-[12.5px] disabled:opacity-50 disabled:pointer-events-none"
             >
               {isReady
                 ? installBlocked
-                  ? "Дождитесь окончания рендера"
+                  ? "Ждём окончания рендера"
                   : "Установить и перезапустить"
                 : isDownloading
-                ? "Скачивание…"
-                : "Обновить"}
+                  ? "Загрузка…"
+                  : "Скачать"}
             </button>
 
             {update?.error && (
-              <div className="text-[12.5px] text-[#E57373] leading-relaxed">{update.error}</div>
+              <div className="text-[12px] text-danger leading-snug">{update.error}</div>
             )}
           </div>
         </div>
       )}
 
       {/* Support project */}
-      <div className="mt-auto p-2.5 border-t border-white/[0.06]">
+      <div className="mt-auto p-3 border-t border-line">
         <button
           type="button"
           onClick={async () => {
@@ -178,31 +207,30 @@ export const SidebarConfig: React.FC<Props> = ({
               window.open(url, "_blank", "noopener,noreferrer");
             }
           }}
-          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] text-[#E5E7EB] transition-colors"
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-transparent hover:bg-card border border-transparent hover:border-line text-[12px] text-text2 hover:text-text transition-colors"
         >
           <span className="inline-flex items-center gap-2 min-w-0">
-            <Heart className="w-3.5 h-3.5 stroke-[1.75] shrink-0 text-[#9CA3AF]" />
+            <Heart className="w-3.5 h-3.5 shrink-0 text-text3" />
             <span className="truncate">Поддержать проект</span>
           </span>
-          <ExternalLink className="w-3 h-3 stroke-[1.75] shrink-0 text-[#A1A1AA]" />
+          <ExternalLink className="w-3 h-3 shrink-0 text-text3" />
         </button>
       </div>
 
-      {/* Bottom compact status line */}
-      <div className="px-4 py-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-[13px] text-[#A1A1AA] tabular-nums">
+      {/* Compact status line */}
+      <div className="px-4 py-3 border-t border-line flex items-center justify-between gap-2 text-[12px] text-text2 tabular-nums">
         <span
-          className="inline-flex items-center gap-1.5 truncate"
-          title={health ? (health.ffmpeg_ok ? "FFmpeg работает" : "FFmpeg не найден") : "Проверка системы…"}
+          className="inline-flex items-center gap-2 truncate"
+          title={health ? (health.ffmpeg_ok ? "FFmpeg готов" : "FFmpeg не найден") : "Проверка среды…"}
         >
           <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              health?.ffmpeg_ok ? "bg-[#6EE7B7]/70" : "bg-[#71717A]"
-            }`}
+            className="ui-status-dot"
+            data-tone={health?.ffmpeg_ok ? "ok" : undefined}
           />
           <span className="truncate">{encoderLabel}</span>
         </span>
         {freeGb && (
-          <span className="shrink-0" title="Свободно на диске">
+          <span className="shrink-0 text-text3" title="Свободно на диске">
             {freeGb}
           </span>
         )}

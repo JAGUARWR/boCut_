@@ -49,19 +49,19 @@ export const BannerControls: React.FC<Props> = ({
   const pauseEnabled = bannerMode === "loop" ? false : pauseRaw === null || pauseRaw === undefined ? hasAudio : Boolean(pauseRaw);
 
   return (
-    <div className={`rounded-xl bg-[#09090B] border border-white/[0.07] ${compact ? "p-3" : "p-4"} space-y-3`}>
+    <div className={`rounded-xl bg-bg0 border border-line ${compact ? "p-3" : "p-4"} space-y-3`}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[13px] font-medium text-[#F4F4F5]">Баннер / оверлей</span>
+          <span className="text-[13px] font-medium text-text">Баннер / оверлей</span>
           {selectedAsset && hasAudio && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#18181B] border border-white/[0.07] text-[12.5px] text-[#A1A1AA] tabular-nums">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-card border border-line text-[12.5px] text-text2 tabular-nums">
               <Volume2 className="w-3 h-3" />
               Со звуком{dur > 0 ? ` · ${dur.toFixed(1)}с` : ""}
             </span>
           )}
         </div>
         {onUploadBanner && (
-          <label className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#F4F4F5] inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors">
+          <label className="px-2.5 py-1 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors">
             <Upload className="w-3.5 h-3.5" />
             Загрузить
             <input
@@ -104,7 +104,7 @@ export const BannerControls: React.FC<Props> = ({
           }
           onChange(patch);
         }}
-        className="w-full bg-[#111113] border border-white/[0.07] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5]"
+        className="w-full bg-bg1 border border-line rounded-lg px-3 py-2 text-[13px] text-text"
       >
         <option value="">Без баннера</option>
         {banners.map((b) => (
@@ -118,7 +118,7 @@ export const BannerControls: React.FC<Props> = ({
         <div className="space-y-3 pt-1">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[13px] text-[#A1A1AA] mb-1">Режим показа</label>
+              <label className="block text-[13px] text-text2 mb-1">Режим показа</label>
               <select
                 value={bannerMode}
                 onChange={(e) => {
@@ -128,7 +128,7 @@ export const BannerControls: React.FC<Props> = ({
                     banner_pause_video: m === "loop" ? false : hasAudio ? true : pauseEnabled,
                   });
                 }}
-                className="w-full bg-[#111113] border border-white/[0.07] rounded-lg px-2.5 py-1.5 text-[13px] text-[#F4F4F5]"
+                className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[13px] text-text"
               >
                 <option value="loop">Весь клип (постоянный)</option>
                 <option value="timed">Только в паузах речи / середине</option>
@@ -136,7 +136,7 @@ export const BannerControls: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="block text-[13px] text-[#A1A1AA] mb-1">Удаление фона</label>
+              <label className="block text-[13px] text-text2 mb-1">Удаление фона</label>
               <select
                 value={bgMode}
                 onChange={(e) => {
@@ -155,7 +155,7 @@ export const BannerControls: React.FC<Props> = ({
                   }
                   onChange(nextPatch);
                 }}
-                className="w-full bg-[#111113] border border-white/[0.07] rounded-lg px-2.5 py-1.5 text-[13px] text-[#F4F4F5]"
+                className="w-full bg-bg1 border border-line rounded-lg px-2.5 py-1.5 text-[13px] text-text"
               >
                 {BG_MODES.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -167,15 +167,16 @@ export const BannerControls: React.FC<Props> = ({
           </div>
 
           {bgMode !== "none" && (
-            <div className="p-2.5 rounded-lg bg-[#111113] border border-white/[0.07] space-y-2">
+            <div className="p-2.5 rounded-lg bg-bg1 border border-line space-y-2">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <div className="flex justify-between text-[13px] mb-1 tabular-nums">
-                    <span className="text-[#A1A1AA]">Чувствительность</span>
-                    <span className="text-[#F4F4F5]">{similarity.toFixed(2)}</span>
+                    <span className="text-text2">Чувствительность</span>
+                    <span className="text-text">{similarity.toFixed(2)}</span>
                   </div>
                   <input
                     type="range"
+                    aria-label="Чувствительность хромакея баннера"
                     min={0.05}
                     max={0.45}
                     step={0.01}
@@ -186,11 +187,12 @@ export const BannerControls: React.FC<Props> = ({
                 </div>
                 <div>
                   <div className="flex justify-between text-[13px] mb-1 tabular-nums">
-                    <span className="text-[#A1A1AA]">Мягкость краёв</span>
-                    <span className="text-[#F4F4F5]">{blend.toFixed(2)}</span>
+                    <span className="text-text2">Мягкость краёв</span>
+                    <span className="text-text">{blend.toFixed(2)}</span>
                   </div>
                   <input
                     type="range"
+                    aria-label="Мягкость краёв хромакея"
                     min={0.0}
                     max={0.25}
                     step={0.01}
@@ -200,15 +202,15 @@ export const BannerControls: React.FC<Props> = ({
                   />
                 </div>
               </div>
-              <div className="text-[13px] text-[#A1A1AA]">
+              <div className="text-[13px] text-text2">
                 Если съедает сам баннер — уменьшите чувствительность. Остался контур — добавьте мягкость краёв
               </div>
             </div>
           )}
 
           {bannerMode !== "loop" && (
-            <div className="p-2.5 rounded-lg bg-[#111113] border border-white/[0.07] space-y-2.5">
-              <label className="flex items-start gap-2 text-[13px] text-[#F4F4F5] cursor-pointer">
+            <div className="p-2.5 rounded-lg bg-bg1 border border-line space-y-2.5">
+              <label className="flex items-start gap-2 text-[13px] text-text cursor-pointer">
                 <input
                   type="checkbox"
                   checked={pauseEnabled}
@@ -217,14 +219,14 @@ export const BannerControls: React.FC<Props> = ({
                 />
                 <div>
                   <div>Ставить видео на паузу во время баннера</div>
-                  <div className="text-[13px] text-[#A1A1AA]">
+                  <div className="text-[13px] text-text2">
                     Рекомендуется для баннеров с озвучкой — видео встанет на стоп-кадр и продолжится без потери речи
                   </div>
                 </div>
               </label>
               {pauseEnabled && (
-                <div className="pt-1 border-t border-white/[0.06] flex items-center justify-between gap-3">
-                  <label className="text-[13px] text-[#A1A1AA]">
+                <div className="pt-1 border-t border-line flex items-center justify-between gap-3">
+                  <label className="text-[13px] text-text2">
                     Секунда паузы (необязательно)
                   </label>
                   <input
@@ -244,7 +246,7 @@ export const BannerControls: React.FC<Props> = ({
                       }
                     }}
                     placeholder="Авто (середина)"
-                    className="w-36 bg-[#09090B] border border-white/[0.08] rounded-md px-2.5 py-1 text-[13px] text-[#F4F4F5] placeholder:text-[#A1A1AA] tabular-nums"
+                    className="w-36 bg-bg0 border border-line rounded-md px-2.5 py-1 text-[13px] text-text placeholder:text-text2 tabular-nums"
                   />
                 </div>
               )}
@@ -254,11 +256,12 @@ export const BannerControls: React.FC<Props> = ({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <div className="flex justify-between text-[13px] mb-1 tabular-nums">
-                <span className="text-[#A1A1AA]">Ширина</span>
-                <span className="text-[#F4F4F5]">{bannerScale}%</span>
+                <span className="text-text2">Ширина</span>
+                <span className="text-text">{bannerScale}%</span>
               </div>
               <input
                 type="range"
+                aria-label="Ширина баннера"
                 min={25}
                 max={95}
                 value={bannerScale}
@@ -268,11 +271,12 @@ export const BannerControls: React.FC<Props> = ({
             </div>
             <div>
               <div className="flex justify-between text-[13px] mb-1 tabular-nums">
-                <span className="text-[#A1A1AA]">Позиция Y</span>
-                <span className="text-[#F4F4F5]">{bannerY} px</span>
+                <span className="text-text2">Позиция Y</span>
+                <span className="text-text">{bannerY} px</span>
               </div>
               <input
                 type="range"
+                aria-label="Позиция баннера по вертикали"
                 min={80}
                 max={1650}
                 step={20}

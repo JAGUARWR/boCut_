@@ -80,15 +80,15 @@ export const ClipPlayerModal: React.FC<Props> = ({
     >
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Просмотр клипа"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl max-h-[calc(var(--ui-vh)-32px)] rounded-2xl bg-[#111113] border border-white/[0.08] flex flex-col overflow-hidden"
+        className="w-full max-w-4xl max-h-[calc(var(--ui-vh)-32px)] rounded-2xl bg-bg1 border border-line flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-3 border-b border-white/[0.07] flex items-center justify-between gap-3">
+        <div className="px-5 py-3 border-b border-line flex items-center justify-between gap-3">
           <div className="min-w-0 flex items-center gap-3">
-            <span className="text-[13px] text-[#A1A1AA] tabular-nums shrink-0">
+            <span className="text-[13px] text-text2 tabular-nums shrink-0">
               {idx + 1} / {readyClips.length}
             </span>
-            <h3 className="text-sm font-medium text-[#F4F4F5] truncate">
+            <h3 className="text-sm font-medium text-text truncate">
               {clip.title || `Клип #${clip.index_num + 1}`}
             </h3>
           </div>
@@ -97,7 +97,7 @@ export const ClipPlayerModal: React.FC<Props> = ({
               type="button"
               disabled={idx <= 0}
               onClick={() => idx > 0 && onSelectClipId(readyClips[idx - 1].id)}
-              className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#F4F4F5] disabled:opacity-35 inline-flex items-center gap-1 transition-colors"
+              className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text disabled:opacity-35 inline-flex items-center gap-1 transition-colors"
               title="Предыдущий клип (←)"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -107,7 +107,7 @@ export const ClipPlayerModal: React.FC<Props> = ({
               type="button"
               disabled={idx >= readyClips.length - 1}
               onClick={() => idx < readyClips.length - 1 && onSelectClipId(readyClips[idx + 1].id)}
-              className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] text-[#F4F4F5] disabled:opacity-35 inline-flex items-center gap-1 transition-colors"
+              className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[13px] text-text disabled:opacity-35 inline-flex items-center gap-1 transition-colors"
               title="Следующий клип (→)"
             >
               Следующий
@@ -116,7 +116,7 @@ export const ClipPlayerModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#222226] transition-colors"
+              className="p-1.5 rounded-lg text-text2 hover:text-text hover:bg-raised transition-colors"
               title="Закрыть (Esc)"
             >
               <X className="w-4 h-4" />
@@ -126,7 +126,7 @@ export const ClipPlayerModal: React.FC<Props> = ({
 
         {/* Body: 9:16 Video + Sidebar actions */}
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[1fr_260px] overflow-hidden">
-          <div className="bg-[#09090B] flex items-center justify-center p-4 min-h-0">
+          <div className="bg-bg0 flex items-center justify-center p-4 min-h-0">
             <video
               key={videoSrc}
               ref={videoRef}
@@ -134,27 +134,27 @@ export const ClipPlayerModal: React.FC<Props> = ({
               controls
               autoPlay
               playsInline
-              className="max-h-[calc(var(--ui-vh)-144px)] max-w-full aspect-[9/16] rounded-xl bg-black border border-white/[0.08] object-contain"
+              className="max-h-[calc(var(--ui-vh)-144px)] max-w-full aspect-[9/16] rounded-xl bg-black border border-line object-contain"
             />
           </div>
 
-          <div className="min-h-0 overflow-y-auto p-5 border-t md:border-t-0 md:border-l border-white/[0.07] flex flex-col justify-between gap-4 bg-[#111113]">
+          <div className="min-h-0 overflow-y-auto p-5 border-t md:border-t-0 md:border-l border-line flex flex-col justify-between gap-4 bg-bg1">
             <div className="space-y-4">
               <div>
-                <div className="text-[13px] text-[#A1A1AA] mb-1.5">Метаданные</div>
-                <div className="rounded-xl bg-[#18181B] border border-white/[0.07] p-3 space-y-2 text-[13px]">
-                  <div className="flex items-center justify-between text-[#A1A1AA]">
+                <div className="text-[13px] text-text2 mb-1.5">Метаданные</div>
+                <div className="rounded-xl bg-card border border-line p-3 space-y-2 text-[13px]">
+                  <div className="flex items-center justify-between text-text2">
                     <span className="inline-flex items-center gap-1.5">
                       <Clock className="w-3.5 h-3.5" />
                       Длительность
                     </span>
-                    <span className="text-[#F4F4F5] tabular-nums font-medium">
+                    <span className="text-text tabular-nums font-medium">
                       {Number.isFinite(Number(clip.duration_sec)) ? Number(clip.duration_sec).toFixed(1) : "0.0"} с
                     </span>
                   </div>
-                  <div className="flex items-center justify-between text-[#A1A1AA]">
+                  <div className="flex items-center justify-between text-text2">
                     <span>Таймкод</span>
-                    <span className="text-[#F4F4F5] tabular-nums font-mono text-[13px]">
+                    <span className="text-text tabular-nums font-mono text-[13px]">
                       {fmtSec(clip.start_sec)} — {fmtSec(clip.end_sec)}
                     </span>
                   </div>
@@ -162,14 +162,14 @@ export const ClipPlayerModal: React.FC<Props> = ({
               </div>
 
               <div className="space-y-2">
-                <div className="text-[13px] text-[#A1A1AA]">Быстрые действия</div>
+                <div className="text-[13px] text-text2">Быстрые действия</div>
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
                     onEditClip(clip);
                   }}
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-medium inline-flex items-center justify-center gap-2 transition-colors"
+                  className="w-full px-3.5 py-2 rounded-lg bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-medium inline-flex items-center justify-center gap-2 transition-colors"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                   Изменить клип
@@ -177,7 +177,7 @@ export const ClipPlayerModal: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => onRevealClip(clip)}
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] font-medium text-[#F4F4F5] inline-flex items-center justify-center gap-2 transition-colors"
+                  className="w-full px-3.5 py-2 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text inline-flex items-center justify-center gap-2 transition-colors"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   Показать в папке
@@ -189,7 +189,7 @@ export const ClipPlayerModal: React.FC<Props> = ({
                       onClose();
                       onOpenSendToBot(clip);
                     }}
-                    className="w-full px-3.5 py-2 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.07] text-[13px] font-medium text-[#F4F4F5] inline-flex items-center justify-center gap-2 transition-colors"
+                    className="w-full px-3.5 py-2 rounded-lg bg-card hover:bg-raised border border-line text-[13px] font-medium text-text inline-flex items-center justify-center gap-2 transition-colors"
                   >
                     <Send className="w-3.5 h-3.5" />
                     Отправить в бота
@@ -198,8 +198,8 @@ export const ClipPlayerModal: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="text-[13px] text-[#A1A1AA] leading-relaxed">
-              Навигация: <span className="text-[#A1A1AA]">←</span> / <span className="text-[#A1A1AA]">→</span> смена клипа, <span className="text-[#A1A1AA]">Пробел</span> пауза, <span className="text-[#A1A1AA]">Esc</span> закрыть.
+            <div className="text-[13px] text-text2 leading-relaxed">
+              Навигация: <span className="text-text2">←</span> / <span className="text-text2">→</span> смена клипа, <span className="text-text2">Пробел</span> пауза, <span className="text-text2">Esc</span> закрыть.
             </div>
           </div>
         </div>

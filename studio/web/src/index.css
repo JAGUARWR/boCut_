@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Inter: локальные woff2 (cyrillic + latin), без внешних CDN */
+/* Inter: локальный woff2 (cyrillic + latin), без CDN. */
 @font-face {
   font-family: "Inter";
   font-style: normal;
@@ -31,10 +31,72 @@
     U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/*
+ * boCut Studio — night editing room.
+ * Quiet graphite chrome: one cool accent (selection/focus) and a monochrome
+ * off-white CTA. Depth comes from surface steps and hairlines, never glows.
+ */
+:root {
+  --ui-scale: 1;
+  --ui-vh: calc(100dvh / var(--ui-scale));
+
+  --bg-0: #05080D;
+  --bg-1: #0A0F17;
+  --surface-1: #101722;
+  --surface-2: #16202E;
+  --surface-3: #1D2A3C;
+  --surface-hairline: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  --text: #F4F8FE;
+  --text-2: #B1C0D4;
+  --text-3: #8FA1B8;
+
+  --accent: #4DA8FF;
+  --accent-strong: #7BC0FF;
+
+  --cta: #F3F8FF;
+  --cta-hover: #DCE9FA;
+  --cta-ink: #07111E;
+
+  --success: #5BCB8B;
+  --warning: #E5B35A;
+  --danger: #F07171;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-mid: 220ms;
+
+  --bg-0-rgb: 5 8 13;
+  --bg-1-rgb: 10 15 23;
+  --surface-1-rgb: 16 23 34;
+  --surface-2-rgb: 22 32 46;
+  --surface-3-rgb: 29 42 60;
+  --text-rgb: 244 248 254;
+  --text-2-rgb: 177 192 212;
+  --text-3-rgb: 143 161 184;
+  --accent-rgb: 77 168 255;
+  --accent-strong-rgb: 123 192 255;
+  --cta-rgb: 243 248 255;
+  --cta-hover-rgb: 220 233 250;
+  --cta-ink-rgb: 7 17 30;
+  --success-rgb: 91 203 139;
+  --warning-rgb: 229 179 90;
+  --danger-rgb: 240 113 113;
+}
+
 html {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+  color-scheme: dark;
 }
 
 body {
@@ -43,11 +105,8 @@ body {
   font-variant-ligatures: contextual;
   font-size: 14px;
   line-height: 1.5;
-}
-
-:root {
-  --ui-scale: 1;
-  --ui-vh: calc(100dvh / var(--ui-scale));
+  background: var(--bg-0);
+  color: var(--text);
 }
 
 html,
@@ -56,7 +115,7 @@ body {
   overflow: hidden;
 }
 
-/* Масштаб интерфейса: размер компенсируется, transform даёт полный viewport. */
+/* Модалки/оверлеи масштабируются через transform на #root. */
 #root {
   width: calc(100% / var(--ui-scale));
   height: var(--ui-vh);
@@ -79,22 +138,27 @@ body {
   overscroll-behavior: contain;
 }
 
-/* Числа в интерфейсе всегда одной ширины */
+::selection {
+  background: rgba(77, 168, 255, 0.32);
+  color: var(--text);
+}
+
+/* Numeric data stays aligned across rows. */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: #27272A #09090B;
+  scrollbar-color: var(--surface-3) var(--bg-0);
 }
 
 input[type="range"] {
-  accent-color: #E4E4E7;
+  accent-color: var(--accent);
 }
 
 input[type="checkbox"] {
-  accent-color: #FAFAFA;
+  accent-color: var(--accent);
 }
 
 [tabindex="0"]:focus-visible,
@@ -102,61 +166,381 @@ a:focus-visible,
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid #7dd3fc;
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.text-slate-500,
-.text-slate-600 {
-  color: #94a3b8;
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+summary {
+  cursor: pointer;
+}
+
+button {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease);
+}
+
+button:not(:disabled):active {
+  transform: scale(0.985);
+}
+
+input,
+select,
+textarea {
+  color-scheme: dark;
+}
+
+select option {
+  background: var(--surface-1);
+  color: var(--text);
+}
+
+::placeholder {
+  color: var(--text-3);
+  opacity: 1;
+}
+
+/*
+ * Shared surfaces. Components use semantic Tailwind tokens; these helpers
+ * cover repeated composite patterns (cards, section headers, action groups).
+ */
+.ui-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-hairline);
+}
+
+.ui-card-quiet {
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.ui-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.ui-label {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.ui-meta {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.ui-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.ui-btn-primary {
+  background: var(--cta);
+  color: var(--cta-ink);
+  font-weight: 600;
+  box-shadow: var(--surface-hairline);
+}
+
+.ui-btn-primary:hover:not(:disabled) {
+  background: var(--cta-hover);
+}
+
+.ui-btn-secondary {
+  background: var(--surface-1);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.ui-btn-secondary:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.ui-btn-ghost {
+  background: transparent;
+  color: var(--text-2);
+}
+
+.ui-btn-ghost:hover:not(:disabled) {
+  background: var(--surface-1);
+  color: var(--text);
+}
+
+.ui-btn-danger {
+  background: rgba(240, 113, 113, 0.1);
+  color: var(--danger);
+  border-color: rgba(240, 113, 113, 0.28);
+}
+
+.ui-btn-danger:hover:not(:disabled) {
+  background: rgba(240, 113, 113, 0.18);
+}
+
+.ui-btn:disabled,
+.ui-btn[disabled] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.ui-btn-primary:disabled,
+.ui-btn-primary[disabled] {
+  opacity: 1;
+  background: var(--surface-2);
+  color: var(--text-3);
+  box-shadow: none;
+}
+
+.ui-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+}
+
+.ui-icon-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.ui-input {
+  min-height: 36px;
+  width: 100%;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--text);
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.ui-input:hover {
+  border-color: var(--border-strong);
+}
+
+.ui-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ui-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-0);
+  color: var(--text-2);
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", monospace;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.ui-divider {
+  height: 1px;
+  background: var(--border);
+}
+
+.ui-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-3);
+  flex: none;
+}
+
+.ui-status-dot[data-tone="ok"] { background: var(--success); }
+.ui-status-dot[data-tone="accent"] { background: var(--accent); }
+.ui-status-dot[data-tone="warning"] { background: var(--warning); }
+.ui-status-dot[data-tone="danger"] { background: var(--danger); }
+
+.ui-hint-warning {
+  background: rgba(229, 179, 90, 0.07);
+  border: 1px solid rgba(229, 179, 90, 0.24);
+  color: var(--warning);
+  border-radius: var(--radius-md);
+}
+
+.ui-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+}
+
+.ui-tab {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.ui-tab:hover {
+  color: var(--text);
+  background: var(--surface-1);
+}
+
+.ui-tab[aria-selected="true"],
+.ui-tab[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+
+/* Neutral elevation for modal windows and menus; no colored glows. */
+.modal-surface {
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+
+.ui-popover {
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
+}
+
+.ui-inset-highlight {
+  box-shadow: var(--surface-hairline);
+}
+
+/* Sidebar shell */
+.app-sidebar {
+  width: 256px;
+  background: var(--bg-1);
+  border-right: 1px solid var(--border);
+}
+
+.app-nav-section {
+  padding: 14px 10px 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.app-nav-item {
+  position: relative;
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--text-2);
+  text-align: left;
+}
+
+.app-nav-item:hover {
+  background: var(--surface-1);
+  color: var(--text);
+}
+
+.app-nav-item[aria-current="page"] {
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: var(--surface-hairline);
+}
+
+.app-nav-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* Page headers keep content anchored across sections. */
+.ui-page-header {
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-1);
+}
+
+.ui-page-title {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.ui-page-subtitle {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--text-3);
+  line-height: 1.4;
+}
+
+/* Focus/hover states for native modals and details blocks. */
+details > summary {
+  list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  button:not(:disabled):active {
+    transform: none;
   }
 }
 
-/* Гарантия контраста для всех светлых кнопок в интерфейсе */
-button.bg-\[\#FAFAFA\],
-button.bg-\[\#F3F4F6\],
-button.bg-white,
-button.bg-zinc-100,
-button.bg-neutral-100,
-button.btn-primary,
-a.bg-\[\#FAFAFA\] {
-  color: #09090B !important;
+/* Monochrome CTA safety: old utility combinations always keep dark ink. */
+button.bg-cta,
+button.bg-cta:hover,
+a.bg-cta,
+button.bg-cta svg,
+button.bg-cta:hover svg {
+  color: var(--cta-ink) !important;
 }
 
-button.bg-\[\#FAFAFA\] svg,
-button.bg-\[\#F3F4F6\] svg,
-button.bg-white svg,
-button.bg-zinc-100 svg,
-button.bg-neutral-100 svg,
-button.btn-primary svg,
-a.bg-\[\#FAFAFA\] svg {
-  color: currentColor !important;
-}
-
-button.bg-\[\#FAFAFA\]:hover,
-button.bg-\[\#F3F4F6\]:hover,
-button.bg-white:hover,
-button.bg-zinc-100:hover,
-button.bg-neutral-100:hover,
-button.btn-primary:hover {
-  color: #09090B !important;
-}
-
-button.bg-\[\#FAFAFA\]:disabled,
-button.bg-\[\#F3F4F6\]:disabled,
-button.bg-white:disabled,
-button.bg-zinc-100:disabled,
-button.bg-neutral-100:disabled,
-button.btn-primary:disabled {
-  background-color: #D4D4D8 !important;
-  color: #52525B !important;
+button.bg-cta:disabled {
+  background-color: var(--surface-2) !important;
+  color: var(--text-3) !important;
   opacity: 1 !important;
 }
-

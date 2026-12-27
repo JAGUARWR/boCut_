@@ -23,8 +23,18 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from concurrent.futures import CancelledError as FutureCancelledError
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
-from core import banner_timing, banner_utils, paths, reframe, retention_bg, runtime, uniquifier
+from core import (
+    banner_timing,
+    banner_utils,
+    hyperframes_sfx,
+    paths,
+    reframe,
+    retention_bg,
+    runtime,
+    uniquifier,
+)
 from core.fs_utils import safe_replace_file, safe_unlink
 from core.runtime import CancelledError
 from core.splitter import Segment, format_ts
@@ -217,6 +227,38 @@ def webcam_crop_rect(
     crop_x = max(0, min(width - crop_w, crop_x))
     crop_y = max(0, min(height - crop_h, crop_y))
     return crop_w, crop_h, crop_x, crop_y
+
+
+def normalize_screen_region(
+    value: Any,
+) -> tuple[float, float, float, float] | None:
+    """Нормализует screen_region [x, y, w, h] в 0..1 с клампингом к кадру.
+
+    None/пустое/некорректное значение = авто-центр (полная совместимость).
+    Координаты приводятся к границам исходного кадра: x/y в [0,1], ширина и
+    высота не выходят за правую/нижнюю кромку, минимальный размер 2%.
+    """
+    if value is None or isinstance(value, (str, bytes, dict, bool)):
+        return None
+    try:
+        items = list(value)
+    except TypeError:
+        return None
+    if len(items) < 4:
+        return None
+    try:
+        x, y, w, h = (float(items[i]) for i in range(4))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(v) for v in (x, y, w, h)):
+        return None
+    x = max(0.0, min(1.0, x))
+    y = max(0.0, min(1.0, y))
+    w = max(0.0, min(1.0 - x, w))
+    h = max(0.0, min(1.0 - y, h))
+    if w < 0.02 or h < 0.02:
+        return None
+    return (round(x, 5), round(y, 5), round(w, 5), round(h, 5))
 
 
 def has_audio_stream(
@@ -941,6 +983,7 @@ def build_filter_complex(
     overlay_end: float | None = None,
     hyperframes_overlay_path: str | None = None,
     hyperframes_input_idx: int | None = None,
+    screen_region: tuple[float, float, float, float] | list[float] | None = None,
 ) -> str:
     """Собирает graph фильтров для кадра 1080x1920."""
     eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
@@ -949,6 +992,13 @@ def build_filter_complex(
     if pre_crop:
         parts.append(f"[0:v]{pre_crop}[v_precrop]")
         vsrc = "[v_precrop]"
+    screen_norm = normalize_screen_region(screen_region)
+    screen_map: tuple[float, float, float, float] | None = None
+    screen_size: tuple[int, int] | None = source_size
+    if screen_norm is not None:
+        screen_map, screen_size = _map_region_through_pre_crop(
+            screen_norm, source_size, pre_crop
+        )
 
     if eff_mode == "webcam_retention" and retention_video is not None and split is not None and split.region_locked:
         h_cam, h_bot = split_heights(split.cam_pct)
@@ -991,7 +1041,11 @@ def build_filter_complex(
             f"scale=1080:{top_h}:flags=fast_bilinear,setsar=1[fr_bg]"
         )
         parts.append(
-            f"[fr_fgsrc]scale=1080:{top_h}:force_original_aspect_ratio=decrease:"
+            _region_crop_chain("[fr_fgsrc]", screen_map, screen_size)
+            + f"scale=1080:{top_h}:force_original_aspect_ratio=decrease:"
+            f"force_divisible_by=2,setsar=1[fr_fg]"
+            if screen_map is not None
+            else f"[fr_fgsrc]scale=1080:{top_h}:force_original_aspect_ratio=decrease:"
             f"force_divisible_by=2,setsar=1[fr_fg]"
         )
         parts.append("[fr_bg][fr_fg]overlay=(W-w)/2:(H-h)/2:shortest=1[fr_top]")
@@ -1008,7 +1062,11 @@ def build_filter_complex(
             "crop=270:480,gblur=sigma=5,scale=1080:1920:flags=fast_bilinear,setsar=1[bg]"
         )
         parts.append(
-            "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
+            _region_crop_chain("[fgsrc]", screen_map, screen_size)
+            + "scale=1080:1920:force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2,setsar=1[fg]"
+            if screen_map is not None
+            else "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
             "force_divisible_by=2,setsar=1[fg]"
         )
         parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1[base]")
@@ -1035,8 +1093,13 @@ def build_filter_complex(
                 f"crop=1080:{h_top},{_VIDEO_NORM}[top_ret]"
             )
         else:
+            top_src_chain = (
+                _region_crop_chain(vsrc, screen_map, screen_size)
+                if screen_map is not None
+                else f"{vsrc}"
+            )
             parts.append(
-                f"{vsrc}scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
+                f"{top_src_chain}scale=1080:{h_top}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop=1080:{h_top},{_VIDEO_NORM}[top_ret]"
             )
         parts.append(
@@ -1057,7 +1120,12 @@ def build_filter_complex(
             f"crop=1080:{h_cam},setsar=1[cam]"
         )
         parts.append(
-            f"[v_scr]scale=1080:{h_scr}:force_original_aspect_ratio=increase:flags=bicubic,"
+            (
+                _region_crop_chain("[v_scr]", screen_map, screen_size)
+                if screen_map is not None
+                else "[v_scr]"
+            )
+            + f"scale=1080:{h_scr}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop=1080:{h_scr},setsar=1[scr]"
         )
         top, bottom = ("cam", "scr") if split.cam_top else ("scr", "cam")
@@ -1066,7 +1134,7 @@ def build_filter_complex(
             h_top = h_cam if split.cam_top else h_scr
             chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
         parts.append(chain + "[base]")
-    elif crop_mode == "auto" and crop_path:
+    elif crop_mode == "auto" and crop_path and screen_map is None:
         x_expr, y_expr = reframe.crop_expressions(crop_path)
         cw, ch = int(crop_path["crop_w"]), int(crop_path["crop_h"])
         parts.append(
@@ -1079,11 +1147,24 @@ def build_filter_complex(
             "[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,"
             "crop=270:480,gblur=sigma=5,scale=1080:1920:flags=fast_bilinear,setsar=1[bg]"
         )
-        parts.append(
-            "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
-            "force_divisible_by=2,setsar=1[fg]"
-        )
+        if screen_map is not None:
+            parts.append(
+                _region_crop_chain("[fgsrc]", screen_map, screen_size)
+                + f"scale=1080:1920:force_original_aspect_ratio=increase:flags=bicubic,"
+                f"crop=1080:1920,{_VIDEO_NORM},setsar=1[fg]"
+            )
+        else:
+            parts.append(
+                "[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:"
+                "force_divisible_by=2,setsar=1[fg]"
+            )
         parts.append("[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1[base]")
+    elif screen_map is not None:
+        parts.append(
+            _region_crop_chain(vsrc, screen_map, screen_size)
+            + f"scale=1080:1920:force_original_aspect_ratio=increase:flags=bicubic,"
+            f"crop=1080:1920,{_VIDEO_NORM}[base]"
+        )
     else:
         parts.append(
             f"{vsrc}scale=1080:1920:force_original_aspect_ratio=increase,"
@@ -1505,11 +1586,16 @@ def build_command(
     music_volume: float = 0.25,
     music_fade_out: bool = True,
     hyperframes_overlay_path: str | None = None,
+    screen_region: tuple[float, float, float, float] | list[float] | None = None,
+    sfx_audio_path: str | None = None,
+    sfx_volume: float = 0.20,
 ) -> list[str]:
     ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
     if not Path(ffprobe).is_file():
         ffprobe = shutil.which("ffprobe") or "ffprobe"
 
+    screen_norm = normalize_screen_region(screen_region)
+    sfx_vol = hyperframes_sfx.normalize_sfx_volume(sfx_volume)
     music_name = str(music_file or "").strip()
     music_path = paths.resolve_music_path(music_name, must_exist=True) if music_name else None
     music_active = bool(music_path is not None and music_path.is_file())
@@ -1608,15 +1694,30 @@ def build_command(
         args += ["-stream_loop", "-1", "-i", str(music_path)]
         next_idx += 1
 
+    sfx_idx: int | None = None
+    if sfx_audio_path and sfx_vol > 0.0:
+        sfx_candidate = Path(sfx_audio_path)
+        try:
+            sfx_exists = sfx_candidate.is_file() and sfx_candidate.stat().st_size > 44
+        except OSError:
+            sfx_exists = False
+        if sfx_exists:
+            sfx_idx = next_idx
+            args += ["-i", str(sfx_candidate)]
+            next_idx += 1
+
     resolved_key_color = None
     if banner is not None and banner_utils.normalize_bg_mode(banner.key_mode) == "green":
         resolved_key_color = banner.key_color or banner_utils.detect_green_key_color(banner.path, ffmpeg=ffmpeg)
 
     source_size = (
         probe_video_frame_size(ffprobe, input_path)
-        if crop_mode in ("split", "webcam_retention", "webcam_blur")
-        and split is not None
-        and split.region_locked
+        if screen_norm is not None
+        or (
+            crop_mode in ("split", "webcam_retention", "webcam_blur")
+            and split is not None
+            and split.region_locked
+        )
         else None
     )
 
@@ -1641,6 +1742,7 @@ def build_command(
         overlay_end=overlay_end,
         hyperframes_overlay_path=str(hf_candidate) if hf_idx is not None else None,
         hyperframes_input_idx=hf_idx,
+        screen_region=screen_norm,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
     source_has_audio = bool(has_audio)
@@ -1661,15 +1763,17 @@ def build_command(
 
     # Цензура, пауза и озвучка заданы в исходных секундах. Меняем темп
     # только после сборки дорожки, синхронно с общей видеодорожкой.
+    has_sfx = sfx_idx is not None
+    main_out_label = "[a_main_mix]" if has_sfx else "[a_out]"
     if music_active:
         audio_out = f",{uniq_af}[a_main_pre]" if uniq_af else "[a_main_pre]"
     else:
-        audio_out = f",{uniq_af}[a_out]" if uniq_af else "[a_out]"
+        audio_out = f",{uniq_af}{main_out_label}" if uniq_af else main_out_label
 
     if has_censor:
         cens_out = "[a_cens]" if (mix_audio or pause_mode) else audio_out
         graph += ";" + censor_audio_graph(f"[{a_spec}]{_main_audio_filter()}", cens_out, cens_list, segment.duration)
-    if music_active and source_has_audio and not has_censor and not pause_mode and not mix_audio:
+    if source_has_audio and not has_censor and not pause_mode and not mix_audio and (music_active or has_sfx):
         graph += f";[{a_spec}]{_main_audio_filter()}{audio_out}"
     if pause_mode and timed_plan is not None:
         t_insert = max(0.05, float(timed_plan[0]))
@@ -1749,17 +1853,41 @@ def build_command(
         if has_main_audio:
             graph += f";{music_chain}[a_music]"
             graph += (
-                ";[a_main_pre][a_music]amix=inputs=2:duration=first:"
-                "dropout_transition=2:normalize=0,alimiter=limit=0.95[a_out]"
+                f";[a_main_pre][a_music]amix=inputs=2:duration=first:"
+                f"dropout_transition=2:normalize=0,alimiter=limit=0.95{main_out_label}"
             )
         else:
             # Немой исходник: музыка становится основной аудиодорожкой клипа.
-            graph += f";{music_chain}[a_out]"
+            graph += f";{music_chain}{main_out_label}"
+    if sfx_idx is not None:
+        # Единая SFX-дорожка клипа уже содержит тишину и звуки в точных
+        # таймкодах; мягкий low-pass + плавные фейды + громкость 0.20
+        # оставляют её фоновой и не дают перебивать голос.
+        sfx_fade_start = max(0.0, audio_out_duration - 0.12)
+        sfx_chain = (
+            f"[{sfx_idx}:a]aresample=48000,"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"atrim=0:{audio_out_duration:.3f},asetpts=PTS-STARTPTS,"
+            f"lowpass=f=6500,volume={sfx_vol:.3f},"
+            f"afade=t=in:st=0:d=0.02,"
+            f"afade=t=out:st={sfx_fade_start:.3f}:d=0.12"
+        )
+        has_main_for_sfx = bool(
+            source_has_audio or mix_audio or pause_mode or has_censor or music_active
+        )
+        if has_main_for_sfx:
+            graph += f";{sfx_chain}[a_sfx]"
+            graph += (
+                f";{main_out_label}[a_sfx]amix=inputs=2:duration=first:"
+                "dropout_transition=0:normalize=0,alimiter=limit=0.95[a_out]"
+            )
+        else:
+            graph += f";{sfx_chain}[a_out]"
     args += [
         "-filter_complex", graph,
         "-map", "[vout]",
     ]
-    mapped_audio_label = bool(music_active or mix_audio or has_censor or pause_mode)
+    mapped_audio_label = bool(music_active or mix_audio or has_censor or pause_mode or has_sfx)
     if mapped_audio_label:
         args += ["-map", "[a_out]"]
     elif source_has_audio:
@@ -2108,13 +2236,17 @@ def render_clips(
     music_file: str | None = None,
     music_volume: float = 0.25,
     music_fade_out: bool = True,
+    screen_region: tuple[float, float, float, float] | list[float] | None = None,
     hyperframes_enabled: bool = False,
     hyperframes_style: str = "pop",
+    hyperframes_hook_style: str = "punch",
     hyperframes_progress_bar: bool = False,
     hyperframes_words: list[list[dict]] | None = None,
     hyperframes_events: list[list[dict]] | None = None,
     hyperframes_hooks: list[str] | None = None,
     hyperframes_hook_duration: float = 3.2,
+    hyperframes_sfx_enabled: bool = True,
+    hyperframes_sfx_volume: float = 0.20,
     hyperframes_work_dir: Path | None = None,
     on_hyperframes_stats: Callable[[dict], None] | None = None,
 ) -> list[Path]:
@@ -2377,6 +2509,7 @@ def render_clips(
         audio_filter = build_audio_filter(measured, render_segment.duration)
         hf_overlay_path: Path | None = None
         hf_clip_dir: Path | None = None
+        sfx_path: Path | None = None
         if hf_enabled:
 
             def _emit_hf_stat(stat: dict) -> None:
@@ -2435,6 +2568,7 @@ def render_clips(
                         duration=hf_rendered_dur,
                         fps=_RENDER_FPS,
                         style=hyperframes_style,
+                        hook_style=hyperframes_hook_style,
                         words=mapped_hf["words"],
                         events=mapped_hf["events"],
                         hook_text=hf_hook,
@@ -2452,6 +2586,41 @@ def render_clips(
                         f"Клип {index + 1}: HyperFrames-оверлей не создан — "
                         "рендер с обычными субтитрами"
                     )
+                if hf_overlay_path is not None and hyperframes_sfx_enabled:
+                    try:
+                        hook_info: dict[str, Any] | None = None
+                        if hf_hook.strip():
+                            h_dur = max(
+                                2.5,
+                                min(3.5, float(hyperframes_hook_duration or 3.2)),
+                            )
+                            h_dur = min(h_dur, float(hf_rendered_dur))
+                            if h_dur >= 0.5:
+                                hook_info = {"start_sec": 0.0, "duration_sec": h_dur}
+                        sfx_cues = hyperframes_sfx.build_sfx_cues(
+                            hook_info,
+                            mapped_hf.get("events") or [],
+                            clip_duration=float(hf_rendered_dur),
+                            hook_style=hyperframes_hook_style,
+                        )
+                        if (
+                            sfx_cues
+                            and hyperframes_sfx.normalize_sfx_volume(hyperframes_sfx_volume) > 0.0
+                        ):
+                            sfx_target = out_dir / (
+                                f".sfx_{index + 1:03d}_{uuid.uuid4().hex[:8]}.wav"
+                            )
+                            sfx_meta = hyperframes_sfx.write_sfx_track(
+                                sfx_cues, float(hf_rendered_dur), sfx_target
+                            )
+                            if sfx_meta.get("path"):
+                                sfx_path = Path(str(sfx_meta["path"]))
+                    except Exception as sfx_exc:  # noqa: BLE001 - SFX не должен ломать рендер
+                        log(
+                            f"Клип {index + 1}: SFX пропущены "
+                            f"({str(sfx_exc)[:120]})"
+                        )
+                        sfx_path = None
                 hf_elapsed = max(0.0, time.monotonic() - hf_started)
                 hint = hf_res.get("slow_motion_hint")
                 stat = {
@@ -2568,6 +2737,9 @@ def render_clips(
                     hyperframes_overlay_path=(
                         str(hf_overlay_path) if hf_overlay_path is not None else None
                     ),
+                    screen_region=screen_region,
+                    sfx_audio_path=str(sfx_path) if sfx_path is not None else None,
+                    sfx_volume=hyperframes_sfx_volume,
                 )
                 renderer.render_clip(
                     cmd, render_segment.duration, progress=clip_progress,
@@ -2604,6 +2776,8 @@ def render_clips(
         finally:
             if hf_clip_dir is not None:
                 shutil.rmtree(hf_clip_dir, ignore_errors=True)
+            if sfx_path is not None:
+                safe_unlink(sfx_path)
         with lock:
             results[index] = out_path
             state["done"] += 1

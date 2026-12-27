@@ -102,10 +102,10 @@ const SliderRow: React.FC<SliderRowProps> = ({
   disabled = false,
   onChange,
 }) => (
-  <div className="space-y-1.5 rounded-xl border border-white/[0.07] bg-[#111113] p-3">
+  <div className="space-y-1.5 rounded-xl border border-line bg-bg1 p-3">
     <div className="flex items-center justify-between gap-2">
-      <span className="text-[12.5px] text-[#D4D4D8]">{label}</span>
-      <span className="text-[12.5px] text-[#F4F4F5] tabular-nums">{valueLabel}</span>
+      <span className="text-[12.5px] text-text2">{label}</span>
+      <span className="text-[12.5px] text-text tabular-nums">{valueLabel}</span>
     </div>
     <input
       type="range"
@@ -116,9 +116,9 @@ const SliderRow: React.FC<SliderRowProps> = ({
       disabled={disabled}
       onChange={(e) => onChange(Number(e.target.value))}
       aria-label={label}
-      className="w-full accent-[#E4E4E7] disabled:cursor-not-allowed disabled:opacity-50"
+      className="w-full accent-cta-hover disabled:cursor-not-allowed disabled:opacity-50"
     />
-    <div className="flex items-center justify-between text-[11.5px] text-slate-500 tabular-nums">
+    <div className="flex items-center justify-between text-[11.5px] text-text3 tabular-nums">
       <span>{min}</span>
       <span>{max}</span>
     </div>
@@ -390,16 +390,16 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
         ref={dialogRef} role="dialog"
         aria-modal="true"
         aria-label="Генератор залипалок"
-        className="w-full max-w-6xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-[#2A3045] bg-[#111113] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-6xl max-h-[calc(var(--ui-vh)-24px)] rounded-2xl border border-line-strong bg-bg1 shadow-none flex flex-col overflow-hidden modal-surface"
         style={{ height: "min(820px, calc(var(--ui-vh) - 24px))" }}
       >
         {/* Header */}
-        <div className="modal-compact-head px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-3 shrink-0">
+        <div className="modal-compact-head px-4 py-3 border-b border-line flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Sparkles className="w-4 h-4 text-[#F4F4F5] shrink-0" />
+            <Sparkles className="w-4 h-4 text-text shrink-0" />
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-white truncate">Генератор залипалок</div>
-              <div className="text-[12px] text-slate-500 truncate">
+              <div className="text-sm font-semibold text-text truncate">Генератор залипалок</div>
+              <div className="text-[12px] text-text3 truncate">
                 Живое превью, тонкая настройка физики и готовый ролик в библиотеке
               </div>
             </div>
@@ -407,7 +407,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
           <button
             type="button"
             onClick={handleClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E2333] transition shrink-0"
+            className="p-1 rounded-lg text-text2 hover:text-text hover:bg-raised transition shrink-0"
             aria-label="Закрыть генератор залипалок"
           >
             <X className="w-4 h-4" />
@@ -418,27 +418,27 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
         <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-full min-h-0">
             {/* Left: pinned live preview */}
-            <div className="lg:col-span-5 flex flex-col gap-2.5 bg-[#09090B] border border-white/[0.07] rounded-xl p-3 min-h-0 lg:overflow-hidden lg:h-full">
+            <div className="lg:col-span-5 flex flex-col gap-2.5 bg-bg0 border border-line rounded-xl p-3 min-h-0 lg:overflow-hidden lg:h-full">
               <div className="w-full flex items-center justify-between gap-2 text-[13px] shrink-0">
-                <span className="font-medium text-[#E4E4E7]">
+                <span className="font-medium text-cta-hover">
                   {hasDoneResult && viewMode === "mp4" ? "Готовый MP4" : "Живое превью"}
                 </span>
-                <span className="text-[12px] text-slate-500">
+                <span className="text-[12px] text-text3">
                   {aspect === "full" ? "9:16 · 1080×1920" : "нижняя зона · 1080×960"}
                 </span>
               </div>
 
               {hasDoneResult && (
-                <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.07] bg-[#111113] p-1 shrink-0">
+                <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-bg1 p-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => setViewMode("live")}
                     aria-pressed={viewMode === "live"}
                     className={`px-2 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors ${
-                      viewMode === "live"
-                        ? "bg-[#18181B] text-[#F4F4F5] border border-white/[0.14]"
-                        : "text-[#9CA3AF] border border-transparent hover:text-[#F4F4F5]"
-                    }`}
+ viewMode === "live"
+ ? "bg-card text-text border border-line-strong"
+ : "text-text2 border border-transparent hover:text-text"
+ }`}
                   >
                     Живое превью
                   </button>
@@ -447,17 +447,17 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                     onClick={() => setViewMode("mp4")}
                     aria-pressed={viewMode === "mp4"}
                     className={`px-2 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors ${
-                      viewMode === "mp4"
-                        ? "bg-[#18181B] text-[#F4F4F5] border border-white/[0.14]"
-                        : "text-[#9CA3AF] border border-transparent hover:text-[#F4F4F5]"
-                    }`}
+ viewMode === "mp4"
+ ? "bg-card text-text border border-line-strong"
+ : "text-text2 border border-transparent hover:text-text"
+ }`}
                   >
                     Готовый MP4
                   </button>
                 </div>
               )}
 
-              <div className="relative w-full flex-1 min-h-[220px] lg:min-h-0 rounded-xl overflow-hidden border border-white/[0.1] bg-[#04060C]">
+              <div className="relative w-full flex-1 min-h-[220px] lg:min-h-0 rounded-xl overflow-hidden border border-line-strong bg-bg0">
                 {hasDoneResult && viewMode === "mp4" ? (
                   <video
                     key={resultUrl}
@@ -486,26 +486,26 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                   </div>
                 )}
                 {isRunning && (
-                  <div className="absolute inset-x-0 bottom-0 bg-black/65 px-3 py-2 text-[12.5px] text-[#E4E4E7] text-center tabular-nums z-20">
+                  <div className="absolute inset-x-0 bottom-0 bg-black/65 px-3 py-2 text-[12.5px] text-cta-hover text-center tabular-nums z-20">
                     Генерация… {progress}%
                   </div>
                 )}
               </div>
 
               <div className="w-full space-y-1 text-center shrink-0">
-                <div className="text-[13px] font-medium text-[#F4F4F5] truncate">
+                <div className="text-[13px] font-medium text-text truncate">
                   {activeScene?.name || scene}
                   {activePalette ? ` · ${activePalette.name}` : ""}
                 </div>
-                <div className="text-[12px] text-slate-500 leading-snug line-clamp-2">
+                <div className="text-[12px] text-text3 leading-snug line-clamp-2">
                   {activeScene?.description || "Выберите сцену и палитру справа"}
                 </div>
               </div>
 
               {hasDoneResult && generatedItem && (
-                <div className="w-full rounded-xl border border-white/[0.08] bg-[#111113] p-2.5 space-y-2 shrink-0">
-                  <div className="flex items-center gap-2 text-[12.5px] text-[#D4D4D8]">
-                    <Check className="w-3.5 h-3.5 shrink-0 text-[#6EE7B7]" />
+                <div className="w-full rounded-xl border border-line bg-bg1 p-2.5 space-y-2 shrink-0">
+                  <div className="flex items-center gap-2 text-[12.5px] text-text2">
+                    <Check className="w-3.5 h-3.5 shrink-0 text-success" />
                     <span className="truncate" title={result?.name}>
                       Сохранено: {result?.name}
                     </span>
@@ -517,7 +517,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                         onUse(generatedItem, resultAll.length ? resultAll : [generatedItem]);
                         onClose();
                       }}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      className="w-full px-3.5 py-2 rounded-xl bg-cta hover:bg-cta-hover text-cta-ink text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                     >
                       <Check className="w-3.5 h-3.5" />
                       Использовать в проекте
@@ -528,17 +528,17 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
             </div>
 
             {/* Right: two-tab controls */}
-            <div className="lg:col-span-7 flex flex-col min-h-0 gap-2.5 bg-[#09090B] border border-white/[0.07] rounded-xl p-3.5 lg:overflow-hidden lg:h-full">
-              <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.07] bg-[#111113] p-1 shrink-0">
+            <div className="lg:col-span-7 flex flex-col min-h-0 gap-2.5 bg-bg0 border border-line rounded-xl p-3.5 lg:overflow-hidden lg:h-full">
+              <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-bg1 p-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => setTab("scene")}
                   aria-pressed={tab === "scene"}
                   className={`px-2.5 py-2 rounded-lg text-[12.5px] font-medium transition-colors ${
-                    tab === "scene"
-                      ? "bg-[#18181B] text-[#F4F4F5] border border-white/[0.14]"
-                      : "text-[#9CA3AF] border border-transparent hover:text-[#F4F4F5]"
-                  }`}
+ tab === "scene"
+ ? "bg-card text-text border border-line-strong"
+ : "text-text2 border border-transparent hover:text-text"
+ }`}
                 >
                   Сцена и стиль
                 </button>
@@ -547,10 +547,10 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                   onClick={() => setTab("fine")}
                   aria-pressed={tab === "fine"}
                   className={`px-2.5 py-2 rounded-lg text-[12.5px] font-medium transition-colors ${
-                    tab === "fine"
-                      ? "bg-[#18181B] text-[#F4F4F5] border border-white/[0.14]"
-                      : "text-[#9CA3AF] border border-transparent hover:text-[#F4F4F5]"
-                  }`}
+ tab === "fine"
+ ? "bg-card text-text border border-line-strong"
+ : "text-text2 border border-transparent hover:text-text"
+ }`}
                 >
                   Тонкая настройка
                 </button>
@@ -558,7 +558,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
 
               <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto space-y-3 pr-1 pb-2">
                 {metaError && (
-                  <div className="text-[12.5px] text-[#E57373] bg-[#18181B] border border-[#E57373]/30 rounded-lg px-3 py-2">
+                  <div className="text-[12.5px] text-danger bg-card border border-danger/30 rounded-lg px-3 py-2">
                     {metaError}
                   </div>
                 )}
@@ -567,8 +567,8 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                   <>
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium text-[#E4E4E7]">Сцена</span>
-                        {metaLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />}
+                        <span className="text-[13px] font-medium text-cta-hover">Сцена</span>
+                        {metaLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-text3" />}
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {scenes.map((item) => {
@@ -581,19 +581,19 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                               onClick={() => setScene(item.id)}
                               aria-pressed={active}
                               className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-left transition-colors disabled:opacity-60 ${
-                                active
-                                  ? "bg-[#18181B] border-white/[0.2]"
-                                  : "bg-[#111113] border-white/[0.07] hover:border-white/[0.16]"
-                              }`}
+ active
+ ? "bg-card border-accent/60"
+ : "bg-bg1 border-line hover:border-line-strong"
+ }`}
                             >
                               <span
-                                className={`mt-0.5 shrink-0 ${active ? "text-[#F4F4F5]" : "text-[#9CA3AF]"}`}
+                                className={`mt-0.5 shrink-0 ${active ? "text-text" : "text-text2"}`}
                               >
                                 {SCENE_ICONS[item.id] || <Sparkles className="w-4 h-4" />}
                               </span>
                               <span className="min-w-0">
-                                <span className="block text-[13px] font-medium text-[#F4F4F5]">{item.name}</span>
-                                <span className="block mt-0.5 text-[12px] text-[#9CA3AF] leading-snug">
+                                <span className="block text-[13px] font-medium text-text">{item.name}</span>
+                                <span className="block mt-0.5 text-[12px] text-text2 leading-snug">
                                   {item.description}
                                 </span>
                               </span>
@@ -604,7 +604,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                     </div>
 
                     <div className="space-y-2">
-                      <span className="text-[13px] font-medium text-[#E4E4E7]">Палитра</span>
+                      <span className="text-[13px] font-medium text-cta-hover">Палитра</span>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         {palettes.map((p) => {
                           const active = palette === p.id;
@@ -617,16 +617,16 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                               aria-pressed={active}
                               title={p.description}
                               className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[12.5px] transition-colors disabled:opacity-60 ${
-                                active
-                                  ? "bg-[#18181B] border-white/[0.22] text-[#F4F4F5]"
-                                  : "bg-[#111113] border-white/[0.07] text-[#A1A1AA] hover:text-[#F4F4F5] hover:border-white/[0.16]"
-                              }`}
+ active
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg1 border-line text-text2 hover:text-text hover:border-line-strong"
+ }`}
                             >
                               <span className="inline-flex items-center gap-0.5">
                                 {(p.preview_colors || []).slice(0, 3).map((hex) => (
                                   <span
                                     key={hex}
-                                    className="w-3.5 h-3.5 rounded-full border border-white/20"
+                                    className="w-3.5 h-3.5 rounded-full border border-line-strong"
                                     style={{ backgroundColor: hex }}
                                   />
                                 ))}
@@ -638,9 +638,9 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                       </div>
                     </div>
 
-                    <div className="rounded-xl border border-white/[0.07] bg-[#111113] p-3 space-y-3">
+                    <div className="rounded-xl border border-line bg-bg1 p-3 space-y-3">
                       <div className="space-y-1.5">
-                        <span className="block text-[12.5px] text-[#9CA3AF]">Формат</span>
+                        <span className="block text-[12.5px] text-text2">Формат</span>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {aspectOptions.map((opt) => {
                             const active = aspect === opt.id;
@@ -651,10 +651,10 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                                 disabled={isRunning}
                                 onClick={() => setAspect(opt.id)}
                                 className={`px-2.5 py-2 rounded-lg border text-[12.5px] font-medium transition-colors disabled:opacity-60 ${
-                                  active
-                                    ? "bg-[#18181B] border-white/[0.18] text-[#F4F4F5]"
-                                    : "bg-[#09090B] border-white/[0.07] text-[#9CA3AF] hover:text-[#F4F4F5]"
-                                }`}
+ active
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2 hover:text-text"
+ }`}
                               >
                                 {opt.label}
                               </button>
@@ -665,7 +665,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1.5">
-                          <span className="block text-[12.5px] text-[#9CA3AF]">Длительность</span>
+                          <span className="block text-[12.5px] text-text2">Длительность</span>
                           <div className="flex flex-wrap gap-1.5">
                             {DURATIONS.map((d) => (
                               <button
@@ -674,10 +674,10 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                                 disabled={isRunning}
                                 onClick={() => setDuration(d)}
                                 className={`px-2.5 py-1.5 rounded-lg border text-[12.5px] transition-colors disabled:opacity-60 ${
-                                  duration === d
-                                    ? "bg-[#18181B] border-white/[0.18] text-[#F4F4F5]"
-                                    : "bg-[#09090B] border-white/[0.07] text-[#9CA3AF] hover:text-[#F4F4F5]"
-                                }`}
+ duration === d
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2 hover:text-text"
+ }`}
                               >
                                 {d} с
                               </button>
@@ -686,7 +686,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                         </div>
 
                         <div className="space-y-1.5">
-                          <span className="block text-[12.5px] text-[#9CA3AF]">FPS</span>
+                          <span className="block text-[12.5px] text-text2">FPS</span>
                           <div className="flex gap-1.5">
                             {[30, 60].map((value) => (
                               <button
@@ -695,10 +695,10 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                                 disabled={isRunning}
                                 onClick={() => setFps(value)}
                                 className={`px-2.5 py-1.5 rounded-lg border text-[12.5px] transition-colors disabled:opacity-60 ${
-                                  fps === value
-                                    ? "bg-[#18181B] border-white/[0.18] text-[#F4F4F5]"
-                                    : "bg-[#09090B] border-white/[0.07] text-[#9CA3AF] hover:text-[#F4F4F5]"
-                                }`}
+ fps === value
+ ? "bg-card border-line-strong text-text"
+ : "bg-bg0 border-line text-text2 hover:text-text"
+ }`}
                               >
                                 {value}
                               </button>
@@ -707,13 +707,13 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                         </div>
                       </div>
 
-                      <div className="space-y-2 border-t border-white/[0.06] pt-2.5">
+                      <div className="space-y-2 border-t border-line pt-2.5">
                         <label className="flex items-center justify-between gap-2 cursor-pointer">
-                          <span className="inline-flex items-center gap-2 text-[13px] text-[#E4E4E7]">
+                          <span className="inline-flex items-center gap-2 text-[13px] text-cta-hover">
                             {soundEnabled ? (
-                              <Volume2 className="w-4 h-4 text-[#9CA3AF]" />
+                              <Volume2 className="w-4 h-4 text-text2" />
                             ) : (
-                              <VolumeX className="w-4 h-4 text-[#71717A]" />
+                              <VolumeX className="w-4 h-4 text-text3" />
                             )}
                             Звук отскоков
                           </span>
@@ -722,13 +722,13 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                             disabled={isRunning}
                             checked={soundEnabled}
                             onChange={(e) => setSoundEnabled(e.target.checked)}
-                            className="rounded accent-[#E4E4E7] disabled:opacity-50"
+                            className="rounded accent-cta-hover disabled:opacity-50"
                           />
                         </label>
                         <div className={soundEnabled ? "" : "opacity-50"}>
-                          <div className="flex justify-between text-[12px] text-[#9CA3AF] mb-1">
+                          <div className="flex justify-between text-[12px] text-text2 mb-1">
                             <span>Громкость</span>
-                            <span className="tabular-nums text-[#E4E4E7]">
+                            <span className="tabular-nums text-cta-hover">
                               {Math.round(soundVolume * 100)}%
                             </span>
                           </div>
@@ -740,7 +740,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                             disabled={isRunning || !soundEnabled}
                             value={soundVolume}
                             onChange={(e) => setSoundVolume(Number(e.target.value))}
-                            className="w-full accent-[#E4E4E7] disabled:cursor-not-allowed"
+                            className="w-full accent-cta-hover disabled:cursor-not-allowed"
                             aria-label="Громкость звука отскоков"
                           />
                         </div>
@@ -748,7 +748,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="block text-[12.5px] text-[#9CA3AF]">
+                      <label className="block text-[12.5px] text-text2">
                         Имя файла (необязательно)
                       </label>
                       <input
@@ -758,7 +758,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                         onChange={(e) => setName(e.target.value)}
                         placeholder="Например, neon_arena — без имени соберётся автоматически"
                         maxLength={80}
-                        className="w-full px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[13px] text-[#F4F4F5] placeholder:text-[#9CA3AF] disabled:opacity-60"
+                        className="w-full px-2.5 py-2 rounded-lg bg-bg0 border border-line-strong text-[13px] text-text placeholder:text-text2 disabled:opacity-60"
                       />
                     </div>
                   </>
@@ -829,22 +829,22 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                       />
                     </div>
 
-                    <div className="rounded-xl border border-white/[0.07] bg-[#111113] p-3 space-y-2">
-                      <span className="block text-[12.5px] text-[#D4D4D8]">Seed</span>
+                    <div className="rounded-xl border border-line bg-bg1 p-3 space-y-2">
+                      <span className="block text-[12.5px] text-text2">Seed</span>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <input
                           type="number"
                           value={seedText}
                           disabled={isRunning}
                           onChange={(e) => setSeedText(e.target.value)}
-                          className="min-w-0 flex-1 px-2.5 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.1] text-[12.5px] text-[#F4F4F5] tabular-nums disabled:opacity-60"
+                          className="min-w-0 flex-1 px-2.5 py-1.5 rounded-lg bg-bg0 border border-line-strong text-[12.5px] text-text tabular-nums disabled:opacity-60"
                           placeholder="42"
                         />
                         <button
                           type="button"
                           disabled={isRunning}
                           onClick={() => setSeedText(String(randomSeed()))}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-[#E4E4E7] inline-flex items-center gap-1 disabled:opacity-50"
+                          className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-cta-hover inline-flex items-center gap-1 disabled:opacity-50"
                           title="Случайный seed"
                         >
                           <Dices className="w-3.5 h-3.5" />
@@ -854,7 +854,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                           type="button"
                           disabled={isRunning}
                           onClick={handleResetFine}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-[12.5px] text-[#E4E4E7] inline-flex items-center gap-1 disabled:opacity-50"
+                          className="px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12.5px] text-cta-hover inline-flex items-center gap-1 disabled:opacity-50"
                           title="Сбросить тонкую настройку к стандарту"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
@@ -863,14 +863,14 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                       </div>
                     </div>
 
-                    <p className="text-[12px] text-slate-500 leading-relaxed">
+                    <p className="text-[12px] text-text3 leading-relaxed">
                       Параметры сразу отображаются в живом превью слева и применяются к готовому ролику.
                     </p>
                   </div>
                 )}
 
                 {jobError && (
-                  <div className="text-[12.5px] text-[#E57373] bg-[#18181B] border border-[#E57373]/30 rounded-lg px-3 py-2 leading-relaxed">
+                  <div className="text-[12.5px] text-danger bg-card border border-danger/30 rounded-lg px-3 py-2 leading-relaxed">
                     {jobError}
                   </div>
                 )}
@@ -880,23 +880,23 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
         </div>
 
         {/* Footer */}
-        <div className="modal-compact-foot px-4 py-3 border-t border-white/[0.07] bg-[#111113] space-y-2 shrink-0">
+        <div className="modal-compact-foot px-4 py-3 border-t border-line bg-bg1 space-y-2 shrink-0">
           {isRunning && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12.5px] text-[#D4D4D8]">
+              <div className="flex items-center justify-between text-[12.5px] text-text2">
                 <span>{cancelling ? "Отменяю генерацию…" : "Генерирую залипалку…"}</span>
                 <span className="tabular-nums">{progress}%</span>
               </div>
-              <div className="h-1.5 w-full rounded-full bg-[#27272A] overflow-hidden">
+              <div className="h-1.5 w-full rounded-full bg-raised overflow-hidden">
                 <div
-                  className="h-full bg-[#FAFAFA] transition-[width] duration-300"
+                  className="h-full bg-cta transition-[width] duration-300"
                   style={{ width: `${progress}%` }}
                 />
               </div>
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[12.5px] text-slate-500">
+            <div className="text-[12.5px] text-text3">
               {jobState === "done" && result
                 ? `Готово: ${result.name}`
                 : isRunning
@@ -909,7 +909,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                   type="button"
                   disabled={cancelling}
                   onClick={() => void handleCancel()}
-                  className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#18181B] hover:bg-[#222226] border border-white/[0.1] text-[#E57373] disabled:opacity-50 inline-flex items-center gap-1.5"
+                  className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-card hover:bg-raised border border-line-strong text-danger disabled:opacity-50 inline-flex items-center gap-1.5"
                 >
                   {cancelling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3 h-3" />}
                   Отмена
@@ -918,7 +918,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
               <button
                 type="button"
                 onClick={handleClose}
-                className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-[#18181B] hover:bg-[#222226] border border-white/[0.08] text-slate-200 transition"
+                className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-card hover:bg-raised border border-line text-text transition"
               >
                 Закрыть
               </button>
@@ -926,7 +926,7 @@ export const RetentionGeneratorModal: React.FC<Props> = ({ open, onClose, onGene
                 type="button"
                 disabled={isRunning || metaLoading}
                 onClick={() => void handleStart()}
-                className="px-4 py-1.5 rounded-lg text-[12.5px] font-semibold bg-[#FAFAFA] hover:bg-[#E4E4E7] text-[#09090B] disabled:opacity-40 inline-flex items-center gap-1.5 transition"
+                className="px-4 py-1.5 rounded-lg text-[12.5px] font-semibold bg-cta hover:bg-cta-hover text-cta-ink disabled:opacity-40 inline-flex items-center gap-1.5 transition"
               >
                 {isRunning ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

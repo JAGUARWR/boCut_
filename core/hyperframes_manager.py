@@ -1260,6 +1260,7 @@ def render_project(
         "TEMP": str(render_tmp),
         "TMPDIR": str(render_tmp),
         "LOCALAPPDATA": str(local_app),
+        "ALPHA_MODE": "1",
         "NO_COLOR": "1",
     }
     if ffprobe_path is not None:
