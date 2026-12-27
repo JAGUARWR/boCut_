@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Терминальный установщик boCut Studio (open-source, без Nuitka/PyInstaller).
 .DESCRIPTION
