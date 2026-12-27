@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Терминальный установщик boCut Studio (open-source, без Nuitka/PyInstaller).
 .DESCRIPTION
@@ -636,7 +636,7 @@ $marker = @{
     install_dir = $InstallDir
     data_dir    = $DataDir
     branch      = $Branch
-    version     = "1.9.0"
+    version     = "1.9.1"
 } | ConvertTo-Json
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_install.json"), $marker, $utf8NoBom)
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_data_dir"), $DataDir, $utf8NoBom)

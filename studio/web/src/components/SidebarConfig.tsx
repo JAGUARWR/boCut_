@@ -1,4 +1,4 @@
-﻿import React from "react";
+import React from "react";
 import {
   Clapperboard,
   Download,
@@ -85,7 +85,7 @@ export const SidebarConfig: React.FC<Props> = ({
         <div className="min-w-0">
           <div className="text-[13px] font-semibold text-text leading-none">boCut Studio</div>
           <div className="text-[11.5px] text-text3 mt-1 tabular-nums leading-none">
-            v{health?.app_version || "1.9.0"}
+            v{health?.app_version || "1.9.1"}
           </div>
         </div>
       </div>

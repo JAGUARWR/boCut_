@@ -33,7 +33,7 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
