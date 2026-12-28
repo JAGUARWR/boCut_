@@ -15,6 +15,7 @@ import {
 import { RetentionLiveCanvas } from "./RetentionLiveCanvas";
 
 interface Props {
+  tools?:{select:(id:string)=>void; selected:string; snap:boolean; guides:boolean};
   config: StudioConfig;
   assets: AssetsInfo | null;
   compact?: boolean;
@@ -47,7 +48,7 @@ const ACCENT_HEX: Record<string, string> = {
 export const ClipLivePreview: React.FC<Props> = ({
   config,
   assets,
-  compact = false,
+  compact = false, tools,
   sampleHookText,
   previewRetention,
   onChange,
@@ -419,14 +420,14 @@ export const ClipLivePreview: React.FC<Props> = ({
     8,
     Math.min(88, safeNum(config.hook_y_pct, (Math.max(0, Math.min(1600, safeNum(config.hook_y, 384))) / 1920) * 100))
   );
-  const hookYPct = safeHookYPct(config.crop_mode, rawHookYPct, {
+  const hookYPct = config.edit_hook?rawHookYPct:safeHookYPct(config.crop_mode, rawHookYPct, {
     camPct: config.cam_pct,
     webcamLocked: webcamLockedPreview,
     hasRetention,
     hookFontSize: hookBaseFont,
   });
   const hookFont = `${safeNum(hookBaseFont, 58) * 100 / 1080}cqw`;
-  const hookVisible = previewTimeSec == null || previewTimeSec < safeNum(config.hook_duration_sec, 3.5);
+  const hookVisible = previewTimeSec == null || (previewTimeSec >= 0 && previewTimeSec < safeNum(config.hook_duration_sec, 3.5));
   const hookBgStyle = config.hook_bg_style || "dark_box";
   const hookBgOpacity = Math.max(0, Math.min(1, safeNum(config.hook_bg_opacity, 0.75)));
   const hookMaxWidthPct = Math.max(50, Math.min(96, safeNum(config.hook_max_width_pct, 84)));
@@ -527,11 +528,125 @@ export const ClipLivePreview: React.FC<Props> = ({
     });
   };
 
+  const move = useRef<((x: number, y: number) => void) | null>(null);
+  const [lines, setLines] = useState<number[]>([]);
+  const events = config.hf_overlay_events || [],
+    titles = config.text_layers || [];
+  const camera = config.camera_box || { x: 50, y: config.cam_top ? camPct / 2 : 100 - camPct / 2, scale: 1 };
+  const screen = config.screen_box || {
+    x: 50,
+    y: config.cam_top ? 50 + camPct / 2 : 50 - camPct / 2,
+    scale: 1,
+  };
+  const place = (x: number, y: number) => ({
+    left: x + "%",
+    top: y + "%",
+    transform: "translate(-50%,-50%)",
+  });
+  const zone = (id: string) => {
+    const cam = id === "camera",
+      p = cam ? camera : screen;
+    return tools
+      ? {
+          ...place(p.x, p.y),
+          width: p.scale * 100 + "%",
+          height: (cam ? camPct : 100 - camPct) * p.scale + "%",
+          position: "absolute" as const,
+          zIndex: cam ? 2 : 1,
+          flex: "none",
+        }
+      : {};
+  };
+  const bind = (id: string) =>
+    tools
+      ? {
+          "data-object": id,
+          "data-selected": tools.selected === id,
+          onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+            if (!onChange || !stageRef.current) return;
+            e.stopPropagation();
+            e.preventDefault();
+            tools.select(id);
+            const stage = stageRef.current,
+              rect = stage.getBoundingClientRect(),
+              box = e.currentTarget.getBoundingClientRect();
+            stage.setPointerCapture(e.pointerId);
+            const resize = (e.target as HTMLElement).hasAttribute("data-resize");
+            const x0 = e.clientX,
+              y0 = e.clientY;
+            const limit = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+            move.current = (cx, cy) => {
+              const snap = (n: number, points: number[]) =>
+                tools.snap ? (points.find((p) => Math.abs(p - n) < 1.8) ?? n) : n;
+              const visualX = limit(
+                snap(((box.left + box.width / 2 - rect.left + cx - x0) * 100) / rect.width, [8, 50, 84]),
+                0,
+                100,
+              );
+              const x = config.clip_mirror && (id === "camera" || id === "screen") ? 100 - visualX : visualX;
+              const y = limit(
+                snap(((box.top + box.height / 2 - rect.top + cy - y0) * 100) / rect.height, [11, 50, 84]),
+                0,
+                100,
+              );
+              setLines(resize ? [] : [visualX, y]);
+              const k = 1 + (2 * (x === visualX ? 1 : -1) * (cx - x0)) / Math.max(1, box.width);
+              if (id === "camera" || id === "screen") {
+                const p = id === "camera" ? camera : screen;
+                onChange({
+                  [id + "_box"]: resize ? { ...p, scale: limit(p.scale * k, 0.2, 2) } : { ...p, x, y },
+                });
+              } else if (id === "hook")
+                onChange(
+                  resize
+                    ? { hook_font_size: limit(Math.round(k * hookBaseFont), 28, 110) }
+                    : { hook_x_pct: limit(x, 10, 90), hook_y_pct: limit(y, 8, 88) },
+                );
+              else if (id === "subs")
+                onChange(
+                  resize
+                    ? { sub_size: limit(Math.round(k * subFontSize), 56, 136) }
+                    : { subtitle_x_pct: limit(x, 5, 95), subtitle_y_pct: limit(y, 10, 92) },
+                );
+              else if (id === "banner")
+                onChange(
+                  resize
+                    ? { banner_scale: limit(Math.round(k * bannerWidthPct), 10, 100) }
+                    : { banner_x_pct: x, banner_y: Math.round(y * 19.2) },
+                );
+              else if (id.startsWith("ai"))
+                onChange({
+                  hf_overlay_events: events.map((v, i) =>
+                    id === "ai" + i
+                      ? {
+                          ...v,
+                          manual: true,
+                          ...(resize ? { scale: limit((v.scale || 1) * k, 0.4, 2) } : { x, y }),
+                        }
+                      : v,
+                  ),
+                });
+              else
+                onChange({
+                  text_layers: titles.map((v, i) =>
+                    id === "title" + i
+                      ? { ...v, ...(resize ? { size: limit(Math.round(v.size * k), 24, 180) } : { x, y }) }
+                      : v,
+                  ),
+                });
+            };
+          },
+        }
+      : {};
+  const handle = (id: string) => tools && <i data-resize={id} title="Изменить размер" />;
+  const visible = (v: { hidden?: boolean; start_sec: number; duration_sec: number }) =>
+    !v.hidden && (previewTimeSec ?? 0) >= v.start_sec && (previewTimeSec ?? 0) < v.start_sec + v.duration_sec;
   return (
     <div className="flex flex-col items-center">
       <div
-        ref={stageRef}
+        ref={stageRef} onLostPointerCapture={()=>{move.current=null;setLines([])}}
         onPointerMove={(e) => {
+          move.current?.(e.clientX,e.clientY);
           if (draggingBadge) updateBadgeFromPointer(e.clientX, e.clientY);
           if (draggingBanner) updateBannerFromPointer(e.clientY);
           if (draggingHook) updateHookFromPointer(e.clientX, e.clientY);
@@ -562,6 +677,7 @@ export const ClipLivePreview: React.FC<Props> = ({
       >
         {/* Основной кадр */}
         <div
+          style={tools&&!isReadyClipVideo?{filter:"brightness("+(1+(config.clip_brightness||0))+") contrast("+(config.clip_contrast??1)+") saturate("+(config.clip_saturation??1)+")",transform:config.clip_mirror?"scaleX(-1)":undefined}:undefined}
           className="absolute inset-0 z-0 flex flex-col"
           onLoadedMetadataCapture={(event) => {
             const video = event.target;
@@ -654,7 +770,7 @@ export const ClipLivePreview: React.FC<Props> = ({
           ) : config.crop_mode === "split" && !hasRetention && splitHasWebcam ? (
             <>
               <div
-                style={{ height: `${camPct}%` }}
+                {...bind("camera")} style={{height:camPct+"%",...zone("camera")}}
                 className={`${
  config.cam_top ? "order-1" : "order-2"
  } relative bg-raised flex items-center justify-center border-line-strong overflow-hidden ${
@@ -684,8 +800,9 @@ export const ClipLivePreview: React.FC<Props> = ({
                 <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/50 text-[12.5px] text-text2 tabular-nums">
                   {Math.round(camPct)}%
                 </span>
+                {handle("camera")}
               </div>
-              <div
+              <div {...bind("screen")} style={zone("screen")}
                 className={`${
  config.cam_top ? "order-2" : "order-1"
  } flex-1 relative bg-bg1 flex items-center justify-center overflow-hidden`}
@@ -753,6 +870,7 @@ export const ClipLivePreview: React.FC<Props> = ({
                     </div>
                   </div>
                 )}
+                {handle("screen")}
               </div>
             </>
           ) : hasRetention ? (() => {
@@ -926,7 +1044,7 @@ export const ClipLivePreview: React.FC<Props> = ({
         {!isReadyClipVideo && (
           <>
         {/* Разделитель */}
-        {config.separator && splitHasWebcam && !blurWebcam && (
+        {!config.camera_box && !config.screen_box && config.separator && splitHasWebcam && !blurWebcam && (
           <div
             className="absolute inset-x-0 -translate-y-1/2 h-[0.3125%] z-[5]"
             style={{ top: `${hasRetention || config.cam_top ? camPct : 100 - camPct}%`, backgroundColor: config.sep_color || "#FFFFFF" }}
@@ -961,12 +1079,12 @@ export const ClipLivePreview: React.FC<Props> = ({
               e.currentTarget.setPointerCapture(e.pointerId);
               setDraggingHook(true);
             }}
-            title={onChange ? "Перетащите хук мышкой по превью" : undefined}
+            {...bind("hook")} title={onChange ? "Перетащите хук мышкой по превью" : undefined}
             style={{
               left: `${hookXPct}%`,
               top: `${hookYPct}%`,
               maxWidth: `${hookMaxWidthPct}%`,
-              transform: "translate(-50%, -50%)",
+              transform: "translate(-50%, -50%)",width:"max-content",
               fontSize: hookFont,
               fontFamily: config.hook_font_name || "Montserrat ExtraBold, sans-serif",
               color: config.hook_text_color || config.hook_color || "#FFFFFF",
@@ -987,7 +1105,7 @@ export const ClipLivePreview: React.FC<Props> = ({
  onChange ? (draggingHook ? "cursor-grabbing ring-1 ring-white/60" : "cursor-grab hover:ring-1 hover:ring-white/40") : ""
  }`}
           >
-            {hookDisplayText}
+            {handle("hook")}{hookDisplayText}
           </div>
         )}
 
@@ -1001,6 +1119,7 @@ export const ClipLivePreview: React.FC<Props> = ({
             alt="Картинка поверх клипа"
             draggable={false}
             onPointerDown={(e) => {
+              tools?.select("image");
               if (!onOverlayPositionChange) return;
               e.preventDefault();
               e.stopPropagation();
@@ -1029,7 +1148,7 @@ export const ClipLivePreview: React.FC<Props> = ({
         {bannerFileKey && (
           <div
             style={{
-              top: `${bannerTopPct}%`,
+              left:(config.banner_x_pct??50)+"%",top:bannerTopPct+"%",
               width: `${bannerWidthPct}%`,
               aspectRatio:
                 bannerAsset?.width && bannerAsset?.height
@@ -1042,11 +1161,12 @@ export const ClipLivePreview: React.FC<Props> = ({
               e.currentTarget.setPointerCapture(e.pointerId);
               setDraggingBanner(true);
             }}
-            title={onChange ? "Перетащите баннер по вертикали" : bannerFileKey}
+            {...bind("banner")} title={onChange ? "Перетащите баннер по вертикали" : bannerFileKey}
             className={`group absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 ${
  onChange ? (draggingBanner ? "cursor-grabbing" : "cursor-grab") : ""
  }`}
           >
+            {handle("banner")}
             {bannerLoadError ? (
               <div className="px-2 py-1.5 rounded-lg bg-bg0/90 border border-line-strong text-center">
                 <div className="text-[12.5px] font-medium text-text truncate">{bannerFileKey}</div>
@@ -1134,6 +1254,12 @@ export const ClipLivePreview: React.FC<Props> = ({
           </div>
         )}
 
+        {tools&&titles.map((v,i)=>visible(v)&&<div key={i} {...bind("title"+i)} className="cut-title" style={{...place(v.x,v.y),fontSize:v.size/10.8+"cqw",fontFamily:v.font,color:v.color,background:v.background+Math.round(v.opacity*255).toString(16).padStart(2,"0")}}>{v.text}{handle("title"+i)}</div>)}
+        {tools&&config.hf_enabled&&events.map((v,i)=>visible(v)&&<div key={i} {...bind("ai"+i)} className="cut-event"
+          style={{...place(v.x??(v.position?.endsWith("right")?74:26),v.y??(v.position?.startsWith("mid")?45:21)),scale:v.scale||1,borderColor:v.accent||"#4DA8FF"}}>
+          <strong>{v.value||v.emoji||v.author}</strong>{v.title} {v.text} {v.items?.join(" · ")} {v.left_text} {v.right_text}{handle("ai"+i)}</div>)}
+        {tools&&(tools.guides||lines.length>0)&&<div className="cut-guides"/>}
+        {lines[0]===50&&<div className="cut-guide-x"/>}{lines[1]===50&&<div className="cut-guide-y"/>}
         {/* Субтитры (перетаскиваются по вертикали) */}
         {config.sub_style !== "Выкл" && (
           <div
@@ -1144,18 +1270,18 @@ export const ClipLivePreview: React.FC<Props> = ({
               setDraggingSubs(true);
             }}
             style={{
-              top: `${subtitleYPct}%`,
+              left:((config.subtitle_x_pct??50)-45)+"%",width:"90%",top:subtitleYPct+"%",
               transform: config.subtitle_y_pct == null ? "translateY(-100%)" : "translateY(-50%)",
               fontFamily: config.sub_font || "sans-serif",
               fontSize: previewFont,
               textShadow: subOutlineShadow,
             }}
-            title={onChange ? "Перетащите, чтобы изменить позицию субтитров" : undefined}
+            {...bind("subs")} title={onChange ? "Перетащите, чтобы изменить позицию субтитров" : undefined}
             className={`absolute inset-x-3 z-20 text-center font-extrabold leading-tight ${
  onChange ? (draggingSubs ? "cursor-grabbing" : "cursor-grab") : "pointer-events-none"
  }`}
           >
-            {liveSubtitleWords != null ? (
+            {handle("subs")}{liveSubtitleWords != null ? (
               liveSubtitleWords.length === 0 ? (
                 <span className="sr-only">Субтитров сейчас нет</span>
               ) : config.sub_style === "Караоке" ? (

@@ -294,6 +294,29 @@ async function run() {
           censor.click();
           await delay();
           if (!app.textContent.includes("Отмечено слов для запикивания: 1")) throw Error("censor count");
+          const layers = () => dialog.querySelectorAll(".cut-title").length;
+          const history = async shiftKey => {
+            window.dispatchEvent(new KeyboardEvent("keydown", {
+              code:"KeyZ", ctrlKey:true, shiftKey, cancelable:true
+            }));
+            await delay();
+          };
+          dialog.querySelector('[data-tab="layers"]').click();
+          await delay();
+          [...dialog.querySelectorAll("button")].find(b => b.textContent.includes("Добавить титр")).click();
+          await delay();
+          if (layers() !== 1 || !dialog.querySelector(".cut-block")) throw Error("title preview or time block");
+          dialog.querySelector('[title="Дублировать"]').click();
+          await delay();
+          if (layers() !== 2) throw Error("duplicate title");
+          dialog.querySelector('[title="Видимость"]').click();
+          await delay();
+          if (layers() !== 1) throw Error("hide title");
+          await history(false);
+          if (layers() !== 2) throw Error("undo hide");
+          await history(true);
+          if (layers() !== 1) throw Error("redo hide");
+
         }
       } catch (e) { issues.push([name, scale, String(e)]); }
       finally { root.unmount(); }
