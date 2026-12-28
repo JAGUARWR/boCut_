@@ -363,9 +363,16 @@ export const ClipsGrid: React.FC<Props> = ({
     }
   }, [logs, showLogs]);
 
+  const focus=clips.find(v=>v.id===selectedClipId&&v.status==="ready")||clips.find(v=>v.status==="ready");
+  const [expanded,setExpanded]=React.useState(false);
   return (
     <main className="flex-1 min-w-0 flex flex-col h-full bg-bg0">
       {/* Minimalist Launch Bar */}
+      {focus&&<div className="studio-bar"><strong className="truncate">{project?.title||"Студия 9:16"}</strong>
+       <span>Клипы · {clips.length}</span>
+       <button className="ui-btn ui-btn-secondary" onClick={()=>setExpanded(!expanded)}>{expanded?"Свернуть":"Настройки проекта"}</button>
+       <button className="ui-btn ui-btn-primary" onClick={()=>onEditClip(focus)}>Редактировать клип</button></div>}
+      <div className={focus&&!expanded&&!isActive&&!errorMsg?"hidden":"studio-controls"}>
       <div className="px-6 py-4 border-b border-line bg-bg1 space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
@@ -1204,6 +1211,13 @@ export const ClipsGrid: React.FC<Props> = ({
         )}
       </div>
 
+      </div>
+      <div className="studio-desk">
+      {focus&&<section className="studio-monitor">
+        <video controls preload="metadata" playsInline poster={focus.thumb_path?"/api/media/thumb/"+focus.id:undefined}
+         src={"/api/media/clip/"+focus.id+"?v="+encodeURIComponent(focus.updated_at||focus.mp4_path||"")}/>
+        <div className="truncate">#{focus.index_num+1}　{focus.title}</div>
+      </section>}
       {/* Clips Grid */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {clips.some((c) => c.status === "ready") && (
@@ -1302,7 +1316,7 @@ export const ClipsGrid: React.FC<Props> = ({
                           ? projectStopped
                             ? "Не запущено"
                             : "В очереди…"
-                          : "Ожидание…"}
+                          : clip.status === "ready" ? "Без миниатюры" : "Ожидание…"}
                       </div>
                     )}
 
@@ -1506,6 +1520,7 @@ export const ClipsGrid: React.FC<Props> = ({
         )}
       </div>
 
+      </div>
     </main>
   );
 };

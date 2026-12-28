@@ -544,3 +544,12 @@ button.bg-cta:disabled {
   color: var(--text-3) !important;
   opacity: 1 !important;
 }
+.studio-bar{display:flex;align-items:center;gap:16px;padding:12px 16px;border-bottom:1px solid #253142;font-size:13px;font-variant-numeric:tabular-nums}
+.studio-bar strong{flex:1;font-size:16px}
+.studio-bar span{color:#a7bacd}
+.studio-controls{max-height:54%;overflow:auto;overscroll-behavior:contain}
+.studio-desk{display:flex;flex:1;min-height:0}
+.studio-monitor{display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px;width:50%;max-width:680px;background:#05080d;border-right:1px solid #253142}
+.studio-monitor video{height:0;flex:1;aspect-ratio:9/16;max-width:100%;background:black;border-radius:6px}
+.studio-monitor div{max-width:100%;font-size:13px}
+.studio-desk>div{min-width:0;overscroll-behavior:contain}
