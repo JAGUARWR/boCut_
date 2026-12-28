@@ -90,7 +90,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
   const list = Array.isArray(events) ? events : [];
 
   const patchAt = (idx: number, patch: Partial<HyperframesOverlayEvent>) => {
-    onChange(list.map((ev, i) => (i === idx ? { ...ev, ...patch } : ev)));
+    onChange(list.map((ev, i) => (i === idx ? { ...ev, ...patch, manual:true } : ev)));
   };
 
   const removeAt = (idx: number) => {
@@ -98,7 +98,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
   };
 
   const addEvent = () => {
-    if (list.length >= 4) return;
+    if (list.length >= 20) return;
     const lastEnd = list.reduce((acc, ev) => {
       const start = num(ev.start_sec, 0);
       const dur = num(ev.duration_sec, 2.5);
@@ -109,7 +109,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
     onChange([
       ...list,
       {
-        type: "counter_card",
+        manual:true, type: "counter_card",
         start_sec: Math.round(start * 10) / 10,
         duration_sec: Math.round(dur * 10) / 10,
         title: "оборот",
@@ -133,10 +133,10 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
         </div>
         <button
           type="button"
-          disabled={disabled || list.length >= 4}
+          disabled={disabled || list.length >= 20}
           onClick={addEvent}
           className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12px] text-text disabled:opacity-40"
-          title={list.length >= 4 ? "Максимум 4 плашки на клип" : undefined}
+          title={list.length >= 20 ? "Максимум 20 плашки на клип" : undefined}
         >
           <Plus className="w-3.5 h-3.5" />
           Добавить
@@ -165,9 +165,14 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
             };
             return (
               <div
-                key={idx}
+                key={idx} data-layer={"ai"+idx}
                 className="rounded-xl bg-bg0 border border-line p-3 space-y-2"
               >
+                <div className="flex items-center gap-3 text-xs">
+                  <button disabled={list.length>=20} onClick={()=>onChange([...list,{...ev,manual:true,y:60,x:50}])}>Дублировать</button>
+                  <button onClick={()=>patchAt(idx,{hidden:!ev.hidden})}>{ev.hidden?"Показать":"Скрыть"}</button>
+                  <input type="color" title="Контур" value={ev.accent||"#4da8ff"} onChange={e=>patchAt(idx,{accent:e.target.value})}/>
+                </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12.5px] font-medium text-text">
                     Плашка #{idx + 1}
@@ -212,7 +217,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                       value={position}
                       onChange={(e) =>
                         patchAt(idx, {
-                          position: e.target.value as HyperframesOverlayEvent["position"],
+                          x:undefined, y:undefined, position: e.target.value as HyperframesOverlayEvent["position"],
                         })
                       }
                       className={inputCls}
@@ -247,12 +252,12 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                       type="number"
                       disabled={disabled}
                       min={0.8}
-                      max={4.5}
+                      max={6}
                       step={0.1}
                       value={num(ev.duration_sec, 2.6)}
                       onChange={(e) =>
                         patchAt(idx, {
-                          duration_sec: Math.max(0.8, Math.min(4.5, num(e.target.value, 2.6))),
+                          duration_sec: Math.max(0.8, Math.min(6, num(e.target.value, 2.6))),
                         })
                       }
                       className={`${inputCls} tabular-nums`}

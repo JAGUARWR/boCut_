@@ -21,6 +21,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from core.clip_edits import bounded, color, font
+
 HF_WIDTH = 1080
 HF_HEIGHT = 1920
 HF_FPS = 30
@@ -254,6 +256,8 @@ def normalize_overlay_events(
     for idx, item in enumerate(raw_events[:32]):
         if not isinstance(item, dict):
             continue
+        if item.get("hidden"):
+            continue
         raw_type = str(item.get("type") or "").strip().lower().replace("-", "_").replace(" ", "_")
         etype = type_aliases.get(raw_type, raw_type)
         if etype not in HF_EVENT_TYPES:
@@ -358,6 +362,13 @@ def normalize_overlay_events(
                 text = ""
             event.update({"title": title, "text": text, "value": value})
 
+        if item.get("manual"):
+            event["manual"] = True
+            event["scale"] = bounded(item.get("scale"), 1, .4, 2)
+            event["accent"] = color(item.get("accent"), "#4DA8FF")
+            if item.get("x") is not None:
+                event["x"] = bounded(item.get("x"), 50, 0, 100)
+                event["y"] = bounded(item.get("y"), 50, 0, 100)
         cleaned.append(event)
 
     cleaned.sort(key=lambda ev: (float(ev["start_sec"]), float(ev["duration_sec"])))
@@ -368,6 +379,9 @@ def normalize_overlay_events(
     for ev in cleaned:
         if len(result) >= max(1, int(max_events)):
             break
+        if ev.get("manual"):
+            result.append(ev)
+            continue
         start = max(float(ev["start_sec"]), cursor)
         if hook_end > 0.0 and str(ev["position"]).startswith("top") and start < hook_end:
             start = hook_end
@@ -478,6 +492,7 @@ def build_manifest(
     hook_duration: float = 3.2,
     progress_bar: bool = False,
     overlay_events: Any = None,
+    typography: dict | None = None,
     title: str = "",
 ) -> dict[str, Any]:
     """Собирает manifest композиции HyperFrames (уже валидированный и без HTML)."""
@@ -513,6 +528,7 @@ def build_manifest(
     events = normalize_overlay_events(
         overlay_events,
         dur,
+        max_events=20 if isinstance(overlay_events, list) and any(isinstance(e, dict) and e.get("manual") for e in overlay_events) else 4,
         hook_duration=(hook["duration_sec"] if hook else 0.0),
     )
     layers = {
@@ -522,6 +538,7 @@ def build_manifest(
         "overlay_events": bool(events),
     }
     return {
+        "typography": typography or {},
         "schema_version": 1,
         "engine": "hyperframes",
         "composition_id": "bocut_hf",
@@ -568,6 +585,10 @@ _TIMELINE_JS = r"""<script>
     plate: {activeColor:'#07111E', dimColor:'#F4F8FE', activeScale:1.12, settleScale:1.06, activeY:-8, settleY:-4, endOpacity:0.72, dimBg:'rgba(8,12,18,0.88)', activeBg:'#7BC0FF', dimBorder:'rgba(255,255,255,0.14)', activeBorder:'rgba(123,192,255,0.7)'}
   };
   var st = STYLES[M.style] || STYLES.pop;
+  var type = M.typography || {};
+  if (/^#[0-9a-f]{6}$/i.test(type.sub_color)) st.dimColor = type.sub_color;
+  if (/^#[0-9a-f]{6}$/i.test(type.sub_accent_color)) st.activeColor = type.sub_accent_color;
+  if (type.sub_highlight_enabled === false) st.activeColor = st.dimColor;
   function baseVars() {
     var v = { scale: 1, y: 0, opacity: st.endOpacity, color: st.dimColor };
     if (M.style === 'plate') { v.backgroundColor = st.dimBg; v.borderColor = st.dimBorder; }
@@ -1039,6 +1060,36 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 .hf-fact-title{font-size:26px;font-weight:800;line-height:1.16;color:#F4F8FE;overflow-wrap:anywhere;}
 .hf-fact-text{margin-top:3px;font-size:20px;font-weight:600;line-height:1.24;color:#B1C0D4;overflow-wrap:anywhere;}
 """
+    for i, ev in enumerate(events):
+        if ev.get("manual"):
+            selector = f".hf-event-{i}"
+            if "x" in ev:
+                x, y = bounded(ev["x"], 50, 0, 100), bounded(ev.get("y"), 50, 0, 100)
+                css += f"{selector}{{left:{x}%;top:{y}%;right:auto;translate:-50% -50%}}"
+            scale = bounded(ev.get("scale"), 1, .4, 2)
+            accent = color(ev.get("accent"), "#4DA8FF")
+            css += f"{selector}{{scale:{scale}}}{selector}>div{{border:3px solid {accent}}}"
+    t = manifest.get("typography") or {}
+    if "hook_x_pct" in t:
+        x = bounded(t.get("hook_x_pct"), 50, 10, 90)
+        y = bounded(t.get("hook_y_pct"), 20, 8, 88)
+        size = bounded(t.get("hook_font_size"), 58, 28, 110)
+        width_pct = bounded(t.get("hook_max_width_pct"), 84, 50, 96)
+        face = font(t.get("hook_font_name"))
+        fg = color(t.get("hook_text_color"), "#FFFFFF")
+        bg = {"none": "transparent", "light_box": "#FFFFFF", "accent_box": "#FACC15"}.get(str(t.get("hook_bg_style")), "#000000")
+        if bg != "transparent":
+            bg += f"{round(255*bounded(t.get('hook_bg_opacity'), .75, 0, 1)):02x}"
+        css += f'#hf-hook{{left:{x}%;top:{y}%;right:auto;width:{width_pct}%;box-sizing:border-box;translate:-50% -50%;background:{bg}}}'
+        css += f'#hf-hook .hf-hook-text{{font-family:"{face}",sans-serif;font-size:{size}px;color:{fg}}}'
+    if "sub_size" in t:
+        x = bounded(t.get("subtitle_x_pct"), 50, 5, 95)
+        y = bounded(t.get("subtitle_y_pct"), 78, 10, 92)
+        face = font(t.get("sub_font"))
+        size = bounded(t.get("sub_size"), 96, 40, 160)
+        caps = "uppercase" if t.get("sub_caps") else "none"
+        css += f'#hf-subs{{left:{x}%;top:{y}%;width:960px;height:0;translate:-50% 0}}.hf-phrase{{translate:0 50%}}'
+        css += f'#hf-subs .hf-word{{font-family:"{face}",sans-serif;font-size:{size}px;text-transform:{caps}}}'
     script = _timeline_script(manifest)
     return (
         "<!doctype html>\n"

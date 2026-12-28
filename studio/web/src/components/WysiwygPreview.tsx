@@ -78,20 +78,21 @@ export const WysiwygPreview: React.FC<Props> = ({
     const rect = stageRef.current.getBoundingClientRect();
     const relX = Math.max(0.1, Math.min(0.9, (e.clientX - rect.left) / rect.width));
     const relY = Math.max(0.03, Math.min(0.95, (e.clientY - rect.top) / rect.height));
+    const x=Math.abs(relX-.5)<.02?50:Math.round(relX*100);
     const logicalY = Math.round(relY * 1920);
     if (dragTarget === "banner") {
-      onChange({ banner_y: Math.max(100, Math.min(1820, logicalY)) });
+      onChange({ banner_x_pct:x,banner_y: Math.max(100, Math.min(1820, logicalY)) });
     } else if (dragTarget === "hook") {
       let rx = relX * 100;
       if (Math.abs(rx - 50) <= 2.5) rx = 50;
       onChange({
-        hook_x_pct: Math.max(10, Math.min(90, Math.round(rx))),
+        edit_hook:true,hook_x_pct: Math.max(10, Math.min(90, Math.round(rx))),
         hook_y_pct: Math.max(8, Math.min(88, Math.round(relY * 100))),
       });
     } else if (dragTarget === "subs") {
       // Единая ручная позиция: центр субтитров в % от высоты 1920.
       const pct = Math.max(10, Math.min(92, Math.round((logicalY / 1920) * 100)));
-      onChange({ subtitle_y_pct: pct });
+      onChange({ edit_sub:true,subtitle_x_pct:x,subtitle_y_pct: pct });
     }
   };
 
@@ -410,11 +411,11 @@ export const WysiwygPreview: React.FC<Props> = ({
                     setDragTarget("banner");
                   }}
                   style={{
-                    top: `${(config.banner_y / 1920) * 100}%`,
+                    left:(config.banner_x_pct??50)+"%",top: `${(config.banner_y / 1920) * 100}%`,
                     width: `${config.banner_scale}%`,
                   }}
-                  className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 cursor-ns-resize rounded border border-dashed border-line-strong hover:border-accent/50 bg-black/15 overflow-hidden"
-                  title="Потяните по вертикали для изменения Y"
+                  className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 cursor-move rounded border border-dashed border-line-strong hover:border-accent/50 bg-black/15 overflow-hidden"
+                  title="Переместить баннер"
                 >
                   {bannerAsset.ext === "mp4" || bannerAsset.ext === "webm" || bannerAsset.ext === "mov" ? (
                     <video
@@ -443,14 +444,14 @@ export const WysiwygPreview: React.FC<Props> = ({
                     setDragTarget("subs");
                   }}
                   style={{
-                    top: `${(subPosY / 1920) * 100}%`,
+                    left:(config.subtitle_x_pct??50)+"%",top: `${(subPosY / 1920) * 100}%`,
                     fontSize: `${subFontPx}px`,
                     fontFamily: config.sub_font,
                     textShadow: subOutlineShadow,
                   }}
                   className={`absolute left-1/2 -translate-x-1/2 ${
  config.subtitle_y_pct != null ? "-translate-y-1/2" : "-translate-y-full"
- } w-[90%] text-center font-extrabold leading-tight cursor-ns-resize px-2 py-1 rounded border border-dashed border-transparent hover:border-line`}
+ } w-[90%] text-center font-extrabold leading-tight cursor-move px-2 py-1 rounded border border-dashed border-transparent hover:border-line`}
                 >
                   {config.sub_style === "Караоке" ? (
                     <span>

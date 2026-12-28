@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from core import ai, local_analyze, paths, processor, runtime, source_cache, splitter, time_range
+from core.clip_edits import ClipEdits
 from core.downloader import (
     DownloadCancelled,
     cut_local_section,
@@ -165,6 +166,8 @@ def build_hook_payload(config: Any, candidate_hook: str) -> dict | None:
         split=getattr(config, "split", None),
         retention_video=has_retention,
     )
+    if "hook_y_pct" in (getattr(getattr(config, "edits", None), "typography", None) or {}):
+        safe_y = round(base_y)
     return {
         "enabled": True,
         "text": txt,
@@ -286,6 +289,7 @@ class JobConfig:
     hf_overlay_events: list[dict] | None = None
     hf_sfx_enabled: bool = True
     hf_sfx_volume: float = 0.20
+    edits: ClipEdits = field(default_factory=ClipEdits, kw_only=True)
     movie_autocrop: bool = False
     movie_split_mode: str = "highlights"  # highlights | parts
     movie_part_len: float = 75.0
@@ -1295,6 +1299,7 @@ def _run_job_impl(
                     margin_v=margin_v, font_name=clip_font,
                     hook=_hook_for_clip(i), clip_duration=(eff_end - s.start),
                     top_badge=badge_i,
+                    subtitle_x_pct=config.edits.subtitle_x,
                     subtitle_y_pct=st.get("subtitle_y_pct", config.subtitle_y_pct),
                     text_color=str(st.get("sub_color", config.sub_color)),
                     accent_color=str(st.get("sub_accent_color", config.sub_accent_color)),
@@ -1325,6 +1330,7 @@ def _run_job_impl(
                         font_size=int(st.get("sub_size") or config.sub_size or 72),
                         hook=_hook_for_clip(i),
                         top_badge=(badges[i] if i < len(badges) else "") or None,
+                        subtitle_x_pct=config.edits.subtitle_x,
                         subtitle_y_pct=st.get("subtitle_y_pct", config.subtitle_y_pct),
                         text_color=str(st.get("sub_color", config.sub_color)),
                         accent_color=str(st.get("sub_accent_color", config.sub_accent_color)),
@@ -1684,6 +1690,7 @@ def _run_job_impl(
         hyperframes_hooks=hf_hooks if hf_ready else None,
         hyperframes_hook_duration=float(getattr(config, "hook_duration_sec", 3.2) or 3.2),
         hyperframes_sfx_enabled=bool(getattr(config, "hf_sfx_enabled", True)),
+        edits=config.edits,
         hyperframes_sfx_volume=float(getattr(config, "hf_sfx_volume", 0.20)),
         hyperframes_work_dir=job_temp / "hyperframes",
         on_hyperframes_stats=_on_hf_stats,

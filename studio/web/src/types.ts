@@ -113,7 +113,13 @@ export interface AudioTrackInfo {
   label: string;
 }
 
+export interface Placement { x:number; y:number; scale:number }
+export interface TextLayer {
+  text:string; start_sec:number; duration_sec:number; hidden?:boolean;
+  x:number; y:number; size:number; font:string; color:string; background:string; opacity:number;
+}
 export interface HyperframesOverlayEvent {
+  manual?:boolean; hidden?:boolean; x?:number; y?:number; scale?:number; accent?:string;
   type:
     | "stat_card"
     | "callout"
@@ -223,6 +229,9 @@ export interface StudioConfig {
   range_end?: string | number | null;
   cam_top: boolean;
   cam_pct: number;
+  clip_speed?:number; clip_contrast?:number; clip_saturation?:number; clip_brightness?:number; clip_mirror?:boolean;
+  camera_box?:Placement|null; screen_box?:Placement|null; banner_x_pct?:number; subtitle_x_pct?:number;
+  edit_hook?:boolean; edit_sub?:boolean; text_layers?:TextLayer[];
   webcam_region: [number, number, number, number];
   screen_region?: [number, number, number, number] | null;
   webcam_locked?: boolean;

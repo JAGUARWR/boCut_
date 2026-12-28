@@ -35,6 +35,7 @@ from core import (
     runtime,
     uniquifier,
 )
+from core.clip_edits import ClipEdits, Placement, text_ass
 from core.fs_utils import safe_replace_file, safe_unlink
 from core.runtime import CancelledError
 from core.splitter import Segment, format_ts
@@ -984,8 +985,11 @@ def build_filter_complex(
     hyperframes_overlay_path: str | None = None,
     hyperframes_input_idx: int | None = None,
     screen_region: tuple[float, float, float, float] | list[float] | None = None,
+    edits: ClipEdits | None = None,
+    text_path: Path | None = None,
 ) -> str:
     """Собирает graph фильтров для кадра 1080x1920."""
+    edits = edits or ClipEdits()
     eff_mode = "full_retention" if (layout == "full_retention" or crop_mode == "full_retention") else crop_mode
     parts: list[str] = []
     vsrc = "[0:v]"
@@ -1128,12 +1132,19 @@ def build_filter_complex(
             + f"scale=1080:{h_scr}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop=1080:{h_scr},setsar=1[scr]"
         )
-        top, bottom = ("cam", "scr") if split.cam_top else ("scr", "cam")
-        chain = f"[{top}][{bottom}]vstack=inputs=2:shortest=1"
-        if split.separator:
-            h_top = h_cam if split.cam_top else h_scr
-            chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
-        parts.append(chain + "[base]")
+        if edits.camera or edits.screen:
+            cam = edits.camera or Placement(50, (h_cam/2 if split.cam_top else HEIGHT-h_cam/2) / 19.2, 1)
+            scr = edits.screen or Placement(50, (HEIGHT-h_scr/2 if split.cam_top else h_scr/2) / 19.2, 1)
+            parts.append("color=c=0x05080D:s=1080x1920:r=30[matte]")
+            parts.extend(scr.filters("scr", h_scr, "matte", "with_screen"))
+            parts.extend(cam.filters("cam", h_cam, "with_screen", "base"))
+        else:
+            top, bottom = ("cam", "scr") if split.cam_top else ("scr", "cam")
+            chain = f"[{top}][{bottom}]vstack=inputs=2:shortest=1"
+            if split.separator:
+                h_top = h_cam if split.cam_top else h_scr
+                chain += f",drawbox=x=0:y={h_top - 3}:w=1080:h=6:color={split.sep_color}:t=fill"
+            parts.append(chain + "[base]")
     elif crop_mode == "auto" and crop_path and screen_map is None:
         x_expr, y_expr = reframe.crop_expressions(crop_path)
         cw, ch = int(crop_path["crop_w"]), int(crop_path["crop_h"])
@@ -1171,6 +1182,10 @@ def build_filter_complex(
             f"crop=1080:1920,{_VIDEO_NORM}[base]"
         )
 
+    grade = edits.grade()
+    if grade:
+        parts[-1] = parts[-1].removesuffix("[base]") + f",{grade}[base]"
+
     if banner is not None:
         banner_w = max(2, round(WIDTH * banner.scale_pct / 100))
         pause_mode = bool(timed_plan is not None and banner.pause_video)
@@ -1200,6 +1215,7 @@ def build_filter_complex(
                 f",tpad=stop_mode=clone:stop_duration={_b_dur:.3f}"
                 f",trim=0:{_b_dur:.3f},setpts=PTS-STARTPTS"
             )
+        x_expr = "(W-w)/2" if edits.banner_x == 50 else f"{edits.banner_x*10.8:.2f}-w/2"
         offset = int(banner.offset_y)
         y_expr = {
             "top": f"max(220\\,min({offset}\\,460-h/2))",
@@ -1220,13 +1236,13 @@ def build_filter_complex(
                 f"trim=0:{banner_dur:.3f},setpts=PTS-STARTPTS[v_freeze]"
             )
             parts.append(
-                f"[v_freeze][bn]overlay=x=(W-w)/2:y={y_expr}:format=rgb:alpha=straight:eof_action=pass:shortest=0,"
+                f"[v_freeze][bn]overlay=x={x_expr}:y={y_expr}:format=rgb:alpha=straight:eof_action=pass:shortest=0,"
                 f"trim=0:{banner_dur:.3f},setpts=PTS-STARTPTS[v_seg2]"
             )
             parts.append(f"[b_post]trim=start={t_insert:.3f},setpts=PTS-STARTPTS[v_seg3]")
             parts.append(f"[v_seg1][v_seg2][v_seg3]concat=n=3:v=1:a=0{out_label}")
         else:
-            overlay = f"[base][bn]overlay=x=(W-w)/2:y={y_expr}:format=rgb:alpha=straight"
+            overlay = f"[base][bn]overlay=x={x_expr}:y={y_expr}:format=rgb:alpha=straight"
             if timed_plan is not None:
                 overlay += (f":eof_action=pass:enable='between(t,{timed_plan[0]:.3f},"
                             f"{timed_plan[1]:.3f})'")
@@ -1277,6 +1293,12 @@ def build_filter_complex(
 
     # Уникализация: микрозум/цвет/сетка ДО субтитров, скорость/FPS — после.
     # При uniquify=None строки не добавляются, граф остаётся прежним.
+    if text_path:
+        text_filter = f"ass={_escape_filter_path(text_path)}"
+        if fonts_dir:
+            text_filter += f":fontsdir={_escape_filter_path(fonts_dir)}"
+        parts.append(f"{last}{text_filter}[titles]")
+        last = "[titles]"
     pre = uniquifier.video_prefix_filters(uniquify)
     post = uniquifier.video_suffix_filters(uniquify)
     if pre:
@@ -1311,9 +1333,12 @@ def build_filter_complex(
         ass = f"{last}ass={_escape_filter_path(subtitles)}"
         if fonts_dir:
             ass += f":fontsdir={_escape_filter_path(fonts_dir)}"
-        parts.append(f"{ass},format=yuv420p[vout]")
-    else:
-        parts.append(f"{last}format=yuv420p[vout]")
+        last = ass + ","
+    # Change tempo once on the composed streams, including both subtitle engines and SFX.
+    if edits.speed != 1:
+        parts.append(f"{last}setpts=(PTS-STARTPTS)/{edits.speed:.5f},fps={_RENDER_FPS}[tempo]")
+        last = "[tempo]"
+    parts.append(f"{last}format=yuv420p[vout]")
     return ";".join(parts)
 
 
@@ -1589,11 +1614,14 @@ def build_command(
     screen_region: tuple[float, float, float, float] | list[float] | None = None,
     sfx_audio_path: str | None = None,
     sfx_volume: float = 0.20,
+    edits: ClipEdits | None = None,
+    text_path: Path | None = None,
 ) -> list[str]:
     ffprobe = str(Path(ffmpeg).with_name("ffprobe.exe"))
     if not Path(ffprobe).is_file():
         ffprobe = shutil.which("ffprobe") or "ffprobe"
 
+    edits = edits or ClipEdits()
     screen_norm = normalize_screen_region(screen_region)
     sfx_vol = hyperframes_sfx.normalize_sfx_volume(sfx_volume)
     music_name = str(music_file or "").strip()
@@ -1743,6 +1771,8 @@ def build_command(
         hyperframes_overlay_path=str(hf_candidate) if hf_idx is not None else None,
         hyperframes_input_idx=hf_idx,
         screen_region=screen_norm,
+        edits=edits,
+        text_path=text_path,
     )
     mix_audio = timed_plan is not None and banner is not None and banner_has_audio and not pause_mode
     source_has_audio = bool(has_audio)
@@ -1883,13 +1913,19 @@ def build_command(
             )
         else:
             graph += f";{sfx_chain}[a_out]"
+    mapped_audio_label = bool(music_active or mix_audio or has_censor or pause_mode or has_sfx)
+    if edits.speed != 1:
+        out_duration /= edits.speed
+        if music_active:
+            out_duration = min(out_duration, MAX_MUSIC_CLIP_DURATION)
+        if mapped_audio_label:
+            graph += f";[a_out]atempo={edits.speed:.5f}[a_tempo]"
     args += [
         "-filter_complex", graph,
         "-map", "[vout]",
     ]
-    mapped_audio_label = bool(music_active or mix_audio or has_censor or pause_mode or has_sfx)
     if mapped_audio_label:
-        args += ["-map", "[a_out]"]
+        args += ["-map", "[a_tempo]" if edits.speed != 1 else "[a_out]"]
     elif source_has_audio:
         args += ["-map", a_spec_opt]  # звук необязателен (может отсутствовать)
     args += ["-c:v", encoder]
@@ -1922,6 +1958,8 @@ def build_command(
         plain_af = ",".join(parts)
     plain_af = f"{plain_af},{_async_audio}" if plain_af else _async_audio
     if source_has_audio and not mapped_audio_label:
+        if edits.speed != 1:
+            plain_af += f",atempo={edits.speed:.5f}"
         args += ["-af", plain_af]
     args += uniquifier.metadata_args(plan)
     args += [
@@ -2249,6 +2287,7 @@ def render_clips(
     hyperframes_sfx_volume: float = 0.20,
     hyperframes_work_dir: Path | None = None,
     on_hyperframes_stats: Callable[[dict], None] | None = None,
+    edits: ClipEdits | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -2269,6 +2308,7 @@ def render_clips(
     if music_file and paths.resolve_music_path(str(music_file).strip(), must_exist=True) is None:
         log(f"Фоновая музыка «{music_file}» не найдена — рендер без музыки")
         music_file = None
+    edits = edits or ClipEdits()
     hf_enabled = bool(hyperframes_enabled)
     if hf_enabled:
         try:
@@ -2567,6 +2607,7 @@ def render_clips(
                         out_dir=hf_clip_dir,
                         duration=hf_rendered_dur,
                         fps=_RENDER_FPS,
+                        typography=edits.typography,
                         style=hyperframes_style,
                         hook_style=hyperframes_hook_style,
                         words=mapped_hf["words"],
@@ -2686,6 +2727,7 @@ def render_clips(
             cens_i = censor_intervals_list[index] if censor_intervals_list else None
             raw_sub = subtitle_paths[index] if subtitle_paths else None
             uniq_sub: Path | None = None
+            titles = titles_tmp = safe_titles = None
             tmp_sub_cleanup: Path | None = None
             try:
                 if hf_overlay_path is not None:
@@ -2700,6 +2742,12 @@ def render_clips(
                         uniquifier.adjust_ass_file(raw_sub, ass_plan, uniq_sub)
                     safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(uniq_sub or raw_sub)
                     safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
+                if edits.text_layers:
+                    titles = out_dir / f".titles_{uuid.uuid4().hex}.ass"
+                    pause = plan_i if _pause_duration(banner_i, plan_i) else None
+                    titles.write_text(text_ass(edits.text_layers, render_segment.duration, pause), encoding="utf-8-sig")
+                    safe_titles, titles_tmp = _prepare_ascii_subtitle(titles)
+                    safe_fonts = _safe_ascii_fonts_dir(fonts_dir or runtime.fonts_dir())
                 # Пользовательский мультивыбор приоритетнее одиночного пресета
                 # во всех режимах, а не только в full_retention.
                 clip_ret_video = resolve_retention_video_for_clip(
@@ -2712,6 +2760,7 @@ def render_clips(
                     log(f"Клип {index + 1}: видео-залипалка не найдена — откат на размытый фон")
                 cmd = build_command(
                     ffmpeg, source, render_segment, staged, mode_i, enc_name, banner_i,
+                    edits=edits, text_path=safe_titles,
                     subtitles=safe_sub,
                     audio_filter=audio_filter, fonts_dir=safe_fonts, crop_path=path_i,
                     split=split, timed_plan=plan_i, banner_has_audio=banner_has_audio,
@@ -2751,6 +2800,9 @@ def render_clips(
                 safe_unlink(staged)
                 raise
             finally:
+                for tmp in (titles, titles_tmp):
+                    if tmp is not None:
+                        safe_unlink(tmp)
                 if tmp_sub_cleanup is not None:
                     safe_unlink(tmp_sub_cleanup)
                 if uniq_sub is not None:
