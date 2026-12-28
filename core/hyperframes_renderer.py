@@ -204,6 +204,8 @@ def map_clip_timeline(
         for item in events:
             if not isinstance(item, dict):
                 continue
+            if item.get("hidden"):
+                continue
             s = _f(item.get("start_sec", item.get("start")), 0.0)
             d = max(0.4, _f(item.get("duration_sec", item.get("duration")), 2.6))
             mapped = _map_event(s, s + d)
@@ -235,6 +237,7 @@ def render_overlay(
     hook_duration: float = 3.2,
     progress_bar: bool = False,
     events: Any = None,
+    typography: dict | None = None,
     title: str = "",
     cancel_event: Any = None,
     ffmpeg: Path | str | None = None,
@@ -257,6 +260,7 @@ def render_overlay(
         hook_duration=hook_duration,
         progress_bar=progress_bar,
         overlay_events=events,
+        typography=typography,
         title=title,
     )
     if not manifest_has_layers(manifest):

@@ -145,6 +145,11 @@ class TestPresetsAndClipEditor(unittest.TestCase):
         captured_ass_texts: list[str] = []
 
         def fake_render_clips(*args, **kwargs):
+            edits = kwargs["edits"]
+            self.assertEqual(edits.speed, 1.25)
+            self.assertEqual(edits.text_layers[0]["text"], "Старт")
+            self.assertAlmostEqual(edits.camera.scale, .7)
+            self.assertEqual(kwargs["hyperframes_events"][0][0]["x"], 37)
             sub_paths = kwargs.get("subtitle_paths") or []
             if sub_paths and Path(sub_paths[0]).is_file():
                 captured_ass_texts.append(Path(sub_paths[0]).read_text(encoding="utf-8"))
@@ -176,7 +181,12 @@ class TestPresetsAndClipEditor(unittest.TestCase):
                     "custom_subtitles": [
                         {"text": "Исправленный субтитр", "start": 12.0, "end": 14.0}
                     ],
-                    "overrides": {"crop_mode": "blur", "sub_style": "Фразы"},
+                    "overrides": {"crop_mode": "blur", "sub_style": "Фразы",
+                                  "subtitle_x_pct": 25, "subtitle_y_pct": 50,
+                                  "camera_box": {"x": 20, "y": 45, "scale": .7},
+                                  "clip_speed": 1.25, "text_layers": [{"text": "Старт"}],
+                                  "hf_overlay_events": [{"type": "callout", "manual": True,
+                                                         "title": "Счёт", "x": 37}]},
                 },
             )
             self.assertEqual(r_rerender.status_code, 200)
@@ -195,6 +205,7 @@ class TestPresetsAndClipEditor(unittest.TestCase):
         self.assertEqual(cur_clip["start_sec"], 11.0)
         self.assertEqual(cur_clip["end_sec"], 19.0)
         self.assertTrue(captured_ass_texts, "Ожидалась генерация .ass с отредактированными субтитрами")
+        self.assertIn(r"\pos(270,960)", captured_ass_texts[0])
         self.assertIn("Исправленный", captured_ass_texts[0])
         self.assertIn("субтитр", captured_ass_texts[0])
 

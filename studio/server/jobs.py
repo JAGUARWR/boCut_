@@ -383,6 +383,8 @@ def _build_clip_ass(
             split=getattr(job_cfg, "split", None),
             retention_video=has_retention,
         )
+        if "hook_y_pct" in (getattr(getattr(job_cfg, "edits", None), "typography", None) or {}):
+            safe_y = round(hook_base_y)
         hook_cfg["y"] = safe_y
         hook_cfg["y_pct"] = round(safe_y * 100.0 / 1920.0, 3)
 
@@ -452,6 +454,7 @@ def _build_clip_ass(
                 hook=hook_cfg,
                 clip_duration=duration,
                 top_badge=top_badge,
+                subtitle_x_pct=getattr(getattr(job_cfg, "edits", None), "subtitle_x", 50),
                 subtitle_y_pct=getattr(job_cfg, "subtitle_y_pct", None),
                 text_color=getattr(job_cfg, "sub_color", "#FFFFFF"),
                 accent_color=getattr(job_cfg, "sub_accent_color", ""),
@@ -471,6 +474,7 @@ def _build_clip_ass(
                 font_size=int(job_cfg.sub_size or 72),
                 hook=hook_cfg,
                 top_badge=top_badge,
+                subtitle_x_pct=getattr(getattr(job_cfg, "edits", None), "subtitle_x", 50),
                 subtitle_y_pct=getattr(job_cfg, "subtitle_y_pct", None),
                 text_color=getattr(job_cfg, "sub_color", "#FFFFFF"),
                 accent_color=getattr(job_cfg, "sub_accent_color", ""),
@@ -2095,6 +2099,7 @@ class JobManager:
                     hyperframes_hooks=[hf_preview_hook],
                     hyperframes_hook_duration=float(getattr(job_cfg, "hook_duration_sec", 3.2) or 3.2),
                     hyperframes_sfx_enabled=bool(getattr(job_cfg, "hf_sfx_enabled", True)),
+                    edits=getattr(job_cfg, "edits", None),
                     hyperframes_sfx_volume=float(getattr(job_cfg, "hf_sfx_volume", 0.20)),
                     hyperframes_work_dir=work_dir / "hyperframes",
                 )
@@ -2617,6 +2622,8 @@ class JobManager:
             for k in (
                 "crop_mode", "layout", "split", "webcam_region", "webcam_locked",
                 "screen_region", "cam_top", "cam_pct", "separator", "sep_color",
+                "clip_contrast", "clip_brightness", "clip_saturation", "clip_mirror", "clip_speed",
+                "subtitle_x_pct", "banner_x_pct", "camera_box", "screen_box", "edit_hook", "edit_sub",
                 "banner", "banner_file", "banner_mode", "banner_y", "banner_scale",
                 "banner_key_mode", "banner_bg_mode", "banner_key_color",
                 "banner_key_similarity", "banner_key_blend",
@@ -2926,6 +2933,7 @@ class JobManager:
                 hyperframes_hooks=[hf_hook],
                 hyperframes_hook_duration=float(getattr(job_cfg, "hook_duration_sec", 3.2) or 3.2),
                 hyperframes_sfx_enabled=bool(getattr(job_cfg, "hf_sfx_enabled", True)),
+                edits=getattr(job_cfg, "edits", None),
                 hyperframes_sfx_volume=float(getattr(job_cfg, "hf_sfx_volume", 0.20)),
                 hyperframes_work_dir=work_dir / "hyperframes",
                 on_hyperframes_stats=_on_hf_rerender_stat,

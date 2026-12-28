@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core import hardware, paths, retention_bg, time_range
+from core.clip_edits import ClipEdits
 from core.hyperframes_sfx import normalize_sfx_volume
 from core.hyperframes_templates import normalize_hook_style, normalize_style_id
 from core.pipeline import JobConfig
@@ -751,6 +752,7 @@ def build_job_config(
         w_device, w_compute, w_threads = "cuda", "int8_float16", 0
 
     return JobConfig(
+        edits=ClipEdits.parse(cfg),
         src=src,
         mode=str(cfg.get("mode") or "local"),
         search_engine=str(cfg.get("search_engine") or "smart").lower(),

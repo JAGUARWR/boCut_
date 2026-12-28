@@ -2139,6 +2139,7 @@ def write_ass_events(
     outline_color: str = "#000000",
     outline_enabled: bool = True,
     highlight_enabled: bool = True,
+    subtitle_x_pct: float = 50,
 ) -> Path:
     """ASS-файл для одного клипа из готовых событий; тайминги сдвигаются к началу клипа.
 
@@ -2152,7 +2153,7 @@ def write_ass_events(
     sub_tag = ""
     if subtitle_y_pct is not None:
         sub_y = int(round(1920 * max(10.0, min(92.0, float(subtitle_y_pct))) / 100.0))
-        sub_tag = f"{{\\an5\\pos(540,{sub_y})}}"
+        sub_tag = f"{{\\an5\\pos({round(10.8 * subtitle_x_pct)},{sub_y})}}"
     hook_style, hook_event = _hook_style_and_event(
         hook, max(0.2, clip_end - clip_start), font_name=font, top_badge=top_badge
     )
@@ -2361,6 +2362,7 @@ def write_ass_karaoke(
     outline_color: str = "#000000",
     outline_enabled: bool = True,
     highlight_enabled: bool = True,
+    subtitle_x_pct: float = 50,
 ) -> Path:
     """ASS с караоке-подсветкой \\k по словам; по умолчанию Montserrat ExtraBold (assets/fonts).
 
@@ -2432,7 +2434,7 @@ def write_ass_karaoke(
         # При ручной позиции центрируем блок на заданной высоте (subtitle_y_pct).
         if subtitle_y_pct is not None:
             sub_y = int(round(1920 * max(10.0, min(92.0, float(subtitle_y_pct))) / 100.0))
-            anchor = f"\\an5\\pos(540,{sub_y})"
+            anchor = f"\\an5\\pos({round(10.8 * subtitle_x_pct)},{sub_y})"
         else:
             anchor = f"\\an2\\pos(540,{1920 - margin_v})"
         tags = (f"{anchor}\\fad(90,130){size_tag}"
