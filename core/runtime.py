@@ -33,7 +33,7 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
-APP_VERSION = "1.9.3"
+APP_VERSION = "1.9.4"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -831,3 +831,4 @@ def is_render_locked(
             return False
     except TimeoutError:
         return True
+

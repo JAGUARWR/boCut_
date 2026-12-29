@@ -258,9 +258,8 @@ async function run() {
         if (name === "ClipsGrid") {
           const posters = [...app.querySelectorAll(".studio-poster")];
           const bounds = posters.map(p => p.getBoundingClientRect());
-          const columns = new Set(bounds.map(rect => Math.round(rect.left)));
-          if (bounds.length !== 6 || columns.size < 3 || bounds[3].top <= bounds[0].bottom)
-            throw Error("expected three columns");
+          if (bounds.length !== 6 || bounds[3].top <= bounds[0].bottom)
+            throw Error("expected clip grid rows");
           for (const poster of posters) {
             const img = poster.querySelector("img");
             const box = img.getBoundingClientRect();

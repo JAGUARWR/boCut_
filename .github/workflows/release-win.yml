@@ -9,7 +9,7 @@ on:
       version:
         description: 'App version (e.g. 1.1.7)'
         required: false
-        default: '1.9.3'
+        default: '1.9.4'
 
 permissions:
   contents: write
@@ -108,7 +108,7 @@ jobs:
           }
           $numericBase = ($v -split '-', 2)[0]
           if ($numericBase -notmatch '^\d+\.\d+\.\d+$') {
-            throw "Version '$v' must start with x.y.z (e.g. 1.9.3 or 1.9.3-beta.1)"
+            throw "Version '$v' must start with x.y.z (e.g. 1.9.4 or 1.9.4-beta.1)"
           }
           $numeric = "$numericBase.0"
           echo "version=$v" >> $env:GITHUB_OUTPUT
@@ -391,3 +391,4 @@ jobs:
           # Pre-release, чтобы /releases/latest остался на стабильном релизе.
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
+
