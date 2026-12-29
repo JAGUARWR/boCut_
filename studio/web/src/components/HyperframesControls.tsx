@@ -8,6 +8,7 @@ interface Props {
   fallback?: Partial<StudioConfig>;
   onChange: (patch: Partial<StudioConfig>) => void;
   compact?: boolean;
+  showEffects?: boolean;
 }
 
 const STYLE_OPTIONS: Array<{ id: "pop" | "neon" | "plate"; label: string }> = [
@@ -46,6 +47,7 @@ export const HyperframesControls: React.FC<Props> = ({
   fallback,
   onChange,
   compact = false,
+  showEffects = false,
 }) => {
   const ctrl = useHyperframesStatus();
   const status = ctrl.status;
@@ -133,7 +135,7 @@ export const HyperframesControls: React.FC<Props> = ({
               data-testid="hf-enabled-toggle"
             />
             <span className="text-[12.5px] font-medium text-text truncate">
-              {compact ? "Включить" : "Моушн-графика"}
+              {showEffects ? "HyperFrames" : "Включить"}
             </span>
           </label>
           {!ready && !installing && !loading && (
@@ -214,7 +216,7 @@ export const HyperframesControls: React.FC<Props> = ({
         )}
 
         {enabled && (
-          <details className="group border-t border-line pt-2">
+          <details open={showEffects} className="group border-t border-line pt-2">
             <summary className="flex items-center justify-between gap-2 text-[12px] text-text2 hover:text-text cursor-pointer">
               <span>Стиль и эффекты</span>
               <ChevronDown className="w-3.5 h-3.5 text-text3 transition-transform group-open:rotate-180" />

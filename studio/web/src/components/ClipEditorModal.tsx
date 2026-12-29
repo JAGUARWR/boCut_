@@ -870,7 +870,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                       type="button"
                       disabled={!activePlayerUrl}
                       title="Воспроизвести или приостановить · Пробел" onClick={togglePlay}
-                      className="ui-btn ui-btn-primary !min-h-[32px] !px-3 text-[12.5px] disabled:opacity-40"
+                      className="ui-btn ui-btn-secondary !min-h-[32px] !px-3 text-[12.5px] disabled:opacity-40"
                     >
                       {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                       {playing ? "Пауза" : "Воспроизвести"}
@@ -1909,7 +1909,7 @@ export const ClipEditorModal: React.FC<Props> = ({
 
                   {activeTab === "motion" && (
                     <>
-                      <HyperframesControls
+                      <HyperframesControls compact showEffects
                         value={overrides}
                         fallback={safeGlobal}
                         onChange={change => patch(change.hf_ai_overlays && !hfEvents.length
