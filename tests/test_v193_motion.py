@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from core import hyperframes_script as script
+from core import ai
 from core import hyperframes_templates as templates
 from core import runtime
 from studio.server import config_bridge, jobs
@@ -15,6 +16,28 @@ def word(text, start, **extra):
 
 
 class MotionTests(unittest.TestCase):
+    def test_ai_chat_retries_without_response_format(self):
+        class FakeCompletions:
+            def __init__(self):
+                self.calls = []
+            def create(self, **kwargs):
+                self.calls.append(dict(kwargs))
+                if len(self.calls) == 1:
+                    raise RuntimeError("response_format unsupported")
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok":true}'))])
+        fake = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+        with patch.object(ai, "_make_openai_client", return_value=fake), patch.object(ai, "_close_client"):
+            result = ai._chat({"model": "gemini-2.5-flash", "base_url": "https://example.test"}, "system", "user")
+        self.assertEqual(result, '{"ok":true}')
+        self.assertEqual(len(fake.chat.completions.calls), 2)
+        self.assertNotIn("response_format", fake.chat.completions.calls[1])
+
+    def test_hyperframes_ai_log_is_explicit(self):
+        logs = []
+        result = script.generate_overlay_events("нет числа", [], 4, cfg={}, log=logs.append)
+        self.assertEqual(result, [])
+        self.assertTrue(any(line.startswith("[HyperFrames AI]") for line in logs))
+
     def test_project_and_clip_styles_reach_all_templates(self):
         base = dict(sub_color="#FFEEDD", sub_accent_color="#998877", sub_size=108,
                     sub_outline_width=6, sub_outline_color="#123456", sub_caps=False,
