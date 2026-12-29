@@ -88,6 +88,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   sub_accent_color: "",
   sub_outline_color: "#000000",
   sub_outline_enabled: true,
+  sub_outline_width: 5,
   sub_highlight_enabled: true,
   sub_caps: true,
   sub_font: "Montserrat ExtraBold",
@@ -483,6 +484,7 @@ export function normalizeStudioConfig(raw?: Partial<StudioConfig> | null): Studi
       ? normalizeHexColor(merged.sub_accent_color, "")
       : "",
     sub_outline_color: normalizeHexColor(merged.sub_outline_color, "#000000"),
+    sub_outline_width: Math.max(0, Math.min(14, safeNum(merged.sub_outline_width, 5))),
     sub_outline_enabled: merged.sub_outline_enabled !== false,
     sub_highlight_enabled: merged.sub_highlight_enabled !== false,
     overlay_image_path:

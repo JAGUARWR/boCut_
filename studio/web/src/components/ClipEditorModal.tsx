@@ -436,14 +436,14 @@ export const ClipEditorModal: React.FC<Props> = ({
   }, [musicActive, musicLimit, startSec, endSec, maxEnd]);
 
   const cues = useMemo(
-    () => subtitleCues(words, startSec, endSec, previewConfig.sub_style === "Караоке"),
-    [words, startSec, endSec, previewConfig.sub_style]
+    () => subtitleCues(words, startSec, endSec, previewConfig.sub_style === "Караоке", previewConfig.hf_enabled),
+    [words, startSec, endSec, previewConfig.sub_style, previewConfig.hf_enabled]
   );
   const liveSubtitleWords = useMemo(() => {
     const cue = cues.find(c => playTimeProj >= c.start && playTimeProj < c.end);
     // ASS \k keeps the accent colour on all words already sung.
-    return cue?.words.map(w => ({ ...w, active: playTimeProj >= w.start })) ?? [];
-  }, [cues, playTimeProj]);
+    return cue?.words.map(w => ({ ...w, active: playTimeProj >= w.start && (!previewConfig.hf_enabled || playTimeProj < w.end) })) ?? [];
+  }, [cues, playTimeProj, previewConfig.hf_enabled]);
   const retentionError = useMemo(
     () => retentionValidationError(previewConfig),
     [previewConfig]
@@ -746,7 +746,7 @@ export const ClipEditorModal: React.FC<Props> = ({
       : ["Montserrat ExtraBold", "Arial", "Impact", "Segoe UI", "Verdana"];
   const previewSubStyle = String(overrides.sub_style ?? safeGlobal.sub_style ?? "Караоке");
   const previewSubFont = String(overrides.sub_font ?? safeGlobal.sub_font ?? "Montserrat ExtraBold");
-  const karaokeMode = previewSubStyle === "Караоке";
+  const karaokeMode = previewSubStyle === "Караоке" || Boolean(previewConfig.hf_enabled);
   const loadFailed = !loading && !initialSnapshotRef.current && Boolean(error);
   const previewSubSize = Math.max(56, Math.min(136, Math.round(Number(previewConfig.sub_size ?? 96))));
   const tabs: Array<{ id: Tab; label: string; hint: string }> = [
@@ -758,17 +758,9 @@ export const ClipEditorModal: React.FC<Props> = ({
     {id:"sound",label:"Звук",hint:"Музыка и скорость"},
     {id:"banner",label:"Баннер",hint:"Баннер и звук вставки"},
     {id:"image",label:"Фото",hint:"Изображение поверх клипа"},
-    { id: "motion", label: "AI-плашки", hint: "HyperFrames и AI-плашки" },
+    { id: "motion", label: "Плашки", hint: "HyperFrames, анимация и SFX" },
   ];
-  const hfEvents = Array.isArray(overrides.hf_overlay_events)
-    ? overrides.hf_overlay_events
-    : Array.isArray(safeGlobal.hf_overlay_events)
-      ? safeGlobal.hf_overlay_events
-      : [];
-  const hfEnabledForClip =
-    overrides.hf_enabled !== undefined
-      ? Boolean(overrides.hf_enabled)
-      : safeGlobal.hf_enabled !== false;
+  const hfEvents = previewConfig.hf_overlay_events || [];
   const subtitleLabelState = (enabled: boolean) => (enabled ? " · вкл" : " · выкл");
 
   return (
@@ -862,7 +854,7 @@ export const ClipEditorModal: React.FC<Props> = ({
                   <strong>Слои</strong>
                   {([
                     ["frame","Кадр",Monitor],["subs","Субтитры",Subtitles],["hook","Хук",MessageSquare],
-                    ["layers","Титры",Type],["image","Фото",Image],["motion","AI-плашки",Scan]
+                    ["layers","Титры",Type],["image","Фото",Image],["motion","Плашки",Scan]
                   ] as const).map(([id,label,Icon])=><button key={id} aria-pressed={activeTab===id} onClick={()=>{
                     if(id==="hook")syncSeek(startSec);
                     if(id==="motion"&&hfEvents.length)syncSeek(startSec+hfEvents[0].start_sec);
@@ -932,23 +924,6 @@ export const ClipEditorModal: React.FC<Props> = ({
 
                 <div data-dialog-scroll="" className="cut-scroll">
                 <div className="space-y-3">
-                {activeTab==="motion"&&<label className="flex items-center gap-2 text-[12.5px] text-text2 cursor-pointer px-0.5">
-                  <input
-                    type="checkbox"
-                    checked={hfEnabledForClip}
-                    onChange={(e) =>
-                      setOverrides((prev) => ({ ...prev, hf_enabled: e.target.checked }))
-                    }
-                    className="rounded accent-cta-hover"
-                    data-testid="clip-hf-enabled-toggle"
-                  />
-                  <span>
-                    Моушн-графика (HyperFrames) для этого клипа
-                    <span className="ml-1.5 text-text3">
-                      {hfEnabledForClip ? "· вкл" : "· выкл (останутся классические субтитры)"}
-                    </span>
-                  </span>
-                </label>}
                 {activeTab==="layers"&&<Layers cfg={previewConfig} patch={patch} at={playTimeProj-startSec} duration={durationSec} fonts={fontOptions} select={choose}/>}
                   {activeTab === "text" && (
                     <>
@@ -1288,6 +1263,12 @@ export const ClipEditorModal: React.FC<Props> = ({
                                 </div>
                               </div>
 
+                              <label className="block text-xs text-text2 tabular-nums">
+                                По горизонтали · {Math.round(previewConfig.subtitle_x_pct ?? 50)}%
+                                <input className="w-full accent-text" type="range" min={5} max={95}
+                                  value={previewConfig.subtitle_x_pct ?? 50}
+                                  onChange={e => patch({ subtitle_x_pct: Number(e.target.value) })} />
+                              </label>
                               <div className="p-2.5 rounded-xl bg-bg0 border border-line space-y-1.5">
                                 <div className="flex items-center justify-between text-[12.5px]">
                                   <span className="text-text2">Позиция субтитров по вертикали</span>
@@ -1383,6 +1364,13 @@ export const ClipEditorModal: React.FC<Props> = ({
                                   />
                                   Обводка{subtitleLabelState(outlineEnabled)}
                                 </label>
+                                {previewConfig.hf_enabled && outlineEnabled &&
+                                  <label className="w-full text-xs text-text2 tabular-nums">
+                                    Обводка HyperFrames · {previewConfig.sub_outline_width ?? 5} px
+                                    <input type="range" min={0} max={14} className="w-full accent-text"
+                                      value={previewConfig.sub_outline_width ?? 5}
+                                      onChange={e => patch({sub_outline_width: Number(e.target.value)})} />
+                                  </label>}
                                 <label
                                   className={`inline-flex items-center gap-2 text-[13px] ${
  karaokeMode ? "text-text2 cursor-pointer" : "text-text3 cursor-not-allowed"
@@ -1924,9 +1912,15 @@ export const ClipEditorModal: React.FC<Props> = ({
                       <HyperframesControls
                         value={overrides}
                         fallback={safeGlobal}
-                        onChange={(patch) => setOverrides((prev) => ({ ...prev, ...patch }))}
+                        onChange={change => patch(change.hf_ai_overlays && !hfEvents.length
+                          ? {...change, hf_overlay_events: null} : change)}
                       />
                       <div className="p-3 rounded-xl bg-bg1 border border-line space-y-2">
+                        {previewConfig.hf_enabled && Array.isArray(previewConfig.hf_overlay_events) && !hfEvents.length &&
+                          <button type="button" className="ui-btn ui-btn-secondary"
+                            onClick={() => patch({hf_overlay_events: null, hf_ai_overlays: true})}>
+                            Снова подобрать при рендере
+                          </button>}
                         <HyperframesEventsEditor
                           events={hfEvents}
                           duration={durationSec}

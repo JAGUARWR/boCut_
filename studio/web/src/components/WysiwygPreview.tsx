@@ -447,13 +447,16 @@ export const WysiwygPreview: React.FC<Props> = ({
                     left:(config.subtitle_x_pct??50)+"%",top: `${(subPosY / 1920) * 100}%`,
                     fontSize: `${subFontPx}px`,
                     fontFamily: config.sub_font,
-                    textShadow: subOutlineShadow,
+                    textShadow: config.hf_enabled ? undefined : subOutlineShadow,
+                    WebkitTextStroke: config.hf_enabled && outlineEnabled
+                      ? ((config.sub_outline_width ?? 5) * 2 * scale) + "px " + outlineColor : undefined,
+                    paintOrder: "stroke fill",
                   }}
                   className={`absolute left-1/2 -translate-x-1/2 ${
  config.subtitle_y_pct != null ? "-translate-y-1/2" : "-translate-y-full"
  } w-[90%] text-center font-extrabold leading-tight cursor-move px-2 py-1 rounded border border-dashed border-transparent hover:border-line`}
                 >
-                  {config.sub_style === "Караоке" ? (
+                  {config.hf_enabled || config.sub_style === "Караоке" ? (
                     <span>
                       <span style={{ color: highlightEnabled ? accentHex : subTextHex }}>
                         {config.sub_caps ? "ПРИМЕР " : "Пример "}

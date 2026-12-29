@@ -273,6 +273,7 @@ export interface StudioConfig {
   sub_accent_color?: string;
   sub_outline_color?: string;
   sub_outline_enabled?: boolean;
+  sub_outline_width?: number;
   sub_highlight_enabled?: boolean;
   sub_caps: boolean;
   sub_margin_v: number;

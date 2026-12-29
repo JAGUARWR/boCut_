@@ -9,8 +9,32 @@ export interface PreviewCue {
 // Mirror merge_broken_tokens, group_words and build_karaoke_cues in core/transcriber.py.
 // Clip times here are project-relative, including when a cached fragment is playing.
 export function subtitleCues(
-  source: ClipWord[], start: number, end: number, karaoke: boolean
+  source: ClipWord[], start: number, end: number, karaoke: boolean, motion = false
 ): PreviewCue[] {
+  if (motion) {
+    const groups: PreviewCue[] = [];
+    const tokens = source.filter(w => !w.hidden && w.word.trim() && w.end > start && w.start < end)
+      .map(w => ({ ...w, start: Math.max(start,w.start), end: Math.min(end,w.end),
+        word: w.censored ? "***" : w.word.trim() })).sort((a,b) => a.start-b.start);
+    for (const token of tokens) {
+      const group = groups[groups.length-1];
+      const prev = group?.words[group.words.length-1];
+      if (prev && prev.word.toLowerCase() === token.word.toLowerCase() &&
+          token.start-prev.start <= .06 && token.start < prev.end) {
+        group.end = prev.end = Math.max(prev.end, token.end);
+        continue;
+      }
+      if (prev) group.end = prev.end = Math.min(prev.end,token.start);
+      if (!prev || group.words.length >= 4 || token.start-prev.end > .9 || /[.!?…]$/.test(prev.word) ||
+          [...group.words, token].map(w=>w.word).join(" ").length > 26) {
+        groups.push({start: token.start, end: token.end, words: [token]});
+      } else {
+        group.words.push(token);
+        group.end = token.end;
+      }
+    }
+    return groups;
+  }
   const tokens: ClipWord[] = [];
   for (const token of source) {
     const word = token.word.trim();

@@ -136,7 +136,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
           disabled={disabled || list.length >= 20}
           onClick={addEvent}
           className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-card hover:bg-raised border border-line text-[12px] text-text disabled:opacity-40"
-          title={list.length >= 20 ? "Максимум 20 плашки на клип" : undefined}
+          title={list.length >= 20 ? "Максимум 20 плашек на клип" : undefined}
         >
           <Plus className="w-3.5 h-3.5" />
           Добавить
@@ -145,8 +145,8 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
 
       {list.length === 0 ? (
         <div className="rounded-lg border border-dashed border-line-strong px-3 py-3 text-[12px] text-text2 leading-relaxed">
-          AI-плашек пока нет. Включите «AI-плашки и акценты (Gemini Flash)» и перерендерите клип —
-          сценарий сгенерируется по тексту, после чего плашки можно поправить здесь или удалить.
+          Добавьте плашку вручную или включите автоплашки и перерендерите клип.
+          Студия ищет акценты в речи, даже если нет ключа AI.
         </div>
       ) : (
         <div className="space-y-2">

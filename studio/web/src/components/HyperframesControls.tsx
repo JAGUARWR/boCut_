@@ -262,9 +262,9 @@ export const HyperframesControls: React.FC<Props> = ({
                   className="mt-0.5 rounded accent-cta-hover"
                 />
                 <span>
-                  AI-плашки (Gemini Flash)
+                  Автоплашки
                   <span className="block text-[11px] text-text3 leading-snug">
-                    Цифры, списки, сравнения, чат-реакции и факты по тексту клипа.
+                    Числа, вопросы и важные фразы даже без ключа AI.
                   </span>
                 </span>
               </label>
@@ -486,10 +486,10 @@ export const HyperframesControls: React.FC<Props> = ({
                 className="mt-0.5 rounded accent-cta-hover"
               />
               <span>
-                AI-плашки и акценты (Gemini Flash)
+                Автоплашки и акценты
                 <span className="block text-[11.5px] text-text3 leading-snug">
                   Цифры, списки, сравнения, чат-реакции, факты и цитаты по тексту клипа.
-                  При ошибке AI рендер продолжится без них.
+                  Если Gemini недоступен, Студия выделит числа и важные фразы локально.
                 </span>
               </span>
             </label>
