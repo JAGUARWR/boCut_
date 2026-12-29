@@ -8,7 +8,7 @@ const { pathToFileURL } = require("node:url");
 const assert = require("node:assert/strict");
 
 const shell = process.env.HEADLESS || "";
-assert.match(path.basename(shell), /^(chrome-headless-shell|headless_shell)(\.exe)?$/i);
+assert.match(path.basename(shell), /^(chrome-headless-shell|headless_shell|chrome|msedge)(\.exe)?$/i);
 const web = path.resolve(__dirname, "../studio/web");
 const assets = path.join(web, "dist/assets");
 const css = fs.readdirSync(assets).filter(name => name.endsWith(".css"))
@@ -377,7 +377,8 @@ try {
     <style>${css}</style><div id="root"></div><script>${js.replace(/<\/script/gi,"<\\/script")}</script>`);
   for (const size of ["1280,720", "1366,768"]) {
     const html = execFileSync(shell, [
-      "--disable-background-networking", "--disable-gpu", "--disable-extensions", "--no-first-run",
+      "--headless", "--no-sandbox", "--force-device-scale-factor=1", "--hide-scrollbars", "--disable-background-networking", "--disable-gpu", "--disable-extensions", "--no-first-run",
+      "--user-data-dir=" + path.join(dir, "profile"),
       "--window-size=" + size, "--virtual-time-budget=18000", "--dump-dom", pathToFileURL(file).href,
     ], { encoding: "utf8", windowsHide: true, maxBuffer: 5000000, timeout: 45000, stdio: "pipe" });
     const report = JSON.parse(html.match(/<body>(.*)<\/body>/)[1]);
@@ -388,5 +389,5 @@ try {
   }
 } finally {
   fs.rmSync(file, {force:true});
-  fs.rmdirSync(dir);
+  fs.rmSync(dir, {recursive:true, force:true});
 }
