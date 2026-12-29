@@ -1097,7 +1097,7 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 .hf-hook-punch-body{min-width:0;flex:1 1 auto;}
 .hf-hook-text{font-family:"Montserrat","Segoe UI",Arial,sans-serif;font-weight:900;font-size:56px;line-height:1.12;color:#F5F5F7;text-align:left;overflow-wrap:anywhere;}
 .hf-hook-key{display:inline-block;color:#F5F5F7;padding:0 4px;transform-origin:50% 60%;}
-#hf-hook.hf-hook-style-question{padding:24px 30px;border-left:2px solid rgba(77,168,255,.45);}
+#hf-hook.hf-hook-style-question{padding:24px 30px;border-left:2px solid rgba(255,255,255,.45);}
 .hf-hook-qmark{flex:0 0 auto;width:96px;height:96px;border-radius:24px;background:#FFFFFF;color:#09090B;font-family:"Arial Black","Segoe UI",sans-serif;font-size:68px;font-weight:900;line-height:96px;text-align:center;box-shadow:0 8px 20px rgba(0,0,0,.28);}
 .hf-hook-question-body,.hf-hook-quote-body{min-width:0;flex:1 1 auto;}
 .hf-hook-kicker{font-family:"Segoe UI",Arial,sans-serif;font-size:23px;font-weight:700;line-height:1.2;letter-spacing:2px;text-transform:uppercase;color:#F5F5F7;margin-bottom:8px;}
@@ -1145,7 +1145,7 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 .hf-chat-bubble{position:relative;min-width:0;flex:1 1 auto;padding:16px 20px 18px;border-radius:22px 22px 22px 6px;background:rgba(8,12,18,.92);border:2px solid rgba(255,255,255,.16);box-shadow:0 16px 38px rgba(0,0,0,.36);transform-origin:0% 100%;}
 .hf-chat-author{font-size:21px;font-weight:800;line-height:1.2;color:#F5F5F7;margin-bottom:4px;overflow-wrap:anywhere;}
 .hf-chat-text{font-size:27px;font-weight:700;line-height:1.24;color:#F5F5F7;overflow-wrap:anywhere;}
-.hf-fact-badge{display:flex;align-items:center;gap:14px;padding:14px 20px 14px 16px;border-radius:18px;background:rgba(8,12,18,.92);border:2px solid rgba(77,168,255,.42);box-shadow:0 14px 34px rgba(0,0,0,.34);color:#F5F5F7;}
+.hf-fact-badge{display:flex;align-items:center;gap:14px;padding:14px 20px 14px 16px;border-radius:18px;background:rgba(8,12,18,.92);border:2px solid rgba(255,255,255,.42);box-shadow:0 14px 34px rgba(0,0,0,.34);color:#F5F5F7;}
 .hf-fact-mark{flex:0 0 auto;width:44px;height:44px;border-radius:14px;background:#FFFFFF;color:#09090B;font-family:"Arial Black",Arial,sans-serif;font-size:24px;font-weight:900;line-height:44px;text-align:center;}
 .hf-fact-body{min-width:0;flex:1 1 auto;}
 .hf-fact-title{font-size:26px;font-weight:800;line-height:1.16;color:#F5F5F7;overflow-wrap:anywhere;}
@@ -1285,4 +1285,5 @@ def write_composition(
             shutil.copy2(src, dst)
             out["gsap"] = dst
     return out
+
 
