@@ -105,6 +105,7 @@ def default_studio_config() -> dict:
         "sub_accent_color": "",
         "sub_outline_color": "#000000",
         "sub_outline_enabled": True,
+        "sub_outline_width": 5,
         "sub_highlight_enabled": True,
         "sub_caps": True,
         "sub_margin_v": 400,                # отступ снизу в 1080x1920 (posY = 1920 - margin_v)
@@ -752,7 +753,7 @@ def build_job_config(
         w_device, w_compute, w_threads = "cuda", "int8_float16", 0
 
     return JobConfig(
-        edits=ClipEdits.parse(cfg),
+        edits=ClipEdits.parse({**cfg, "subs_enabled": subs_enabled}),
         src=src,
         mode=str(cfg.get("mode") or "local"),
         search_engine=str(cfg.get("search_engine") or "smart").lower(),

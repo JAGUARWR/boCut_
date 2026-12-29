@@ -63,15 +63,16 @@ class ClipEdits:
     def parse(cls, cfg: dict) -> ClipEdits:
         layers = cfg.get("text_layers")
         typography = {}
-        # Legacy projects use the original HF theme until a layer is explicitly styled.
+        # Project subtitles apply even before the first manual edit.
         for group, keys in (
             ("hook", ("hook_x_pct", "hook_y_pct", "hook_font_size", "hook_font_name",
                       "hook_text_color", "hook_max_width_pct", "hook_bg_style", "hook_bg_opacity")),
             ("sub", ("subtitle_x_pct", "subtitle_y_pct", "sub_font", "sub_size", "sub_color",
-                     "sub_caps", "sub_accent_color", "sub_highlight_enabled")),
+                     "subs_enabled", "sub_caps", "sub_accent", "sub_accent_color", "sub_highlight_enabled",
+                     "sub_outline_enabled", "sub_outline_color", "sub_outline_width")),
         ):
-            if cfg.get(f"edit_{group}") is True:
-                typography.update({key: cfg.get(key) for key in keys})
+            if group == "sub" or cfg.get(f"edit_{group}") is True:
+                typography.update({key: cfg.get(key) for key in keys if key in cfg})
         return cls(
             speed=bounded(cfg.get("clip_speed"), 1, .5, 2),
             contrast=bounded(cfg.get("clip_contrast"), 1, .5, 1.5),

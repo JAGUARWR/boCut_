@@ -2288,6 +2288,7 @@ def render_clips(
     hyperframes_work_dir: Path | None = None,
     on_hyperframes_stats: Callable[[dict], None] | None = None,
     edits: ClipEdits | None = None,
+    hyperframes_typography: list[dict] | None = None,
 ) -> list[Path]:
     """Параллельный рендер клипов; готовые появляются по одному (on_clip_done).
 
@@ -2603,11 +2604,16 @@ def render_clips(
                 with hf_lock:
                     if cancel_event is not None and cancel_event.is_set():
                         raise CancelledError("Рендер отменён пользователем")
+                    typography = dict(edits.typography or {})
+                    if hyperframes_typography and index < len(hyperframes_typography):
+                        typography.update(hyperframes_typography[index])
+                    if split and crop_mode in ("split", "webcam_retention", "webcam_blur"):
+                        typography.update(cam_top=split.cam_top, cam_pct=split.cam_pct)
                     hf_res = hyperframes_renderer.render_overlay(
                         out_dir=hf_clip_dir,
                         duration=hf_rendered_dur,
                         fps=_RENDER_FPS,
-                        typography=edits.typography,
+                        typography=typography,
                         style=hyperframes_style,
                         hook_style=hyperframes_hook_style,
                         words=mapped_hf["words"],
@@ -2640,7 +2646,7 @@ def render_clips(
                                 hook_info = {"start_sec": 0.0, "duration_sec": h_dur}
                         sfx_cues = hyperframes_sfx.build_sfx_cues(
                             hook_info,
-                            mapped_hf.get("events") or [],
+                            (hf_res.get("manifest") or {}).get("overlay_events", mapped_hf.get("events")) or [],
                             clip_duration=float(hf_rendered_dur),
                             hook_style=hyperframes_hook_style,
                         )

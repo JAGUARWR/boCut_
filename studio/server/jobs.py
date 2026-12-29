@@ -230,9 +230,6 @@ def _hf_events_for_rerender(
     except Exception:
         return []
     ai_cfg = ai.load_config()
-    if not ai.has_key(ai_cfg):
-        log_fn("AI-ключ не задан — AI-плашки HyperFrames пропущены")
-        return []
     try:
         from core import hyperframes_script
     except Exception as exc:
@@ -2045,10 +2042,12 @@ class JobManager:
                 words_data, rel_start, rel_end, time_offset=time_offset
             )
             hf_preview_words = hf_preview_words_all if job_cfg.subs_enabled else []
+            from core import hyperframes_script
             hf_preview_events = (
                 list(job_cfg.hf_overlay_events)
                 if isinstance(job_cfg.hf_overlay_events, list)
-                else []
+                else hyperframes_script.local_overlay_events("", hf_preview_words_all, rel_end - rel_start)
+                if job_cfg.hf_enabled and job_cfg.hf_ai_overlays else []
             )
             hf_preview_hook = _hf_hook_text(job_cfg, hf_clip_hook)
             with runtime.render_lock(lock_dir=self.db.db_path.parent, timeout=10.0):
@@ -2630,7 +2629,7 @@ class JobManager:
                 "banner_pause_video", "banner_pause_at_sec", "banner_duck", "banner_audio_volume",
                 "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "sub_size", "sub_margin_v",
                 "sub_color", "sub_accent_color", "sub_outline_color",
-                "sub_outline_enabled", "sub_highlight_enabled",
+                "sub_outline_enabled", "sub_outline_width", "sub_highlight_enabled",
                 "subtitle_y_pct", "overlay_image_path", "overlay_x", "overlay_y",
                 "overlay_scale", "overlay_start", "overlay_end",
                 "retention_enabled", "retention_preset", "retention_video", "retention_videos", "retention_height_pct",

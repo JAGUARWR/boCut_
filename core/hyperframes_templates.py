@@ -384,7 +384,10 @@ def normalize_overlay_events(
             continue
         start = max(float(ev["start_sec"]), cursor)
         if hook_end > 0.0 and str(ev["position"]).startswith("top") and start < hook_end:
-            start = hook_end
+            if duration - hook_end >= .65:
+                start = hook_end
+            else:
+                ev["position"] = ev["position"].replace("top_", "mid_")
         dur = min(float(ev["duration_sec"]), duration - start)
         if dur < 0.65:
             continue
@@ -395,7 +398,7 @@ def normalize_overlay_events(
     return result
 
 
-def _normalize_words(words: Any, duration: float) -> list[dict[str, Any]]:
+def normalize_words(words: Any, duration: float) -> list[dict[str, Any]]:
     if not isinstance(words, list):
         return []
     out: list[dict[str, Any]] = []
@@ -404,7 +407,7 @@ def _normalize_words(words: Any, duration: float) -> list[dict[str, Any]]:
             continue
         if item.get("hidden"):
             continue
-        text = clean_text(item.get("word", item.get("text")), 48)
+        text = "***" if item.get("censored") else clean_text(item.get("word", item.get("text")), 48)
         if not text:
             continue
         start = _as_float(item.get("start"))
@@ -427,7 +430,20 @@ def _normalize_words(words: Any, duration: float) -> list[dict[str, Any]]:
             }
         )
     out.sort(key=lambda w: (float(w["start"]), float(w["end"])))
-    return out
+    unique = []
+    for w in out:
+        if unique:
+            prev = unique[-1]
+            if (prev["word"].casefold() == w["word"].casefold()
+                    and w["start"] - prev["start"] <= .06 and w["start"] < prev["end"]):
+                prev["end"] = max(prev["end"], w["end"])
+                continue
+            if w["start"] == prev["start"]:
+                # Some imports provide one interval for several distinct tokens.
+                w["start"] = (prev["start"] + prev["end"]) / 2
+            prev["end"] = min(prev["end"], w["start"])
+        unique.append(w)
+    return [w for w in unique if w["end"] > w["start"]]
 
 
 def group_words_into_phrases(
@@ -467,6 +483,7 @@ def group_words_into_phrases(
             len(cur) >= max_words
             or cur_chars + add_chars > max_chars
             or gap > max_gap
+            or str(cur[-1]["word"]).endswith((".", "!", "?", "…"))
         ):
             flush()
             add_chars = len(text)
@@ -474,8 +491,6 @@ def group_words_into_phrases(
         cur_chars += add_chars
     flush()
 
-    # Расширяем окно до следующей фразы (или конца клипа), чтобы активная фраза
-    # не мигала в паузах между словами.
     return phrases
 
 
@@ -505,7 +520,7 @@ def build_manifest(
     dur = round(dur, 3)
     style_id = normalize_style_id(style)
     hook_style_id = normalize_hook_style(hook_style)
-    normalized_words = _normalize_words(words, dur)
+    normalized_words = normalize_words(words, dur) if (typography or {}).get("subs_enabled") is not False else []
     phrases = group_words_into_phrases(normalized_words)
 
     hook_clean = clean_text(hook_text, 140)
@@ -589,6 +604,52 @@ _TIMELINE_JS = r"""<script>
   if (/^#[0-9a-f]{6}$/i.test(type.sub_color)) st.dimColor = type.sub_color;
   if (/^#[0-9a-f]{6}$/i.test(type.sub_accent_color)) st.activeColor = type.sub_accent_color;
   if (type.sub_highlight_enabled === false) st.activeColor = st.dimColor;
+  st.endOpacity = 1;
+  st.activeScale = M.style === 'pop' ? 1.10 : 1.065;
+  st.settleScale = 1.025;
+  st.activeBg = '#16263F';
+  st.activeBorder = st.activeColor;
+  // Measure the actual wrapped lines before GSAP adds transforms. Keep X/Y as the
+  // requested centre unless the full line plus spring overshoot would be clipped.
+  var subs = document.getElementById('hf-subs');
+  var centre = subs.getBoundingClientRect();
+  var subTop = 1920, subBottom = 0;
+  document.querySelectorAll('.hf-phrase').forEach(function(line){
+    var width = Math.min(912, Math.max(300, 2 * Math.min(centre.x + 480, 600 - centre.x) - 100));
+    line.style.width = width + 'px';
+    var longest = Math.max.apply(null, Array.from(line.children, function(w){ return w.offsetWidth; }));
+    var ratio = Math.min(1, width / longest, 464 / line.offsetHeight);
+    var half = line.offsetHeight * ratio * .57;
+    var x = Math.max(70 + width/2, Math.min(1010 - width/2, centre.x + 480));
+    var y = Math.max(half + 40, Math.min(1870 - half, centre.bottom));
+    line.style.left = (x - centre.x - width/2) + 'px';
+    line.style.bottom = (centre.bottom - y - line.offsetHeight/2) + 'px';
+    line.dataset.fit = String(ratio);
+    subTop = Math.min(subTop, y - half);
+    subBottom = Math.max(subBottom, y + half);
+  });
+  var cam = Math.max(0, Math.min(50, Number(type.cam_pct) || 0)) * 19.2;
+  var floor = type.cam_top === false && cam ? 1920 - cam - 28 : 1670;
+  var ceiling = type.cam_top && cam ? cam + 28 : 166;
+  var hookBand;
+  function place(el, target, avoidHook) {
+    var bands = [[ceiling, floor]];
+    function exclude(lo, hi) {
+      bands = bands.flatMap(function(b) {
+        return [[b[0], Math.min(b[1], lo)], [Math.max(hi, b[0]), b[1]]];
+      }).filter(function(b){ return b[1] > b[0]; });
+    }
+    if (subBottom) exclude(subTop - 28, subBottom + 28);
+    if (avoidHook && hookBand) exclude(hookBand[0] - 34, hookBand[1] + 34);
+    var height = el.offsetHeight * 1.1 + 20;
+    function cost(b){ return Math.max(0, height - b[1] + b[0])*10 + Math.abs(target - Math.max(b[0], Math.min(target, b[1]-height))); }
+    var band = bands.sort(function(a,b){return cost(a)-cost(b);})[0] || [166, 550];
+    var fit = Math.min(1, (band[1]-band[0])/height);
+    var top = Math.max(band[0], Math.min(target, band[1]-height*fit));
+    el.dataset.fit = String(fit);
+    el.style.top = (top - el.offsetHeight*(1-fit)/2 + 8) + 'px';
+    return [top, top + height*fit];
+  }
   function baseVars() {
     var v = { scale: 1, y: 0, opacity: st.endOpacity, color: st.dimColor };
     if (M.style === 'plate') { v.backgroundColor = st.dimBg; v.borderColor = st.dimBorder; }
@@ -635,33 +696,50 @@ _TIMELINE_JS = r"""<script>
     var el = document.querySelector('.hf-phrase[data-phrase="' + i + '"]');
     if (!el) return;
     var st0 = Number(p.start) || 0;
-    var pEnd = Math.max(st0 + 0.2, Number(p.end) || (st0 + 0.3));
-    var pDur = Math.max(0.2, pEnd - st0);
-    var inDur = Math.max(0.08, Math.min(0.14, pDur * 0.4));
-    var settleDur = Math.max(0.06, Math.min(0.10, pDur * 0.3));
-    var fadeDur = Math.max(0.08, Math.min(0.28, pDur * 0.3));
-    gsap.set(el, { opacity: 0, y: 24, scale: 0.78 });
-    tl.to(el, { opacity: 1, y: 0, scale: 1.03, duration: inDur, ease: 'power2.out' }, st0);
-    tl.to(el, { scale: 1, duration: settleDur, ease: 'power2.out' }, st0 + inDur);
-    tl.to(el, { opacity: 0, y: -4, scale: 0.98, duration: fadeDur, ease: 'power2.in' }, Math.max(st0 + inDur + settleDur, pEnd - fadeDur));
+    var pEnd = Math.min(dur, Number(p.end), M.phrases[i+1] ? M.phrases[i+1].start : dur);
+    var pDur = Math.max(.001, pEnd - st0);
+    var inDur = Math.min(.11, pDur * .32);
+    var settleDur = Math.min(.10, pDur * .25);
+    var fadeDur = Math.min(.12, pDur * .22);
+    var fit = Number(el.dataset.fit) || 1;
+    gsap.set(el, { opacity: 0, y: 12, scale: fit*0.945 });
+    tl.to(el, { opacity: 1, y: 0, scale: fit*1.03, duration: inDur, ease: 'power2.out' }, st0);
+    tl.to(el, { scale: fit, duration: settleDur, ease: 'power2.out' }, st0 + inDur);
+    tl.to(el, { opacity: 0, y: -4, scale: fit*.98, duration: fadeDur, ease: 'power2.in' }, Math.max(st0 + inDur + settleDur, pEnd - fadeDur));
     var wordEls = el.querySelectorAll('.hf-word');
     (p.words || []).forEach(function(w, j){
       var wel = wordEls[j];
       if (!wel) return;
       var ws = Math.max(st0, Number(w.start) || st0);
       var we = Math.min(pEnd, Number(w.end) || (ws + 0.25));
-      var wDur = Math.max(0.06, Math.min(0.12, Math.max(0.06, we - ws)));
+      var span = Math.max(.001, we - ws);
+      var wDur = Math.min(.115, span * .38);
+      if (type.sub_highlight_enabled === false) { gsap.set(wel, baseVars()); return; }
+      var mark = wel.querySelector('.hf-mark');
+      if (mark) {
+        gsap.set(mark, {scaleX:0, backgroundColor:st.activeColor, transformOrigin:'left center'});
+        tl.to(mark, {scaleX:1, duration:Math.min(.22,span*.55), ease:'power3.out'}, ws);
+        tl.to(mark, {scaleX:0, duration:span*.22, transformOrigin:'right center'}, we-span*.22);
+      }
       var active = { scale: st.activeScale, y: st.activeY, opacity: 1, color: st.activeColor, duration: wDur, ease: 'back.out(2)' };
       if (M.style === 'plate') { active.backgroundColor = st.activeBg; active.borderColor = st.activeBorder; }
       gsap.set(wel, baseVars());
       tl.to(wel, active, ws);
-      tl.to(wel, { scale: st.settleScale, y: st.settleY, duration: 0.14, ease: 'power2.out' }, ws + wDur);
-      tl.to(wel, Object.assign({ duration: 0.2, ease: 'power2.in' }, baseVars()), Math.max(ws + wDur + 0.14, we));
+      tl.to(wel, { scale: st.settleScale, y: st.settleY, duration: Math.min(.14, span*.34), ease: 'power2.out' }, ws + wDur);
+      tl.to(wel, Object.assign({ duration: Math.min(.09,span*.25), ease: 'power2.in' }, baseVars()), we-Math.min(.09,span*.25));
     });
   });
   if (M.hook) {
     var h = document.getElementById('hf-hook');
     if (h) {
+      if (type.hook_x_pct == null) hookBand = place(h, 248, false);
+      else {
+        var box = h.getBoundingClientRect();
+        hookBand = [box.top, box.bottom];
+      }
+      var hookFit = Number(h.dataset.fit) || 1;
+      var rail = h.querySelector('.hf-hook-accent, .hf-hook-qmark, .hf-hook-underline');
+      if (rail) tl.fromTo(rail, {opacity:0}, {opacity:1, duration:.25}, .04);
       var hd = Math.max(0.5, Number(M.hook.duration_sec) || 0.5);
       var hIn = Math.max(0.10, Math.min(0.34, hd * 0.22));
       var hSettle = Math.max(0.08, Math.min(0.24, hd * 0.14));
@@ -669,20 +747,20 @@ _TIMELINE_JS = r"""<script>
       var outAt = Math.max(hIn + hSettle, hd - hOut);
       var hs = (M.hook_style === 'question' || M.hook_style === 'quote') ? M.hook_style : 'punch';
       if (hs === 'question') {
-        gsap.set(h, { opacity: 0, y: -42, scale: 0.94 });
-        tl.to(h, { opacity: 1, y: 0, scale: 1.03, duration: hIn, ease: 'back.out(1.7)' }, 0);
-        tl.to(h, { y: 0, scale: 1, duration: hSettle, ease: 'power2.out' }, hIn);
+        gsap.set(h, { opacity: 0, y: -42, scale: hookFit*0.94 });
+        tl.to(h, { opacity: 1, y: 0, scale: hookFit*1.03, duration: hIn, ease: 'back.out(1.7)' }, 0);
+        tl.to(h, { y: 0, scale: hookFit, duration: hSettle, ease: 'power2.out' }, hIn);
         var qmark = h.querySelector('.hf-hook-qmark');
         if (qmark) {
           var qAt = Math.max(0.05, hIn * 0.45);
           gsap.set(qmark, { scale: 0, rotate: -25 });
           tl.to(qmark, { scale: 1, rotate: 0, duration: Math.max(0.16, hIn * 1.2), ease: 'back.out(2.6)' }, qAt);
         }
-        tl.to(h, { opacity: 0, y: -10, scale: 0.985, duration: hOut, ease: 'power2.in' }, outAt);
+        tl.to(h, { opacity: 0, y: -10, scale: hookFit*0.985, duration: hOut, ease: 'power2.in' }, outAt);
       } else if (hs === 'quote') {
-        gsap.set(h, { opacity: 0, y: 30, scale: 0.96 });
-        tl.to(h, { opacity: 1, y: 0, scale: 1.02, duration: hIn, ease: 'power3.out' }, 0);
-        tl.to(h, { y: 0, scale: 1, duration: hSettle, ease: 'power2.out' }, hIn);
+        gsap.set(h, { opacity: 0, y: 30, scale: hookFit*0.96 });
+        tl.to(h, { opacity: 1, y: 0, scale: hookFit*1.02, duration: hIn, ease: 'power3.out' }, 0);
+        tl.to(h, { y: 0, scale: hookFit, duration: hSettle, ease: 'power2.out' }, hIn);
         var qm = h.querySelector('.hf-hook-quote-mark');
         if (qm) {
           gsap.set(qm, { opacity: 0, scale: 0.5, y: 14 });
@@ -693,11 +771,11 @@ _TIMELINE_JS = r"""<script>
           gsap.set(ul, { scaleX: 0, transformOrigin: 'left center' });
           tl.to(ul, { scaleX: 1, duration: Math.max(0.2, Math.min(0.48, hd * 0.35)), ease: 'power2.out' }, Math.max(0.12, hIn * 0.7));
         }
-        tl.to(h, { opacity: 0, y: -8, scale: 0.985, duration: hOut, ease: 'power2.in' }, outAt);
+        tl.to(h, { opacity: 0, y: -8, scale: hookFit*0.985, duration: hOut, ease: 'power2.in' }, outAt);
       } else {
-        gsap.set(h, { opacity: 0, y: 38, scale: 0.82, rotate: -0.6 });
-        tl.to(h, { opacity: 1, y: -2, scale: 1.035, rotate: 0, duration: hIn, ease: 'power3.out' }, 0);
-        tl.to(h, { y: 0, scale: 1, duration: hSettle, ease: 'power2.out' }, hIn);
+        gsap.set(h, { opacity: 0, y: 38, scale: hookFit*0.82, rotate: -0.6 });
+        tl.to(h, { opacity: 1, y: -2, scale: hookFit*1.035, rotate: 0, duration: hIn, ease: 'power3.out' }, 0);
+        tl.to(h, { y: 0, scale: hookFit, duration: hSettle, ease: 'power2.out' }, hIn);
         var key = h.querySelector('.hf-hook-key');
         if (key) {
           var kAt = Math.max(0.05, hIn * 0.52);
@@ -706,7 +784,7 @@ _TIMELINE_JS = r"""<script>
           tl.to(key, { scale: 1.14, y: -2, rotate: 0, opacity: 1, duration: kDur, ease: 'back.out(2.8)' }, kAt);
           tl.to(key, { scale: 1, y: 0, duration: hSettle, ease: 'power2.out' }, kAt + kDur);
         }
-        tl.to(h, { opacity: 0, y: -8, scale: 0.98, duration: hOut, ease: 'power2.in' }, outAt);
+        tl.to(h, { opacity: 0, y: -8, scale: hookFit*0.98, duration: hOut, ease: 'power2.in' }, outAt);
       }
     }
   }
@@ -726,24 +804,31 @@ _TIMELINE_JS = r"""<script>
     var eSettle = Math.max(0.06, Math.min(0.18, d * 0.2));
     var eOut = Math.max(0.10, Math.min(0.30, d * 0.3));
     var outAt = Math.max(st0 + eIn + eSettle, st0 + d - eOut);
-    gsap.set(el, { opacity: 0, y: 26, scale: 0.88 });
-    tl.to(el, { opacity: 1, y: -3, scale: 1.035, duration: eIn, ease: 'power3.out' }, st0);
-    tl.to(el, { y: 0, scale: 1, duration: eSettle, ease: 'power2.out' }, st0 + eIn);
-    tl.to(el, { opacity: 0, y: -8, scale: 0.98, duration: eOut, ease: 'power2.in' }, outAt);
+    var number = el.querySelector('.hf-counter-value, .hf-stat-value');
+    if (number && number.scrollWidth > number.clientWidth) {
+      number.style.fontSize = Math.floor(parseFloat(getComputedStyle(number).fontSize)*number.clientWidth/number.scrollWidth)+'px';
+    }
+    if (!ev.manual) place(el, ev.position.indexOf('top') === 0 ? 276 : 798, M.hook && st0 < M.hook.duration_sec);
+    var eventFit = Number(el.dataset.fit) || Number(ev.scale) || 1;
+    var meter = el.querySelector('.hf-meter');
+    if (meter) tl.fromTo(meter, {scaleX:1}, {scaleX:0, ease:'none', duration:d}, st0);
+    gsap.set(el, { opacity: 0, x: ev.position.indexOf('right') >= 0 ? 24 : -24, y: 16, scale: eventFit*0.91 });
+    tl.to(el, { opacity: 1, x: 0, y: -3, scale: eventFit*1.035, duration: eIn, ease: 'power3.out' }, st0);
+    tl.to(el, { y: 0, scale: eventFit, duration: eSettle, ease: 'power2.out' }, st0 + eIn);
+    tl.to(el, { opacity: 0, y: -8, scale: eventFit*0.98, duration: eOut, ease: 'power2.in' }, outAt);
     var type = String(ev.type || '');
     if (type === 'counter_card') {
       var cval = el.querySelector('.hf-counter-value');
       if (cval) {
         var parsed = parseCounterValue(cval.getAttribute('data-counter-target') || cval.textContent || '');
         if (parsed) {
-          var proxy = { v: 0 };
-          cval.textContent = parsed.format(0);
-          tl.fromTo(proxy, { v: 0 }, {
-            v: parsed.target,
-            duration: Math.max(0.35, Math.min(1.1, d * 0.55)),
-            ease: 'power2.out',
-            onUpdate: function(){ cval.textContent = parsed.format(proxy.v); }
-          }, st0 + Math.min(0.12, eIn * 0.7));
+          // Seeking frames may suppress callbacks. Timeline sets also work out of order.
+          var run = Math.min(.92, d * .52);
+          var steps = Math.ceil(run*M.fps);
+          for (var n=0; n<=steps; n++) {
+            var value = parsed.target*(1-Math.pow(1-n/steps,3));
+            tl.set(cval, {textContent:n === steps ? cval.getAttribute('data-counter-target') : parsed.format(value)}, st0+run*n/steps);
+          }
         }
       }
     } else if (type === 'list_card') {
@@ -832,7 +917,7 @@ def _hook_markup(hook: dict[str, Any], style_id: str, hook_style_id: str) -> str
             "</div>"
         )
     return (
-        f'<div id="hf-hook" class="{classes}" data-start="0" '
+        f'<div id="hf-hook" class="{classes} clip" data-start="0" '
         f'data-duration="{hook_dur:.3f}">{inner}</div>'
     )
 
@@ -958,13 +1043,14 @@ def render_composition_html(manifest: dict[str, Any]) -> str:
         phrase_dur = max(0.2, phrase_end - phrase_start)
         word_html: list[str] = []
         for word in phrase.get("words") or []:
+            mark = '<i class="hf-mark"></i>' if re.search(r"[!?%\d]|важно|главное", word["word"], re.I) else ""
             word_html.append(
-                f'<span class="hf-word">{_esc(word.get("word"))}</span>'
+                f'<span class="hf-word">{_esc(word.get("word"))}{mark}</span>'
             )
         phrase_html.append(
-            f'<div class="hf-phrase hf-style-{style}" data-phrase="{idx}" '
+            f'<div id="phrase-{idx}" class="hf-phrase hf-style-{style} clip" data-phrase="{idx}" '
             f'data-start="{phrase_start:.3f}" data-duration="{phrase_dur:.3f}">'
-            + "".join(word_html)
+            + " ".join(word_html)
             + "</div>"
         )
 
@@ -975,10 +1061,12 @@ def render_composition_html(manifest: dict[str, Any]) -> str:
         etype = str(ev.get("type") or "callout")
         pos = str(ev.get("position") or "top_left")
         inner = _event_inner_html(ev)
+        if etype not in {"emoji_pop", "chat_bubble"}:
+            inner += '<i class="hf-meter"></i>'
         ev_start = float(ev.get("start_sec") or 0.0)
         ev_dur = max(0.3, float(ev.get("duration_sec") or 0.5))
         event_html.append(
-            f'<div class="hf-event hf-event-{etype} hf-pos-{pos} hf-event-{idx}" '
+            f'<div id="accent-{idx}" class="hf-event hf-event-{etype} hf-pos-{pos} hf-event-{idx} clip" '
             f'data-start="{ev_start:.3f}" data-duration="{ev_dur:.3f}">'
             + inner
             + "</div>"
@@ -1059,6 +1147,33 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 .hf-fact-body{min-width:0;flex:1 1 auto;}
 .hf-fact-title{font-size:26px;font-weight:800;line-height:1.16;color:#F4F8FE;overflow-wrap:anywhere;}
 .hf-fact-text{margin-top:3px;font-size:20px;font-weight:600;line-height:1.24;color:#B1C0D4;overflow-wrap:anywhere;}
+#hf-subs{top:78%;left:50%;right:auto;width:960px;height:0;translate:-50% 0}
+.hf-phrase{right:auto;transform-origin:center;gap:26px 40px;line-height:1.13}
+#hf-subs .hf-word{position:relative;flex:none;white-space:nowrap;letter-spacing:-.02em;text-shadow:0 6px 10px rgba(0,0,0,.65)}
+#hf-subs .hf-style-neon .hf-word{text-shadow:0 0 16px currentColor,0 6px 8px #081122}
+#hf-subs .hf-style-plate .hf-word{border-radius:24px;padding:8px 18px 14px;border-width:4px}
+.hf-mark,.hf-meter{position:absolute;height:7px;bottom:-9px;left:0;right:0;border-radius:6px;transform:scaleX(0)}
+.hf-meter{left:18px;right:18px;bottom:0;background:var(--ink);transform-origin:left center}
+.hf-event,#hf-hook{--ink:#69E9D1;font-family:"Segoe UI",Arial,sans-serif}
+.hf-event{width:472px}
+.hf-event>div:not(.hf-chat),.hf-chat-bubble,#hf-hook{background:rgba(9,17,32,.96);border:2px solid rgba(198,223,255,.32);box-shadow:0 12px 30px #03081666}
+.hf-event-stat_card,.hf-event-compare_card,.hf-event-chat_bubble,#hf-hook.hf-hook-style-question{--ink:#8BC6FF}
+.hf-event-callout,.hf-event-emoji_pop,#hf-hook.hf-hook-style-punch{--ink:#FFDB72}
+.hf-counter-value,.hf-stat-value{white-space:nowrap;letter-spacing:-2px;font-variant-numeric:tabular-nums}
+.hf-counter-value,.hf-stat-value,.hf-chat-author,.hf-callout-title,.hf-compare-arrow,.hf-hook-key,.hf-hook-quote-mark,.hf-hook-kicker{color:var(--ink)}
+.hf-stat-bar,.hf-counter-bar,.hf-list-bar,.hf-compare-bar,.hf-callout-bar,.hf-chat-avatar,.hf-fact-mark,.hf-hook-underline,.hf-hook-accent,.hf-hook-qmark{background:var(--ink)}
+.hf-fact-badge,.hf-chat-bubble{padding:24px}
+.hf-event .hf-emoji-pop{width:fit-content;margin:auto;border-radius:36px;padding:20px 30px}
+.hf-list-num{color:#081426;background:var(--ink);padding:3px 9px;border-radius:10px}
+.hf-list-text,.hf-callout>div{min-width:0}
+.hf-callout-text,.hf-fact-title,.hf-chat-text,.hf-counter-title,.hf-stat-title{font-size:35px}
+.hf-compare-text,.hf-list-text,.hf-fact-text{font-size:29px}
+.hf-event-callout .hf-callout{padding:24px 28px 30px}
+.hf-emoji-title{font-size:38px}
+.hf-compare-col:last-child{border-color:var(--ink);background:#193352}
+.hf-compare-col:last-child .hf-compare-label{color:var(--ink)}
+.hf-hook-style-quote .hf-hook-text{font-style:italic}
+.hf-hook-key{max-width:100%;overflow-wrap:anywhere}
 """
     for i, ev in enumerate(events):
         if ev.get("manual"):
@@ -1066,9 +1181,8 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
             if "x" in ev:
                 x, y = bounded(ev["x"], 50, 0, 100), bounded(ev.get("y"), 50, 0, 100)
                 css += f"{selector}{{left:{x}%;top:{y}%;right:auto;translate:-50% -50%}}"
-            scale = bounded(ev.get("scale"), 1, .4, 2)
             accent = color(ev.get("accent"), "#4DA8FF")
-            css += f"{selector}{{scale:{scale}}}{selector}>div{{border:3px solid {accent}}}"
+            css += f"{selector}{{--ink:{accent}}}{selector}>div{{border:3px solid {accent}}}"
     t = manifest.get("typography") or {}
     if "hook_x_pct" in t:
         x = bounded(t.get("hook_x_pct"), 50, 10, 90)
@@ -1082,14 +1196,24 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
             bg += f"{round(255*bounded(t.get('hook_bg_opacity'), .75, 0, 1)):02x}"
         css += f'#hf-hook{{left:{x}%;top:{y}%;right:auto;width:{width_pct}%;box-sizing:border-box;translate:-50% -50%;background:{bg}}}'
         css += f'#hf-hook .hf-hook-text{{font-family:"{face}",sans-serif;font-size:{size}px;color:{fg}}}'
-    if "sub_size" in t:
+    if t:
+        from core.transcriber import KARAOKE_ACCENTS
+
+        accent = KARAOKE_ACCENTS.get(str(t.get("sub_accent")))
+        if accent and not color(t.get("sub_accent_color"), ""):
+            t = {**t, "sub_accent_color": "#" + accent}
+            manifest = {**manifest, "typography": t}
         x = bounded(t.get("subtitle_x_pct"), 50, 5, 95)
-        y = bounded(t.get("subtitle_y_pct"), 78, 10, 92)
+        auto_y = min(78, 89 - bounded(t.get("cam_pct"), 0, 0, 50)) if t.get("cam_top") is False else 78
+        y = bounded(t.get("subtitle_y_pct"), auto_y, 10, 92)
         face = font(t.get("sub_font"))
-        size = bounded(t.get("sub_size"), 96, 40, 160)
-        caps = "uppercase" if t.get("sub_caps") else "none"
-        css += f'#hf-subs{{left:{x}%;top:{y}%;width:960px;height:0;translate:-50% 0}}.hf-phrase{{translate:0 50%}}'
+        size = bounded(t.get("sub_size"), 96, 24, 200)
+        caps = "uppercase" if t.get("sub_caps", t.get("uppercase", True)) else "none"
+        css += f'#hf-subs{{left:{x}%;top:{y}%;width:960px;height:0;translate:-50% 0}}'
         css += f'#hf-subs .hf-word{{font-family:"{face}",sans-serif;font-size:{size}px;text-transform:{caps}}}'
+    outline = color(t.get("sub_outline_color"), "#080c16")
+    stroke = bounded(t.get("sub_outline_width"), 5, 0, 14) if t.get("sub_outline_enabled", True) else 0
+    css += f"#hf-subs .hf-word{{-webkit-text-stroke:{stroke*2}px {outline};paint-order:stroke fill}}"
     script = _timeline_script(manifest)
     return (
         "<!doctype html>\n"
@@ -1127,7 +1251,17 @@ def write_composition(
     root.mkdir(parents=True, exist_ok=True)
     html_path = root / "index.html"
     manifest_path = root / "manifest.json"
-    html_path.write_text(render_composition_html(manifest), encoding="utf-8")
+    document = render_composition_html(manifest)
+    if "Montserrat ExtraBold" in document:
+        from core.runtime import fonts_dir
+
+        local_font = fonts_dir() / "Montserrat-ExtraBold.ttf"
+        if local_font.is_file():
+            (root / "vendor").mkdir(exist_ok=True)
+            shutil.copyfile(local_font, root / "vendor" / local_font.name)
+            document = document.replace("<style>", '<style>@font-face{font-family:"Montserrat ExtraBold";'
+                                        'src:url("./vendor/Montserrat-ExtraBold.ttf");font-weight:800 900}', 1)
+    html_path.write_text(document, encoding="utf-8")
     manifest_path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
         encoding="utf-8",
