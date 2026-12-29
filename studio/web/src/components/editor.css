@@ -7,7 +7,7 @@
 }
 .cut-editor button[aria-pressed="true"],
 .cut-editor .modal-compact-head button:hover {
-  color: #4da8ff;
+  color: #F5F5F7;
 }
 .cut-work {
   flex: 1;
@@ -19,7 +19,7 @@
 }
 .cut-stage {
   position: relative;
-  background: #05080d;
+  background: #070708;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -54,14 +54,14 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid #263142;
+  border-left: 1px solid rgba(255,255,255,0.07);
 }
 .cut-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   padding: 12px;
-  border-bottom: 1px solid #263142;
+  border-bottom: 1px solid rgba(255,255,255,0.07);
 }
 .cut-tabs button {
   border-radius: 5px;
@@ -82,7 +82,7 @@
   max-width: 100%;
 }
 .cut-scroll input[type="range"] {
-  accent-color: #4da8ff;
+  accent-color: #F5F5F7;
 }
 .cut-layer {
   display: grid;
@@ -93,7 +93,7 @@
 }
 .cut-layer input:not([type="color"], [type="checkbox"], [type="range"]),
 .cut-layer select {
-  background: #05080d;
+  background: #070708;
   width: 100%;
   padding: 6px;
   border-radius: 4px;
@@ -108,7 +108,7 @@
   display: flex;
   gap: 12px;
   padding: 6px 16px 8px 12px;
-  border-top: 1px solid #263142;
+  border-top: 1px solid rgba(255,255,255,0.07);
   background: #101722;
   user-select: none;
   font-size: 11px;
@@ -157,8 +157,8 @@
   border-radius: 3px;
 }
 .cut-region {
-  border: 2px solid #4da8ff;
-  background: #4da8ff30;
+  border: 2px solid #F5F5F7;
+  background: #F5F5F730;
 }
 .cut-tracks button {
   background: #246494;
@@ -220,7 +220,7 @@
 }
 [data-object]:hover,
 [data-selected="true"] {
-  outline: 1px solid #4da8ff;
+  outline: 1px solid #F5F5F7;
   outline-offset: -1px;
 }
 [data-resize] {
@@ -231,7 +231,7 @@
   width: 10px;
   height: 10px;
   background: white;
-  border: 2px solid #4da8ff;
+  border: 2px solid #F5F5F7;
   cursor: nwse-resize;
   z-index: 50;
 }
@@ -269,7 +269,7 @@
   position: absolute;
   pointer-events: none;
   z-index: 55;
-  border: 1px dashed #4da8ff;
+  border: 1px dashed #F5F5F7;
   inset: 11% 16% 16% 8%;
 }
 .cut-guide-x {
@@ -352,7 +352,7 @@
   display: none;
 }
 .cut-layer:focus-within {
-  box-shadow: inset 2px 0 #4da8ff;
+  box-shadow: inset 2px 0 #F5F5F7;
 }
 @media (max-height: 740px) {
   .cut-rail {
@@ -363,3 +363,5 @@
     padding-block: 5px;
   }
 }
+
+
