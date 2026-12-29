@@ -809,7 +809,7 @@ _TIMELINE_JS = r"""<script>
       number.style.fontSize = Math.floor(parseFloat(getComputedStyle(number).fontSize)*number.clientWidth/number.scrollWidth)+'px';
     }
     if (!ev.manual) place(el, ev.position.indexOf('top') === 0 ? 276 : 798, M.hook && st0 < M.hook.duration_sec);
-    var eventFit = Number(el.dataset.fit) || Number(ev.scale) || 1;
+    var eventFit = Number(el.dataset.fit) || 1;
     var meter = el.querySelector('.hf-meter');
     if (meter) tl.fromTo(meter, {scaleX:1}, {scaleX:0, ease:'none', duration:d}, st0);
     gsap.set(el, { opacity: 0, x: ev.position.indexOf('right') >= 0 ? 24 : -24, y: 16, scale: eventFit*0.91 });
@@ -1063,6 +1063,9 @@ def render_composition_html(manifest: dict[str, Any]) -> str:
         inner = _event_inner_html(ev)
         if etype not in {"emoji_pop", "chat_bubble"}:
             inner += '<i class="hf-meter"></i>'
+        if ev.get("manual"):
+            # Keep the user's scale on a separate node so GSAP only scales the entrance.
+            inner = '<div class="hf-manual-content">' + inner + '</div>'
         ev_start = float(ev.get("start_sec") or 0.0)
         ev_dur = max(0.3, float(ev.get("duration_sec") or 0.5))
         event_html.append(
@@ -1156,7 +1159,7 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 .hf-meter{left:18px;right:18px;bottom:0;background:var(--ink);transform-origin:left center}
 .hf-event,#hf-hook{--ink:#69E9D1;font-family:"Segoe UI",Arial,sans-serif}
 .hf-event{width:472px}
-.hf-event>div:not(.hf-chat),.hf-chat-bubble,#hf-hook{background:rgba(9,17,32,.96);border:2px solid rgba(198,223,255,.32);box-shadow:0 12px 30px #03081666}
+.hf-event>div:not(.hf-chat,.hf-manual-content),.hf-chat-bubble,#hf-hook{background:rgba(9,17,32,.96);border:2px solid rgba(198,223,255,.32);box-shadow:0 12px 30px #03081666}
 .hf-event-stat_card,.hf-event-compare_card,.hf-event-chat_bubble,#hf-hook.hf-hook-style-question{--ink:#8BC6FF}
 .hf-event-callout,.hf-event-emoji_pop,#hf-hook.hf-hook-style-punch{--ink:#FFDB72}
 .hf-counter-value,.hf-stat-value{white-space:nowrap;letter-spacing:-2px;font-variant-numeric:tabular-nums}
@@ -1181,6 +1184,8 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
             if "x" in ev:
                 x, y = bounded(ev["x"], 50, 0, 100), bounded(ev.get("y"), 50, 0, 100)
                 css += f"{selector}{{left:{x}%;top:{y}%;right:auto;translate:-50% -50%}}"
+            scale = bounded(ev.get("scale"), 1, .4, 2)
+            css += f"{selector}>.hf-manual-content{{position:relative;scale:{scale};border-radius:24px}}"
             accent = color(ev.get("accent"), "#4DA8FF")
             css += f"{selector}{{--ink:{accent}}}{selector}>div{{border:3px solid {accent}}}"
     t = manifest.get("typography") or {}
