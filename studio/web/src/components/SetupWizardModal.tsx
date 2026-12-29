@@ -415,7 +415,7 @@ export const SetupWizardModal: React.FC<Props> = ({
 
   const accentFallback =
     accents.find((a) => a.name === draft.sub_accent)?.hex || "#FFE24A";
-  const karaokeMode = draft.sub_style === "Караоке";
+  const karaokeMode = draft.sub_style === "Караоке" || Boolean(draft.hf_enabled);
   const momentsSummary =
     draft.mode === "timecodes"
       ? "Свои таймкоды"
@@ -1131,7 +1131,7 @@ export const SetupWizardModal: React.FC<Props> = ({
                         </div>
                         <p className="text-[12px] text-text2">
                           Цвета можно менять в любой момент: выбранные значения сохранятся, даже если эффект
-                          временно выключен. Подсветка и заглавные буквы работают в режиме «Караоке».
+                          временно выключен. Подсветка и заглавные буквы работают в «Караоке» и HyperFrames.
                         </p>
                         <div className="flex flex-wrap items-center gap-4">
                           <label className="inline-flex items-center gap-2 text-[13px] text-text2 cursor-pointer">
@@ -1143,6 +1143,13 @@ export const SetupWizardModal: React.FC<Props> = ({
                             />
                             Обводка
                           </label>
+                          {draft.hf_enabled && draft.sub_outline_enabled !== false &&
+                            <label className="flex items-center gap-2 text-xs text-text2 tabular-nums">
+                              HyperFrames · {draft.sub_outline_width ?? 5} px
+                              <input aria-label="Толщина обводки HyperFrames" type="range" min={0} max={14}
+                                value={draft.sub_outline_width ?? 5} className="w-24 accent-text"
+                                onChange={e => patch({sub_outline_width: Number(e.target.value)})} />
+                            </label>}
                           <label
                             className={`inline-flex items-center gap-2 text-[13px] ${
  karaokeMode ? "text-text2 cursor-pointer" : "text-text3 cursor-not-allowed"

@@ -159,7 +159,7 @@ export const ClipLivePreview: React.FC<Props> = ({
     fontSize: subFontSize,
   });
   // Container units track the actual width under UI zoom and compact layouts.
-  const karaokeTokens = config.sub_style === "Караоке"
+  const karaokeTokens = config.hf_enabled || config.sub_style === "Караоке"
     ? (liveSubtitleWords || []).map(w => w.censored ? "***" : config.sub_caps ? w.word.toUpperCase() : w.word)
     : [];
   const karaoke = karaokeLayout(karaokeTokens, subFontSize);
@@ -451,7 +451,9 @@ export const ClipLivePreview: React.FC<Props> = ({
   };
 
   // Позиция субтитров: ручная (subtitle_y_pct) или авто по MarginV текущей раскладки.
-  const autoSubPct = (1920 - marginV) / 1920 * 100;
+  const autoSubPct = config.hf_enabled
+    ? isSplitCam && !config.cam_top ? Math.min(78, 89 - config.cam_pct) : 78
+    : (1920 - marginV) / 1920 * 100;
   const subtitleYPct =
     config.subtitle_y_pct == null
       ? autoSubPct
@@ -1105,7 +1107,11 @@ export const ClipLivePreview: React.FC<Props> = ({
  onChange ? (draggingHook ? "cursor-grabbing ring-1 ring-white/60" : "cursor-grab hover:ring-1 hover:ring-white/40") : ""
  }`}
           >
-            {handle("hook")}{hookDisplayText}
+            {handle("hook")}
+            {config.hf_enabled && <span className="mr-1 text-accent">
+              {config.hf_hook_style === "question" ? "?" : config.hf_hook_style === "quote" ? "“" : "▎"}
+            </span>}
+            {hookDisplayText}
           </div>
         )}
 
@@ -1271,10 +1277,13 @@ export const ClipLivePreview: React.FC<Props> = ({
             }}
             style={{
               left:((config.subtitle_x_pct??50)-45)+"%",width:"90%",top:subtitleYPct+"%",
-              transform: config.subtitle_y_pct == null ? "translateY(-100%)" : "translateY(-50%)",
+              transform: !config.hf_enabled && config.subtitle_y_pct == null ? "translateY(-100%)" : "translateY(-50%)",
               fontFamily: config.sub_font || "sans-serif",
               fontSize: previewFont,
-              textShadow: subOutlineShadow,
+              textShadow: config.hf_enabled ? undefined : subOutlineShadow,
+              WebkitTextStroke: config.hf_enabled && outlineEnabled
+                ? ((config.sub_outline_width ?? 5) * 2 / 10.8) + "cqw " + outlineColor : undefined,
+              paintOrder: "stroke fill",
             }}
             {...bind("subs")} title={onChange ? "Перетащите, чтобы изменить позицию субтитров" : undefined}
             className={`absolute inset-x-3 z-20 text-center font-extrabold leading-tight ${
@@ -1284,6 +1293,21 @@ export const ClipLivePreview: React.FC<Props> = ({
             {handle("subs")}{liveSubtitleWords != null ? (
               liveSubtitleWords.length === 0 ? (
                 <span className="sr-only">Субтитров сейчас нет</span>
+              ) : config.hf_enabled ? (
+                <span className="inline-flex flex-wrap justify-center items-center gap-x-[3.7cqw] gap-y-[2.4cqw]">
+                  {liveSubtitleWords.map((lw, i) => {
+                    const active = lw.active && highlightEnabled;
+                    return <span key={i} style={{
+                      color: active ? accentHex : subTextHex,
+                      background: config.hf_subtitle_style === "plate" ? "var(--surface-1)" : undefined,
+                      borderRadius: ".25em",
+                      padding: config.hf_subtitle_style === "plate" ? ".08em .18em" : undefined,
+                      textShadow: config.hf_subtitle_style === "neon" ? "0 0 .16em currentColor" : undefined,
+                      scale: active ? "1.045" : "1",
+                      textDecoration: active && /[!?%\d]/.test(lw.word) ? "underline" : undefined,
+                    }}>{karaokeTokens[i]}</span>;
+                  })}
+                </span>
               ) : config.sub_style === "Караоке" ? (
                 <span>
                   {liveSubtitleWords.map((lw, wi) => (

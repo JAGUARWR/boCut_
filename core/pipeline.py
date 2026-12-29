@@ -925,9 +925,29 @@ def _run_job_impl(
         log(f"Фоновая музыка активна: длительность клипа ограничена {MAX_MUSIC_CLIP_DURATION:.0f} с")
     is_movies = config.source_mode == "movies"
     is_movie_parts = is_movies and config.movie_split_mode == "parts"
+    hf_ready = False
+    if bool(getattr(config, "hf_enabled", True)):
+        try:
+            from core import hyperframes_manager
+
+            hf_ready = bool(hyperframes_manager.is_ready())
+            if not hf_ready:
+                log(
+                    "Моушн-графика HyperFrames не готова (установите модуль и "
+                    "проверьте Edge/Chrome) — рендер с обычными субтитрами"
+                )
+        except Exception as exc:
+            log(f"Моушн-графика HyperFrames недоступна ({exc}) — обычный рендер")
+            hf_ready = False
     needs_transcribe = config.subs_enabled or ((not is_movie_parts) and config.mode in ("ai", "local"))
     whisper_src = video_path
-    if needs_transcribe:
+    # Автоплашки используют речь, даже если пользователь скрыл слой субтитров.
+    motion_only = False
+    if not needs_transcribe and hf_ready and config.hf_ai_overlays and config.hf_overlay_events is None:
+        from core.processor import has_audio_stream
+
+        motion_only = has_audio_stream(config.ffprobe, video_path, config.audio_stream_index)
+    if needs_transcribe or motion_only:
         if config.audio_stream_index is not None and config.audio_stream_index > 0:
             saved_wav = str(cp.get("whisper_audio_path") or "").strip()
             if saved_wav and Path(saved_wav).is_file() and Path(saved_wav).stat().st_size > 100:
@@ -1005,29 +1025,38 @@ def _run_job_impl(
                 if config.ram_warning and config.sub_model == "large-v3":
                     log(f"⚠️ {config.ram_warning} Модель large-v3 может вызвать нехватку памяти.")
                 on_progress("Транскрибация речи…", 0.25)
-                words = transcribe_words(
-                    whisper_src, config.sub_model, config.sub_lang,
-                    log=log, cancel_event=cancel_event, duration=duration,
-                    progress=lambda msg, f: on_progress(msg, 0.25 + f * 0.25),
-                    device=config.whisper_device,
-                    compute_type=config.whisper_compute,
-                    cpu_threads=config.whisper_threads,
-                    whisper_backend=getattr(config, "whisper_backend", "auto"),
-                    register_process=register_process,
-                    unregister_process=unregister_process,
-                )
+                try:
+                    words = transcribe_words(
+                        whisper_src, config.sub_model, config.sub_lang,
+                        log=log, cancel_event=cancel_event, duration=duration,
+                        progress=lambda msg, f: on_progress(msg, 0.25 + f * 0.25),
+                        device=config.whisper_device,
+                        compute_type=config.whisper_compute,
+                        cpu_threads=config.whisper_threads,
+                        whisper_backend=getattr(config, "whisper_backend", "auto"),
+                        register_process=register_process,
+                        unregister_process=unregister_process,
+                    )
+                except runtime.CancelledError:
+                    raise
+                except Exception as exc:
+                    if not motion_only:
+                        raise
+                    log(f"Нет расшифровки для автоплашек ({type(exc).__name__})")
+                    words = []
                 events = phrases_to_events(group_words(words))
                 tpath = job_temp / "transcript.json"
                 words_payload = [
                     {"word": w.text, "start": round(w.start, 3), "end": round(w.end, 3)}
                     for w in words
                 ]
-                tpath.write_text(json.dumps(words_payload, ensure_ascii=False), encoding="utf-8")
-                if config.is_url and effective_source_mode != "stream" and cache_key_tr:
-                    source_cache.save_cached_transcript(
-                        cache_key_tr, config.sub_model, config.sub_lang, words_payload
-                    )
-                _emit_cp(transcribed=True, transcript_path=str(tpath), words=words_payload)
+                if words or not motion_only:
+                    tpath.write_text(json.dumps(words_payload, ensure_ascii=False), encoding="utf-8")
+                    if config.is_url and effective_source_mode != "stream" and cache_key_tr:
+                        source_cache.save_cached_transcript(
+                            cache_key_tr, config.sub_model, config.sub_lang, words_payload
+                        )
+                    _emit_cp(transcribed=True, transcript_path=str(tpath), words=words_payload)
 
     titles: list[tuple[str, float | None]] = []
     badges: list[str] = []
@@ -1357,20 +1386,6 @@ def _run_job_impl(
     # HyperFrames: прозрачный слой (кинетические субтитры/хук/плашки) рендерится
     # в итоговой шкале клипа внутри render_clips. Здесь готовим только сырые
     # локальные тайминги слов и AI-сценарий (по одному разу, с graceful fallback).
-    hf_ready = False
-    if bool(getattr(config, "hf_enabled", True)):
-        try:
-            from core import hyperframes_manager
-
-            hf_ready = bool(hyperframes_manager.is_ready())
-            if not hf_ready:
-                log(
-                    "Моушн-графика HyperFrames не готова (установите модуль и "
-                    "проверьте Edge/Chrome) — рендер с обычными субтитрами"
-                )
-        except Exception as exc:
-            log(f"Моушн-графика HyperFrames недоступна ({exc}) — обычный рендер")
-            hf_ready = False
     hf_all_words_list: list[list[dict]] = []
     for _i, seg in enumerate(segments):
         local_words: list[dict] = []
@@ -1400,8 +1415,11 @@ def _run_job_impl(
     for i in range(len(segments)):
         hook_payload = build_hook_payload(config, str(metas[i].get("hook_text") or ""))
         hf_hooks.append(str(hook_payload.get("text") or "") if hook_payload else "")
+    base_typography = {**(ClipEdits.parse(vars(config)).typography or {}), **(config.edits.typography or {})}
     hf_events_list: list[list[dict]] = [[] for _ in segments]
-    if hf_ready and bool(getattr(config, "hf_ai_overlays", False)):
+    if hf_ready and isinstance(config.hf_overlay_events, list):
+        hf_events_list = [config.hf_overlay_events for _ in segments]
+    elif hf_ready and bool(getattr(config, "hf_ai_overlays", False)):
         try:
             from core import hyperframes_script as hf_script
         except Exception as exc:
@@ -1409,32 +1427,29 @@ def _run_job_impl(
             hf_script = None  # type: ignore[assignment]
         if hf_script is not None:
             ai_cfg = ai.load_config()
-            if not ai.has_key(ai_cfg):
-                log("AI-ключ не задан — AI-плашки HyperFrames пропущены")
-            else:
-                on_progress("AI-плашки HyperFrames…", 0.79)
-                for i, seg in enumerate(segments):
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise runtime.CancelledError("Отменено пользователем")
-                    hook_i = hf_hooks[i] if i < len(hf_hooks) else ""
-                    events = hf_script.generate_overlay_events(
-                        str(metas[i].get("text") or ""),
-                        hf_all_words_list[i] if i < len(hf_all_words_list) else [],
-                        float(seg.duration),
-                        title=str(metas[i].get("title") or ""),
-                        hook_text=hook_i,
-                        hook_duration=(
-                            max(2.5, min(3.5, float(getattr(config, "hook_duration_sec", 3.2) or 3.2)))
-                            if hook_i
-                            else 0.0
-                        ),
-                        cfg=ai_cfg,
-                        log=log,
-                        cancel_event=cancel_event,
-                    )
-                    hf_events_list[i] = events
-                    if events:
-                        metas[i]["hf_overlay_events"] = events
+            on_progress("Плашки HyperFrames…", 0.79)
+            for i, seg in enumerate(segments):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise runtime.CancelledError("Отменено пользователем")
+                hook_i = hf_hooks[i] if i < len(hf_hooks) else ""
+                events = hf_script.generate_overlay_events(
+                    " ".join(w["word"] for w in hf_all_words_list[i]) if words else str(metas[i].get("text") or ""),
+                    hf_all_words_list[i] if i < len(hf_all_words_list) else [],
+                    float(seg.duration),
+                    title=str(metas[i].get("title") or ""),
+                    hook_text=hook_i,
+                    hook_duration=(
+                        max(2.5, min(3.5, float(getattr(config, "hook_duration_sec", 3.2) or 3.2)))
+                        if hook_i
+                        else 0.0
+                    ),
+                    cfg=ai_cfg,
+                    log=log,
+                    cancel_event=cancel_event,
+                )
+                hf_events_list[i] = events
+                if events:
+                    metas[i]["hf_overlay_events"] = events
 
     clip_sources = None
     if config.is_url and effective_source_mode == "stream":
@@ -1682,6 +1697,11 @@ def _run_job_impl(
         music_fade_out=getattr(config, "music_fade_out", True),
         screen_region=getattr(config, "screen_region", None),
         hyperframes_enabled=hf_ready,
+        hyperframes_typography=[
+            {**base_typography,
+             **{k: v for k, v in (meta.get("style_overrides") or {}).items() if k.startswith("sub_")}}
+            for meta in metas
+        ] if hf_ready else None,
         hyperframes_style=str(getattr(config, "hf_subtitle_style", "pop") or "pop"),
         hyperframes_hook_style=str(getattr(config, "hf_hook_style", "punch") or "punch"),
         hyperframes_progress_bar=bool(getattr(config, "hf_progress_bar", False)),

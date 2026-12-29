@@ -1,18 +1,18 @@
 """Генератор сценария AI-плашек HyperFrames через существующий core.ai (Gemini Flash / Vercel).
 
 Нейросеть не генерирует HTML/JS: она возвращает строгий JSON со списком
-визуальных акцентов stat_card / callout / emoji_pop. Любая ошибка API,
-таймаут, битый JSON или отсутствие ключа не роняют рендер — возвращается
-пустой список, и клип рендерится только с офлайн-слоем (субтитры + хук).
+визуальных акцентов. При сбое или пустом ответе используем таймкоды речи.
 """
 from __future__ import annotations
 
 import json
+import math
+import re
 from collections.abc import Callable
 from typing import Any
 
 from core import ai, runtime
-from core.hyperframes_templates import normalize_overlay_events
+from core.hyperframes_templates import clean_text, normalize_overlay_events, normalize_words
 
 MAX_EVENTS = 4
 MAX_CLIP_CHARS = 2200
@@ -26,7 +26,7 @@ def _format_words_context(words: Any, max_lines: int = MAX_WORD_LINES) -> str:
     for w in words:
         if not isinstance(w, dict) or w.get("hidden"):
             continue
-        text = str(w.get("word") or w.get("text") or "").strip()
+        text = "***" if w.get("censored") else str(w.get("word") or w.get("text") or "").strip()
         if not text:
             continue
         try:
@@ -98,6 +98,58 @@ def build_motion_prompt(
     return system, user
 
 
+_NUMBER = re.compile(
+    r"(?<!\w)(?:[$€₽]\s*)?[+−-]?\d+(?:\s\d{3}\b)*(?:[.,]\d+)?"
+    r"(?:\s*(?:млн|млрд|тыс)\.?)?(?:\s*(?:[%₽$€]|руб(?:лей|ля)?\b|процент(?:ов|а)?\b|[xх]\b))?",
+    re.I,
+)
+_EMPHASIS = re.compile(r"\b(?:важно|главное|запомните|секрет|вывод|рекорд|внимание)\b", re.I)
+
+
+def local_overlay_events(clip_text: str, words: Any, duration: float, hook_duration: float = 0) -> list[dict]:
+    """Выделяем только сказанное. При наличии слов не возвращаем скрытый текст из описания."""
+    tokens = normalize_words(words, duration)
+    if not words:
+        parts = clean_text(clip_text, MAX_CLIP_CHARS).split()
+        tokens = [{"word": w, "start": i * duration / len(parts)} for i, w in enumerate(parts)]
+    candidates = []
+    first = 0
+    for i, token in enumerate(tokens):
+        if i + 1 < len(tokens) and i - first < 11 and not (
+            re.search(r"[.!?…]$", token["word"]) or tokens[i+1]["start"] - token.get("end", token["start"]) > 1
+        ):
+            continue
+        chunk = tokens[first:i+1]
+        first = i + 1
+        phrase = " ".join(w["word"] for w in chunk)
+        if "***" in phrase:
+            continue
+        matches = list(_NUMBER.finditer(phrase))
+        for match in matches:
+            offset = len(phrase[:match.start()].split())
+            label = (phrase[:match.start()] + phrase[match.end():]).strip(" ,.!?—:-")
+            candidates.append((chunk[offset]["start"], {"type": "counter_card", "value": match.group(),
+                               "title": label[:45] if len(matches) == 1 else ""}))
+        if not matches and len(phrase) > 2:
+            if phrase.endswith(("?", "!")):
+                candidates.append((chunk[0]["start"], {"type": "callout", "text": phrase}))
+            elif _EMPHASIS.search(phrase):
+                candidates.append((chunk[0]["start"], {"type": "fact_badge", "title": phrase}))
+    raw = []
+    for at, card in candidates:
+        start = min(at, max(0, duration - 1.25))
+        if raw and start - raw[-1]["start_sec"] < 1.55:
+            if card["type"] != "counter_card" or raw[-1]["type"] == "counter_card":
+                continue
+            raw.pop()
+        if raw:
+            raw[-1]["duration_sec"] = min(2.4, start - raw[-1]["start_sec"] - .25)
+        zone = "mid" if start < hook_duration else "top"
+        raw.append(dict(card, start_sec=start, duration_sec=2.4,
+                        position=zone + ("_right" if len(raw) % 2 else "_left")))
+    return normalize_overlay_events(raw, duration, max_events=MAX_EVENTS, hook_duration=hook_duration)
+
+
 def generate_overlay_events(
     clip_text: str,
     words: Any,
@@ -111,21 +163,25 @@ def generate_overlay_events(
     cancel_event: Any = None,
     chat_fn: Callable[[dict, str, str], str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Просит Gemini Flash сгенерировать AI-плашки; при любой ошибке возвращает []."""
+    """Просит Gemini Flash сгенерировать AI-плашки; при сбое выделяет акценты локально."""
     log = log or (lambda _msg: None)
     try:
         dur = float(duration)
     except (TypeError, ValueError):
         return []
-    if dur < 1.0:
+    if not math.isfinite(dur) or dur < 1.0:
         return []
     if cancel_event is not None and cancel_event.is_set():
         raise runtime.CancelledError("Генерация AI-плашек отменена")
 
+    def fallback(reason: str) -> list[dict]:
+        events = local_overlay_events(clip_text, words, dur, hook_duration)
+        log(f"HyperFrames: {reason}. Локальных акцентов: {len(events)}")
+        return events
+
     ai_cfg = cfg if cfg is not None else ai.load_config()
     if not ai.has_key(ai_cfg):
-        log("AI-ключ не задан — AI-плашки HyperFrames пропущены")
-        return []
+        return fallback("нет ключа AI")
 
     system, user = build_motion_prompt(
         clip_text,
@@ -147,6 +203,11 @@ def generate_overlay_events(
                 raw_events = [parsed]
         else:
             raw_events = []
+        if not isinstance(raw_events, list):
+            return fallback("в JSON отсутствует массив events")
+        # Координаты и обход автоматической раскладки разрешены только редактору.
+        raw_events = [{k: v for k, v in e.items() if k != "manual"}
+                      for e in raw_events if isinstance(e, dict)]
         events = normalize_overlay_events(
             raw_events,
             dur,
@@ -155,15 +216,14 @@ def generate_overlay_events(
         )
         if events:
             log(f"AI-плашки: подготовлено {len(events)} акцент(а/ов)")
-        return events
+            return events
+        return fallback("акценты отклонены при проверке" if raw_events else "AI вернул пустой список")
     except runtime.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - graceful fallback на офлайн-слой
         if cancel_event is not None and cancel_event.is_set():
             raise runtime.CancelledError("Генерация AI-плашек отменена") from exc
-        detail = " ".join(str(exc).split())[:180]
-        log(f"AI-плашки недоступны ({type(exc).__name__}: {detail}) — рендер с офлайн-слоем")
-        return []
+        return fallback(f"ошибка AI или JSON ({type(exc).__name__})")
 
 
 def debug_events_json(events: list[dict[str, Any]]) -> str:
