@@ -226,7 +226,14 @@ async function run() {
       const root = createRoot(app);
       try {
         closed = 0;
-        const node = name === "WysiwygPreview"
+        const actions = [];
+        const node = name === "ClipsGrid"
+          ? <C {...shared} clips={Array.from({ length: 6 }, (_, index_num) => ({
+              ...clip, id: String(index_num+1), index_num, thumb_path: "mock.png"
+            }))} selectedBatchIds={["2"]} onOpenRerenderWizard={close}
+            onSelectClip={() => {}} onWatchClip={() => actions.push("watch")}
+            onEditClip={() => actions.push("edit")} onToggleBatchSelect={() => actions.push("select")}/>
+          : name === "WysiwygPreview"
           ? <Drawer open title="Макет" onClose={close}><C {...shared}/></Drawer>
           : name === "ClipEditorModal"
           ? <C {...shared} projectConfig={{...config, banner_file:"sample.png", banner_bg_mode:"green"}}/>
@@ -249,6 +256,20 @@ async function run() {
             issues.push([name, scale, el.className, el.clientWidth, el.scrollWidth]);
         }
         if (name === "ClipsGrid") {
+          const posters = [...app.querySelectorAll(".studio-poster")];
+          const bounds = posters.map(p => p.getBoundingClientRect());
+          if (bounds.length !== 6 || bounds[2].top !== bounds[0].top || bounds[3].top <= bounds[0].bottom)
+            throw Error("expected three columns");
+          for (const poster of posters) {
+            const img = poster.querySelector("img");
+            const box = img.getBoundingClientRect();
+            if (getComputedStyle(img).objectFit !== "contain" || Math.abs(box.width/box.height - 9/16) > .005)
+              throw Error("portrait cropped");
+          }
+          posters[0].click();
+          posters[0].querySelector('[role="checkbox"]').click();
+          posters[0].parentElement.querySelector('[title^="Подрезать"]').click();
+          if (actions.join() !== "watch,select,edit") throw Error("card actions leaked");
           if (!app.querySelector('[aria-label="Оценка отбора 72 из 100"]')
               || !app.textContent.includes("Вопрос и ответ · Развязка в конце"))
             throw Error("missing selection score or reason");

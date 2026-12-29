@@ -75,6 +75,7 @@ interface Props {
   onPublishClip: (clip: Clip) => void;
   selectedBatchIds: string[];
   onToggleBatchSelect: (clipId: string) => void;
+  onSelectAllReady: () => void;
   onSelectUnpublishedBatch: () => void;
   onClearBatchSelect: () => void;
   onOpenBatchReels: () => void;
@@ -174,6 +175,7 @@ export const ClipsGrid: React.FC<Props> = ({
   onPublishClip,
   selectedBatchIds,
   onToggleBatchSelect,
+  onSelectAllReady,
   onSelectUnpublishedBatch,
   onClearBatchSelect,
   onOpenBatchReels,
@@ -363,16 +365,50 @@ export const ClipsGrid: React.FC<Props> = ({
     }
   }, [logs, showLogs]);
 
-  const focus=clips.find(v=>v.id===selectedClipId&&v.status==="ready")||clips.find(v=>v.status==="ready");
-  const [expanded,setExpanded]=React.useState(false);
+  const readyCount = clips.filter(clip => clip.status === "ready").length;
+  const [expanded, setExpanded] = React.useState(false);
+  const batchActive = batchRerender && batchRerender.project_id === project?.id &&
+    (batchRerender.status === "running" || batchRerender.status === "restoring");
+  const showControls = !clips.length || expanded || Boolean(errorMsg);
   return (
     <main className="flex-1 min-w-0 flex flex-col h-full bg-bg0">
-      {/* Minimalist Launch Bar */}
-      {focus&&<div className="studio-bar"><strong className="truncate">{project?.title||"Студия 9:16"}</strong>
-       <span>Клипы · {clips.length}</span>
-       <button className="ui-btn ui-btn-secondary" onClick={()=>setExpanded(!expanded)}>{expanded?"Свернуть":"Настройки проекта"}</button>
-       <button className="ui-btn ui-btn-primary" onClick={()=>onEditClip(focus)}>Редактировать клип</button></div>}
-      <div className={focus&&!expanded&&!isActive&&!errorMsg?"hidden":"studio-controls"}>
+      {clips.length > 0 && (
+        <header className="studio-bar tabular-nums">
+          <div className="flex items-center gap-3">
+            <h1 className="flex-1 truncate text-base font-semibold" title={project?.title}>
+              {project?.title || "Студия 9:16"}
+            </h1>
+            <span className="text-text2">
+              {batchActive ? `Перерендер · ${batchRerender.done}/${batchRerender.total}`
+                : isActive ? `В работе · ${displayPct}%`
+                : `${projectStopped ? "Остановлено · " : ""}Готово ${readyCount} из ${clips.length}`}
+            </span>
+            {isActive && <button className="ui-btn ui-btn-secondary" onClick={onCancelProject}>Отмена</button>}
+            {batchActive && project && onCancelBatchRerender &&
+              <button className="ui-btn ui-btn-secondary" onClick={() => onCancelBatchRerender(project.id)}>Отмена</button>}
+            <button className="ui-btn ui-btn-secondary" aria-expanded={showControls}
+              onClick={() => setExpanded(!expanded)}>{expanded ? "Свернуть" : "Настройки проекта"}</button>
+            {onOpenRerenderWizard &&
+              <button className="ui-btn ui-btn-secondary" disabled={Boolean(batchActive || isActive)}
+                onClick={onOpenRerenderWizard}><RefreshCw size={14} />Перерендер</button>}
+          </div>
+          {readyCount > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button className="ui-btn ui-btn-ghost" onClick={onSelectAllReady}>Выбрать все</button>
+              <button className="ui-btn ui-btn-ghost" onClick={onSelectUnpublishedBatch}
+                title="Выбрать только клипы без публикации в Instagram">Невыложенные</button>
+              {selectedBatchIds.length > 0 &&
+                <button className="ui-btn ui-btn-ghost" onClick={onClearBatchSelect}>Снять ({selectedBatchIds.length})</button>}
+              <button className="ui-btn ui-btn-secondary ml-auto" onClick={onOpenSendToBot}>
+                <Send size={14} />В бота
+              </button>
+              <button className={showControls ? "ui-btn ui-btn-secondary" : "ui-btn ui-btn-primary"}
+                onClick={onOpenBatchReels}><CalendarClock size={14} />Автозагрузка в Reels</button>
+            </div>
+          )}
+        </header>
+      )}
+      <div className={showControls ? "studio-controls" : "hidden"}>
       <div className="px-6 py-4 border-b border-line bg-bg1 space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
@@ -1212,58 +1248,7 @@ export const ClipsGrid: React.FC<Props> = ({
       </div>
 
       </div>
-      <div className="studio-desk">
-      {focus&&<section className="studio-monitor">
-        <video controls preload="metadata" playsInline poster={focus.thumb_path?"/api/media/thumb/"+focus.id:undefined}
-         src={"/api/media/clip/"+focus.id+"?v="+encodeURIComponent(focus.updated_at||focus.mp4_path||"")}/>
-        <div className="truncate">#{focus.index_num+1}　{focus.title}</div>
-      </section>}
-      {/* Clips Grid */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        {clips.some((c) => c.status === "ready") && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-bg1 border border-line">
-            <div className="flex items-center gap-2 text-[13px]">
-              <button
-                type="button"
-                onClick={onSelectUnpublishedBatch}
-                className="px-2.5 py-1 rounded-lg bg-card hover:bg-raised border border-line-strong text-text transition"
-              >
-                Выбрать все невыложенные
-              </button>
-              {selectedBatchIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onClearBatchSelect}
-                  className="px-2.5 py-1 rounded-lg bg-card hover:bg-raised border border-line-strong text-text2 hover:text-text transition"
-                >
-                  Снять выбор ({selectedBatchIds.length})
-                </button>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={onOpenSendToBot}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-card hover:bg-raised border border-line-strong text-[13px] font-medium text-text transition-colors"
-                title="Сохранить проект в «Мои проекты» Telegram-бота и отправить готовые клипы"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Отправить в бота
-              </button>
-              <button
-                type="button"
-                onClick={onOpenBatchReels}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-raised hover:bg-raised text-[13px] font-semibold text-text transition"
-                title="Запланировать пакетную автозагрузку выбранных или всех готовых клипов в Instagram Reels"
-              >
-                <CalendarClock className="w-3.5 h-3.5" />
-                {selectedBatchIds.length > 0
-                  ? `Автозагрузка в Reels (${selectedBatchIds.length})`
-                  : "Автозагрузка в Reels"}
-              </button>
-            </div>
-          </div>
-        )}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3">
         {clips.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center text-text3 space-y-2">
             <div className="w-12 h-12 rounded-2xl bg-bg1 border border-line flex items-center justify-center text-text">
@@ -1276,7 +1261,7 @@ export const ClipsGrid: React.FC<Props> = ({
             </p>
           </div>
         ) : (
-          <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))]">
+          <div className="studio-grid tabular-nums">
             {clips.map((clip) => {
               const selected = clip.id === selectedClipId;
               const batchChecked = selectedBatchIds.includes(clip.id);
@@ -1284,27 +1269,22 @@ export const ClipsGrid: React.FC<Props> = ({
               return (
                 <div
                   key={clip.id}
-                  onClick={() => onSelectClip(clip)}
-                  className={`group rounded-xl border bg-bg1 overflow-hidden cursor-pointer transition ${
- selected
+                  onClick={() => {
+                    onSelectClip(clip);
+                    if (clip.status === "ready") onWatchClip?.(clip);
+                  }}
+                  className={`group flex flex-col min-w-0 rounded-xl border bg-bg1 overflow-hidden cursor-pointer transition ${
+ selected || batchChecked
  ? "border-accent/60 ring-1 ring-accent/25"
  : "border-line hover:border-line-strong"
  }`}
                 >
-                  <div
-                    onClick={(e) => {
-                      if (clip.status === "ready" && onWatchClip) {
-                        e.stopPropagation();
-                        onWatchClip(clip);
-                      }
-                    }}
-                    className="relative aspect-video bg-bg0 overflow-hidden"
-                  >
+                  <div className="studio-poster relative bg-bg0">
                     {clip.thumb_path ? (
                       <img
                         src={`/api/media/thumb/${clip.id}?v=${encodeURIComponent(clip.updated_at || clip.mp4_path)}`}
                         alt={clip.title}
-                        className="w-full h-full object-cover"
+                        className="h-full aspect-[9/16] object-contain" loading="lazy"
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-[13px] text-text3">
@@ -1350,7 +1330,10 @@ export const ClipsGrid: React.FC<Props> = ({
                           e.stopPropagation();
                           onToggleBatchSelect(clip.id);
                         }}
-                        title="Выбрать клип для автозагрузки в Reels"
+                        role="checkbox"
+                        aria-checked={batchChecked}
+                        aria-label={`Выбрать клип ${clip.index_num + 1}`}
+                        title="Выбрать для пакетных действий"
                         className={`absolute top-2 right-2 w-6 h-6 rounded-md border flex items-center justify-center transition ${
  batchChecked
  ? "bg-cta border-white text-cta-ink"
@@ -1366,8 +1349,8 @@ export const ClipsGrid: React.FC<Props> = ({
                     </span>
                   </div>
 
-                  <div className="p-2.5 space-y-2">
-                    <div className="text-[13px] font-medium text-text line-clamp-2 min-h-[2rem]">
+                  <div className="flex flex-1 flex-col gap-1.5 p-2.5">
+                    <div className="truncate text-sm font-medium text-text" title={clip.title}>
                       {clip.title || `Клип #${clip.index_num + 1}`}
                     </div>
                     {reason && (
@@ -1376,7 +1359,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between text-[13px] text-text2">
+                    <div className="flex flex-wrap items-center gap-1 justify-between text-xs text-text2">
                       <span
                         className={
                           clip.status === "ready"
@@ -1429,7 +1412,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       <div className="text-[13px] text-text2">Остановлено вместе с задачей</div>
                     )}
 
-                    <div className="flex items-center gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
+                    <div className="studio-actions mt-auto flex items-center gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
                       {(clip.status === "rendering" || clip.status === "queued") && !projectStopped ? (
                         onCancelClipRerender && (
                           <button
@@ -1447,7 +1430,7 @@ export const ClipsGrid: React.FC<Props> = ({
                           {clip.status === "ready" && onWatchClip && (
                             <button
                               type="button"
-                              onClick={() => onWatchClip(clip)}
+                              onClick={() => { onSelectClip(clip); onWatchClip(clip); }}
                               className="ui-btn !min-h-[32px] !px-3 text-[12.5px] flex-1 bg-raised hover:bg-surface-3 border border-line-strong text-text"
                               title="Показать готовый клип"
                             >
@@ -1518,8 +1501,6 @@ export const ClipsGrid: React.FC<Props> = ({
             })}
           </div>
         )}
-      </div>
-
       </div>
     </main>
   );

@@ -880,6 +880,7 @@ export default function App() {
             onPublishClip={handlePublishClip}
             selectedBatchIds={selectedBatchIds}
             onToggleBatchSelect={toggleBatchSelect}
+            onSelectAllReady={() => setSelectedBatchIds(clips.filter(c => c.status === "ready").map(c => c.id))}
             onSelectUnpublishedBatch={selectUnpublishedBatch}
             onClearBatchSelect={() => setSelectedBatchIds([])}
             onOpenBatchReels={() => {
