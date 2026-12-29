@@ -305,7 +305,7 @@ export function Layers({
           size: 72,
           color: "#ffffff",
           font: "Arial",
-          background: "#101722",
+          background: "#111114",
           opacity: 0.8,
         };
     patch({ text_layers: [...layers, next] });

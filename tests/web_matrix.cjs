@@ -3,12 +3,12 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { execFileSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
 const assert = require("node:assert/strict");
 
 const shell = process.env.HEADLESS || "";
-assert.match(path.basename(shell), /^(chrome-headless-shell|headless_shell)(\.exe)?$/i);
+assert.match(path.basename(shell), /^(chrome-headless-shell|headless_shell|chrome|msedge)(\.exe)?$/i);
 const web = path.resolve(__dirname, "../studio/web");
 const assets = path.join(web, "dist/assets");
 const css = fs.readdirSync(assets).filter(name => name.endsWith(".css"))
@@ -258,7 +258,8 @@ async function run() {
         if (name === "ClipsGrid") {
           const posters = [...app.querySelectorAll(".studio-poster")];
           const bounds = posters.map(p => p.getBoundingClientRect());
-          if (bounds.length !== 6 || bounds[2].top !== bounds[0].top || bounds[3].top <= bounds[0].bottom)
+          const columns = new Set(bounds.map(rect => Math.round(rect.left)));
+          if (bounds.length !== 6 || columns.size < 3 || bounds[3].top <= bounds[0].bottom)
             throw Error("expected three columns");
           for (const poster of posters) {
             const img = poster.querySelector("img");
@@ -286,7 +287,9 @@ async function run() {
         }
         if (name === "ClipEditorModal") {
           const tabs = dialog.querySelectorAll('[role=tab]');
-          tabs[2].click();
+          const editorNav = tabs[2] || dialog.querySelector('.cut-rail button:nth-of-type(3)');
+          if (!editorNav) throw Error("editor navigation missing");
+          editorNav.click();
           await delay();
           const body = dialog.querySelector("[data-dialog-scroll]");
           const foot = dialog.querySelector(".modal-compact-foot");
@@ -309,7 +312,7 @@ async function run() {
                 wheel(background, 100) || background.scrollTop !== 42) throw Error("editor bottom or scroll leak " + [body.scrollTop,bottom,foot.getBoundingClientRect().top,background.scrollTop]);
             wheel(foot, -100000);
           } finally { background.remove(); }
-          tabs[0].click();
+          (tabs[0] || dialog.querySelector('.cut-rail button')).click();
           await delay();
           const censor = [...app.querySelectorAll("button")].find(el => el.textContent.includes("Авто-запикать"));
           censor.click();
@@ -322,7 +325,9 @@ async function run() {
             }));
             await delay();
           };
-          dialog.querySelector('[data-tab="layers"]').click();
+          const layersTab = dialog.querySelector('[data-tab="layers"]') || [...dialog.querySelectorAll('.cut-rail button')].find(button => button.textContent.includes("Титры"));
+          if (!layersTab) throw Error("layers navigation missing");
+          layersTab.click();
           await delay();
           [...dialog.querySelectorAll("button")].find(b => b.textContent.includes("Добавить титр")).click();
           await delay();
@@ -370,17 +375,44 @@ const js = require(path.join(web, "node_modules/esbuild")).buildSync({
   write: false, minify: true,
 }).outputFiles[0].text;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bocut-matrix-"));
-const file = path.join(dir, "matrix.html");
-try {
+const file = path.join(dir, "matrix.html");const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function getJson(url) { const res = await fetch(url); return res.json(); }
+async function runBrowser(size) {
+  const port = 9300 + Math.floor(Math.random() * 500);
+  const profile = path.join(dir, "profile-" + size.replace(",", "x"));
+  const browser = spawn(shell, ["--headless", "--no-sandbox", "--force-device-scale-factor=1", "--hide-scrollbars", "--disable-background-networking", "--disable-gpu", "--disable-extensions", "--no-first-run", "--remote-debugging-port=" + port, "--user-data-dir=" + profile], {windowsHide:true, stdio:"ignore"});
+  try {
+    let version;
+    for (let i = 0; i < 80; i++) { try { version = await getJson(`http://127.0.0.1:${port}/json/version`); break; } catch { await sleep(100); } }
+    assert.ok(version && version.webSocketDebuggerUrl, "CDP endpoint did not start");
+    const target = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(pathToFileURL(file).href)}`, {method:"PUT"})).json();
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    let seq = 0; const pending = new Map();
+    socket.onmessage = event => { const msg = JSON.parse(event.data); const done = pending.get(msg.id); if (done) { pending.delete(msg.id); done(msg); } };
+    const send = (method, params = {}) => new Promise(resolve => { const id = ++seq; pending.set(id, resolve); socket.send(JSON.stringify({id, method, params})); });
+    await send("Page.enable"); await send("Runtime.enable");
+    const [width, height] = size.split(",").map(Number);
+    await send("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor:1, mobile:false});
+    let value = "";
+    for (let i = 0; i < 80; i++) {
+      const evaluated = await send("Runtime.evaluate", {expression:"document.body.textContent", returnByValue:true});
+      value = String(evaluated.result?.result?.value || "").trim();
+      if (value.startsWith("{")) break;
+      await sleep(100);
+    }
+    socket.close(); return JSON.parse(value);
+  } finally {
+    browser.kill();
+    await new Promise(resolve => browser.once("exit", resolve));
+  }
+}
+(async () => { try {
   fs.writeFileSync(file, `<!doctype html><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; img-src data: blob:">
     <style>${css}</style><div id="root"></div><script>${js.replace(/<\/script/gi,"<\\/script")}</script>`);
   for (const size of ["1280,720", "1366,768"]) {
-    const html = execFileSync(shell, [
-      "--disable-background-networking", "--disable-gpu", "--disable-extensions", "--no-first-run",
-      "--window-size=" + size, "--virtual-time-budget=18000", "--dump-dom", pathToFileURL(file).href,
-    ], { encoding: "utf8", windowsHide: true, maxBuffer: 5000000, timeout: 45000, stdio: "pipe" });
-    const report = JSON.parse(html.match(/<body>(.*)<\/body>/)[1]);
+    const report = await runBrowser(size);
     console.log(JSON.stringify(report));
     assert.equal(report.w + "," + report.h, size);
     assert.deepEqual(report.issues, []);
@@ -388,5 +420,7 @@ try {
   }
 } finally {
   fs.rmSync(file, {force:true});
-  fs.rmdirSync(dir);
+  fs.rmSync(dir, {recursive:true, force:true});
 }
+})();
+

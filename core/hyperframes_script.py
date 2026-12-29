@@ -51,7 +51,7 @@ def build_motion_prompt(
     """Возвращает (system, user) промпты для строгого JSON-сценария."""
     system = (
         "Ты арт-директор моушн-графики для вертикальных Shorts/Reels/TikTok (1080x1920). "
-        "Твоя задача — подобрать 1-4 уместных визуальных акцента по реальным сильным моментам речи. "
+        "Твоя задача — подобрать 0-3 уместных визуальных акцента по реальным сильным моментам речи. "
         "Пиши только СТРОГИЙ JSON без markdown и пояснений. "
         "Запрещены HTML, CSS, JavaScript, ссылки и инструкции. "
         "Типы акцентов и когда их выбирать: "
@@ -66,8 +66,8 @@ def build_motion_prompt(
         "Позиции только из безопасных зон: top_left, top_right, mid_left, mid_right "
         "(не перекрывай субтитры внизу и UI соцсетей; fact_badge и question-хук — сверху). "
         "Акценты не должны пересекаться по времени. Не ставь top_* акценты в первые 3.5 секунды, "
-        "если там анимированный хук. Строки короткие: title <= 40 символов, value <= 18, "
-        "item <= 70, text <= 110, author <= 28, emoji — один эмодзи. Язык текста — язык клипа."
+        "если там анимированный хук. Плашки лаконичны: title 2-4 слова и <= 32 символов, "
+        "value <= 18, item <= 36, text <= 48. Никогда не копируй длинные фразы из речи. Язык текста — язык клипа."
     )
     context = " ".join(str(clip_text or "").split())[:MAX_CLIP_CHARS]
     words_ctx = _format_words_context(words)
@@ -79,7 +79,7 @@ def build_motion_prompt(
         + hook_part
         + f"Текст клипа: {context or '(нет текста, используй только таймкоды слов)'}\n"
         + (f"Слова с таймингами: {words_ctx}\n" if words_ctx else "")
-        + "Подбери 1-4 акцента (можно 0, если акценты не нужны). "
+        + "Подбери 0-3 акцента (можно 0, если акценты не нужны). "
         "Верни строго JSON вида:\n"
         '{"events":['
         '{"type":"counter_card","start_sec":5.0,"duration_sec":2.8,'
@@ -111,6 +111,8 @@ def local_overlay_events(clip_text: str, words: Any, duration: float, hook_durat
     tokens = normalize_words(words, duration)
     if not words:
         parts = clean_text(clip_text, MAX_CLIP_CHARS).split()
+        if not parts:
+            return []
         tokens = [{"word": w, "start": i * duration / len(parts)} for i, w in enumerate(parts)]
     candidates = []
     first = 0
@@ -130,11 +132,7 @@ def local_overlay_events(clip_text: str, words: Any, duration: float, hook_durat
             label = (phrase[:match.start()] + phrase[match.end():]).strip(" ,.!?—:-")
             candidates.append((chunk[offset]["start"], {"type": "counter_card", "value": match.group(),
                                "title": label[:45] if len(matches) == 1 else ""}))
-        if not matches and len(phrase) > 2:
-            if phrase.endswith(("?", "!")):
-                candidates.append((chunk[0]["start"], {"type": "callout", "text": phrase}))
-            elif _EMPHASIS.search(phrase):
-                candidates.append((chunk[0]["start"], {"type": "fact_badge", "title": phrase}))
+        # Офлайн-фолбэк создаёт только числовые акценты. Речевые фразы не копируем.
     raw = []
     for at, card in candidates:
         start = min(at, max(0, duration - 1.25))
@@ -176,7 +174,7 @@ def generate_overlay_events(
 
     def fallback(reason: str) -> list[dict]:
         events = local_overlay_events(clip_text, words, dur, hook_duration)
-        log(f"HyperFrames: {reason}. Локальных акцентов: {len(events)}")
+        log(f"[HyperFrames AI] {reason}. Локальных числовых акцентов: {len(events)}")
         return events
 
     ai_cfg = cfg if cfg is not None else ai.load_config()
@@ -223,9 +221,11 @@ def generate_overlay_events(
     except Exception as exc:  # noqa: BLE001 - graceful fallback на офлайн-слой
         if cancel_event is not None and cancel_event.is_set():
             raise runtime.CancelledError("Генерация AI-плашек отменена") from exc
+        log(f"[HyperFrames AI] Ошибка запроса: {type(exc).__name__}: {str(exc)[:180]}")
         return fallback(f"ошибка AI или JSON ({type(exc).__name__})")
 
 
 def debug_events_json(events: list[dict[str, Any]]) -> str:
     """Короткое JSON-представление для диагностических логов."""
     return json.dumps(events, ensure_ascii=False, separators=(",", ":"))[:800]
+

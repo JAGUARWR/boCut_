@@ -1,5 +1,5 @@
 import { Layers, Timeline, useHistory, clamp } from "./EditTools";
-import { Undo2, Redo2, Repeat, Magnet, Scan, Maximize2, ZoomIn, Camera, Monitor, Subtitles, Type, Image, MessageSquare } from "lucide-react";
+import { Undo2, Redo2, Repeat, Magnet, Scan, Maximize2, ZoomIn, Camera, Monitor, Subtitles, Type, Image, MessageSquare, Volume2 } from "lucide-react";
 import "./editor.css";
 type Tab="text"|"subs"|"frame"|"hook"|"motion"|"layers"|"sound"|"banner"|"image";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -850,17 +850,17 @@ export const ClipEditorModal: React.FC<Props> = ({
                   onChange={saving ? undefined : patch => setOverrides(prev => ({ ...prev, ...patch }))}
                 />
 
-                <nav className="cut-rail" aria-label="Слои клипа">
-                  <strong>Слои</strong>
-                  {([
-                    ["frame","Кадр",Monitor],["subs","Субтитры",Subtitles],["hook","Хук",MessageSquare],
-                    ["layers","Титры",Type],["image","Фото",Image],["motion","Плашки",Scan]
-                  ] as const).map(([id,label,Icon])=><button key={id} aria-pressed={activeTab===id} onClick={()=>{
-                    if(id==="hook")syncSeek(startSec);
-                    if(id==="motion"&&hfEvents.length)syncSeek(startSec+hfEvents[0].start_sec);
-                    if(id==="layers"&&previewConfig.text_layers?.length)syncSeek(startSec+previewConfig.text_layers[0].start_sec);
-                    choose(id);
-                  }}><Icon size={15}/>{label}</button>)}
+                <nav className="cut-rail" aria-label="Слои и настройки клипа">
+                  <strong>Настройки</strong>
+                  {tabs.map((tab) => {
+                    const Icon = tab.id === "text" ? Pencil : tab.id === "subs" ? Subtitles : tab.id === "frame" ? Monitor : tab.id === "hook" ? MessageSquare : tab.id === "layers" ? Type : tab.id === "sound" ? Volume2 : tab.id === "banner" ? Volume2 : tab.id === "image" ? Image : Scan;
+                    return <button key={tab.id} aria-pressed={activeTab===tab.id} title={tab.hint} onClick={()=>{
+                      if(tab.id==="hook")syncSeek(startSec);
+                      if(tab.id==="motion"&&hfEvents.length)syncSeek(startSec+hfEvents[0].start_sec);
+                      if(tab.id==="layers"&&previewConfig.text_layers?.length)syncSeek(startSec+previewConfig.text_layers[0].start_sec);
+                      choose(tab.id);
+                    }}><Icon size={15}/>{tab.label}</button>;
+                  })}
                   {previewConfig.crop_mode==="split"&&previewConfig.webcam_locked&&
                     <button aria-pressed={selected==="camera"} onClick={()=>choose("camera")}><Camera size={15}/>Вебка</button>}
                 </nav>
@@ -896,32 +896,6 @@ export const ClipEditorModal: React.FC<Props> = ({
               </div>
 
               <aside className="cut-inspector">
-                <div className="cut-tabs" role="tablist" aria-label="Разделы редактора">
-                  {tabs.map((tab) => {
-                    const active = activeTab === tab.id;
-                    return (
-                      <button
-                        key={tab.id} data-tab={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => {
-                          choose(tab.id);
-                          dialogRef.current?.querySelector("[data-dialog-scroll]")?.scrollTo(0, 0);
-                        }}
-                        title={tab.hint}
-                        className={`px-2.5 py-2 rounded-lg border text-left transition-colors ${
- active
- ? "bg-accent/10 border-accent/50 text-text ui-inset-highlight"
- : "bg-transparent border-line text-text2 hover:text-text hover:bg-raised"
- }`}
-                      >
-                        <span className="block text-[12px] font-medium truncate">{tab.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
                 <div data-dialog-scroll="" className="cut-scroll">
                 <div className="space-y-3">
                 {activeTab==="layers"&&<Layers cfg={previewConfig} patch={patch} at={playTimeProj-startSec} duration={durationSec} fonts={fontOptions} select={choose}/>}

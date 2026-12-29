@@ -7,7 +7,7 @@
 }
 .cut-editor button[aria-pressed="true"],
 .cut-editor .modal-compact-head button:hover {
-  color: #4da8ff;
+  color: #F5F5F7;
 }
 .cut-work {
   flex: 1;
@@ -19,7 +19,7 @@
 }
 .cut-stage {
   position: relative;
-  background: #05080d;
+  background: #070708;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -54,14 +54,14 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid #263142;
+  border-left: 1px solid rgba(255,255,255,0.07);
 }
 .cut-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   padding: 12px;
-  border-bottom: 1px solid #263142;
+  border-bottom: 1px solid rgba(255,255,255,0.07);
 }
 .cut-tabs button {
   border-radius: 5px;
@@ -82,18 +82,18 @@
   max-width: 100%;
 }
 .cut-scroll input[type="range"] {
-  accent-color: #4da8ff;
+  accent-color: #F5F5F7;
 }
 .cut-layer {
   display: grid;
   gap: 12px;
   padding: 12px;
-  background: #101722;
+  background: #111114;
   font-size: 13px;
 }
 .cut-layer input:not([type="color"], [type="checkbox"], [type="range"]),
 .cut-layer select {
-  background: #05080d;
+  background: #070708;
   width: 100%;
   padding: 6px;
   border-radius: 4px;
@@ -108,11 +108,11 @@
   display: flex;
   gap: 12px;
   padding: 6px 16px 8px 12px;
-  border-top: 1px solid #263142;
-  background: #101722;
+  border-top: 1px solid rgba(255,255,255,0.07);
+  background: #111114;
   user-select: none;
   font-size: 11px;
-  color: #c0ccda;
+  color: #A1A1AA;
 }
 .cut-names,
 .cut-tracks {
@@ -132,16 +132,16 @@
   position: relative;
   display: flex;
   overflow: hidden;
-  background: #192333;
+  background: #18181C;
   border-radius: 3px;
 }
 .cut-tracks > div:first-child {
   background: none;
-  color: #a8b8cb;
+  color: #A1A1AA;
 }
 .cut-tracks span {
   position: absolute;
-  border-left: 1px solid #405068;
+  border-left: 1px solid rgba(255,255,255,0.14);
   padding-left: 4px;
 }
 .cut-tracks img {
@@ -157,24 +157,24 @@
   border-radius: 3px;
 }
 .cut-region {
-  border: 2px solid #4da8ff;
-  background: #4da8ff30;
+  border: 2px solid #F5F5F7;
+  background: #F5F5F730;
 }
 .cut-tracks button {
-  background: #246494;
+  background: #222228;
   color: white;
   overflow: hidden;
   white-space: nowrap;
-  box-shadow: inset -1px 0 #101722;
+  box-shadow: inset -1px 0 #111114;
 }
 .cut-tracks > div:nth-child(4) button {
-  background: #7854ab;
+  background: #222228;
 }
 .cut-tracks > div:nth-child(5) button {
-  background: #356e85;
+  background: #222228;
 }
 .cut-tracks > div:nth-child(6) button {
-  background: #17665a;
+  background: #222228;
 }
 .cut-tracks button:hover {
   filter: brightness(1.3);
@@ -220,7 +220,7 @@
 }
 [data-object]:hover,
 [data-selected="true"] {
-  outline: 1px solid #4da8ff;
+  outline: 1px solid #F5F5F7;
   outline-offset: -1px;
 }
 [data-resize] {
@@ -231,7 +231,7 @@
   width: 10px;
   height: 10px;
   background: white;
-  border: 2px solid #4da8ff;
+  border: 2px solid #F5F5F7;
   cursor: nwse-resize;
   z-index: 50;
 }
@@ -252,7 +252,7 @@
 }
 .cut-event {
   width: 40%;
-  background: #101722ee;
+  background: #111114ee;
   border: 1px solid;
   border-radius: 2cqw;
   font-size: 3cqw;
@@ -260,7 +260,7 @@
 }
 .cut-event strong {
   display: block;
-  color: #86c5ff;
+  color: #F5F5F7;
   font-size: 6cqw;
 }
 .cut-guides,
@@ -269,7 +269,7 @@
   position: absolute;
   pointer-events: none;
   z-index: 55;
-  border: 1px dashed #4da8ff;
+  border: 1px dashed #F5F5F7;
   inset: 11% 16% 16% 8%;
 }
 .cut-guide-x {
@@ -282,7 +282,7 @@
 }
 
 .cut-tracks .spoken {
-  background: #a4d6ff;
+  background: #FFFFFF;
 }
 .cut-tracks > div:nth-child(3) button {
   height: 13px;
@@ -309,13 +309,13 @@
   top: 16px;
   display: grid;
   gap: 4px;
-  color: #aab8ca;
+  color: #A1A1AA;
   font-size: 12px;
 }
 .cut-rail strong {
   padding: 4px 8px;
   font-weight: 500;
-  color: #e5effc;
+  color: #F5F5F7;
 }
 .cut-rail button {
   display: flex;
@@ -326,8 +326,8 @@
 }
 .cut-rail button:hover,
 .cut-rail button[aria-pressed="true"] {
-  background: #142439;
-  color: #7dc0ff;
+  background: #18181C;
+  color: #F5F5F7;
 }
 .focus-canvas {
   grid-template-rows: minmax(0, 1fr) 0;
@@ -352,7 +352,7 @@
   display: none;
 }
 .cut-layer:focus-within {
-  box-shadow: inset 2px 0 #4da8ff;
+  box-shadow: inset 2px 0 #F5F5F7;
 }
 @media (max-height: 740px) {
   .cut-rail {

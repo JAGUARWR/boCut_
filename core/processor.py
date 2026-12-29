@@ -2609,6 +2609,21 @@ def render_clips(
                         typography.update(hyperframes_typography[index])
                     if split and crop_mode in ("split", "webcam_retention", "webcam_blur"):
                         typography.update(cam_top=split.cam_top, cam_pct=split.cam_pct)
+                    # Передаём композиции геометрию кадра, чтобы оверлеи не
+                    # занимали полосу баннера и область вебки в split-режиме.
+                    frame_geometry: dict[str, Any] = {}
+                    if banner is not None:
+                        banner_position = str(getattr(banner, "position", "center") or "center").lower()
+                        banner_y = {"top": 18.0, "center": 42.0, "bottom": 78.0}.get(banner_position, 42.0)
+                        frame_geometry.update(
+                            banner_enabled=True,
+                            banner_y_pct=banner_y,
+                            banner_height_pct=max(6.0, min(18.0, float(getattr(banner, "scale_pct", 60) or 60) * 0.12)),
+                        )
+                    if split and crop_mode in ("split", "webcam_retention", "webcam_blur"):
+                        face_h = max(25.0, min(50.0, float(getattr(split, "cam_pct", 35) or 35)))
+                        face_y = face_h / 2 if bool(getattr(split, "cam_top", True)) else 100.0 - face_h / 2
+                        frame_geometry.update(face_enabled=True, split=True, face_y_pct=face_y, face_height_pct=face_h)
                     hf_res = hyperframes_renderer.render_overlay(
                         out_dir=hf_clip_dir,
                         duration=hf_rendered_dur,
@@ -2621,6 +2636,7 @@ def render_clips(
                         hook_text=hf_hook,
                         hook_duration=hyperframes_hook_duration,
                         progress_bar=hyperframes_progress_bar,
+                        frame_geometry=frame_geometry,
                         cancel_event=cancel_event,
                         ffmpeg=ffmpeg,
                         ffprobe=ffprobe_bin,

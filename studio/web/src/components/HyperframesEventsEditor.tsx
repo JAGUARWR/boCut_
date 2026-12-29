@@ -171,7 +171,7 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
                 <div className="flex items-center gap-3 text-xs">
                   <button disabled={list.length>=20} onClick={()=>onChange([...list,{...ev,manual:true,y:60,x:50}])}>Дублировать</button>
                   <button onClick={()=>patchAt(idx,{hidden:!ev.hidden})}>{ev.hidden?"Показать":"Скрыть"}</button>
-                  <input type="color" title="Контур" value={ev.accent||"#4da8ff"} onChange={e=>patchAt(idx,{accent:e.target.value})}/>
+                  <input type="color" title="Контур" value={ev.accent||"#F5F5F7"} onChange={e=>patchAt(idx,{accent:e.target.value})}/>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12.5px] font-medium text-text">
@@ -508,3 +508,4 @@ export const HyperframesEventsEditor: React.FC<Props> = ({
     </div>
   );
 };
+

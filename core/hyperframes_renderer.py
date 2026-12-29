@@ -239,6 +239,7 @@ def render_overlay(
     events: Any = None,
     typography: dict | None = None,
     title: str = "",
+    frame_geometry: dict[str, Any] | None = None,
     cancel_event: Any = None,
     ffmpeg: Path | str | None = None,
     ffprobe: Path | str | None = None,
@@ -262,6 +263,7 @@ def render_overlay(
         overlay_events=events,
         typography=typography,
         title=title,
+        frame_geometry=frame_geometry,
     )
     if not manifest_has_layers(manifest):
         return {

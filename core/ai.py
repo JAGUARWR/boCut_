@@ -300,6 +300,7 @@ def _chat(cfg: dict, system: str, user: str) -> str:
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
+            "max_tokens": 900,
         }
         # Omni-модели DashScope отдают только streaming и не принимают
         # response_format: JSON просим промптом и разбираем терпимо к ограждениям.
@@ -310,14 +311,26 @@ def _chat(cfg: dict, system: str, user: str) -> str:
         if not omni and any(h in cfg["base_url"] for h in
                             ("qwencloudapi", "maas.aliyuncs", "dashscope.aliyuncs")):
             kwargs["extra_body"] = {"enable_thinking": False}
+        def create_completion():
+            # Gemini-compatible gateways differ in response_format support.
+            # Retry once without that optional hint so a valid model response
+            # is not lost to a gateway-specific 400.
+            try:
+                return client.chat.completions.create(**kwargs)
+            except Exception:
+                if "response_format" not in kwargs:
+                    raise
+                kwargs.pop("response_format", None)
+                return client.chat.completions.create(**kwargs)
+
         if omni:
             kwargs["stream"] = True
             chunks: list[str] = []
-            for chunk in client.chat.completions.create(**kwargs):
+            for chunk in create_completion():
                 if chunk.choices and chunk.choices[0].delta.content:
                     chunks.append(chunk.choices[0].delta.content)
             return "".join(chunks)
-        response = client.chat.completions.create(**kwargs)
+        response = create_completion()
         return response.choices[0].message.content
     finally:
         _close_client(client)

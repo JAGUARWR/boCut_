@@ -125,19 +125,16 @@ export const HyperframesControls: React.FC<Props> = ({
         className="rounded-xl bg-bg0 border border-line p-2.5 space-y-2"
         data-testid="hyperframes-controls"
       >
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-bg1 border border-line p-1" role="radiogroup" aria-label="Режим оформления">
+          <button type="button" role="radio" aria-checked={enabled} onClick={() => onChange({ hf_enabled: true })}
+            className={`rounded-md px-1.5 py-1 text-[11px] font-medium ${enabled ? "bg-cta text-cta-ink" : "text-text2 hover:text-text"}`}>Моушн-графика</button>
+          <button type="button" role="radio" aria-checked={!enabled} onClick={() => onChange({ hf_enabled: false })}
+            className={`rounded-md px-1.5 py-1 text-[11px] font-medium ${!enabled ? "bg-cta text-cta-ink" : "text-text2 hover:text-text"}`}>Классические</button>
+        </div>
         <div className="flex items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-2 cursor-pointer min-w-0">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(e) => onChange({ hf_enabled: e.target.checked })}
-              className="rounded accent-cta-hover"
-              data-testid="hf-enabled-toggle"
-            />
-            <span className="text-[12.5px] font-medium text-text truncate">
-              {showEffects ? "HyperFrames" : "Включить"}
-            </span>
-          </label>
+          <span className="text-[12.5px] font-medium text-text truncate">
+            {showEffects ? "HyperFrames" : "Режим оформления"}
+          </span>
           {!ready && !installing && !loading && (
             <button
               type="button"
@@ -339,27 +336,39 @@ export const HyperframesControls: React.FC<Props> = ({
  }`}
       data-testid="hyperframes-controls"
     >
+      <div className="grid grid-cols-2 gap-1 rounded-lg bg-bg1 border border-line p-1" role="radiogroup" aria-label="Режим оформления">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={enabled}
+          onClick={() => onChange({ hf_enabled: true })}
+          className={`rounded-md px-2 py-1.5 text-[12px] font-medium transition-colors ${enabled ? "bg-cta text-cta-ink" : "text-text2 hover:text-text hover:bg-raised"}`}
+        >
+          Моушн-графика
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!enabled}
+          onClick={() => onChange({ hf_enabled: false })}
+          className={`rounded-md px-2 py-1.5 text-[12px] font-medium transition-colors ${!enabled ? "bg-cta text-cta-ink" : "text-text2 hover:text-text hover:bg-raised"}`}
+        >
+          Классические субтитры
+        </button>
+      </div>
       <div className="flex items-start justify-between gap-2">
-        <label className="inline-flex items-start gap-2.5 cursor-pointer min-w-0">
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(e) => onChange({ hf_enabled: e.target.checked })}
-            className="mt-0.5 rounded accent-cta-hover"
-            data-testid="hf-enabled-toggle"
-          />
-          <span className="min-w-0">
-            <span className={`block font-medium text-text ${compact ? "text-[12.5px]" : "text-[13px]"}`}>
-              Моушн-графика (HyperFrames)
-            </span>
-            {!compact && (
-              <span className="block mt-0.5 text-[12.5px] text-text2 leading-relaxed">
-                Кинетические субтитры, анимированный хук, прогресс-бар и AI-плашки.
-                При включении стандартные ASS-субтитры заменяются кинетическими.
-              </span>
-            )}
+        <div className="min-w-0">
+          <span className={`block font-medium text-text ${compact ? "text-[12.5px]" : "text-[13px]"}`}>
+            {enabled ? "Моушн-графика (HyperFrames)" : "Классические субтитры"}
           </span>
-        </label>
+          {!compact && (
+            <span className="block mt-0.5 text-[12.5px] text-text2 leading-relaxed">
+              {enabled
+                ? "Кинетические субтитры, хук, прогресс-бар и AI-плашки. ASS-настройки скрыты."
+                : "Быстрый ASS-рендер без HyperFrames для слабых ПК."}
+            </span>
+          )}
+        </div>
         {!ready && !installing && !loading && (
           <button
             type="button"

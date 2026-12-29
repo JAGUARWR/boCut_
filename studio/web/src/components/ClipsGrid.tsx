@@ -370,6 +370,7 @@ export const ClipsGrid: React.FC<Props> = ({
   const batchActive = batchRerender && batchRerender.project_id === project?.id &&
     (batchRerender.status === "running" || batchRerender.status === "restoring");
   const showControls = !clips.length || expanded || Boolean(errorMsg);
+  const canShowLog = Boolean(isActive || errorMsg || logs.length > 0);
   return (
     <main className="flex-1 min-w-0 flex flex-col h-full bg-bg0">
       {clips.length > 0 && (
@@ -383,11 +384,13 @@ export const ClipsGrid: React.FC<Props> = ({
                 : isActive ? `В работе · ${displayPct}%`
                 : `${projectStopped ? "Остановлено · " : ""}Готово ${readyCount} из ${clips.length}`}
             </span>
+            {onOpenWizard && <button className="ui-btn ui-btn-primary" onClick={onOpenWizard}>+ Новый проект</button>}
             {isActive && <button className="ui-btn ui-btn-secondary" onClick={onCancelProject}>Отмена</button>}
             {batchActive && project && onCancelBatchRerender &&
               <button className="ui-btn ui-btn-secondary" onClick={() => onCancelBatchRerender(project.id)}>Отмена</button>}
             <button className="ui-btn ui-btn-secondary" aria-expanded={showControls}
-              onClick={() => setExpanded(!expanded)}>{expanded ? "Свернуть" : "Настройки проекта"}</button>
+              onClick={() => setExpanded(!expanded)}>{expanded ? "Свернуть" : "Настройки"}</button>
+            {canShowLog && <button className="ui-btn ui-btn-ghost" onClick={() => setShowLogs((v) => !v)}>{showLogs ? "Скрыть лог" : "Лог"}</button>}
             {onOpenRerenderWizard &&
               <button className="ui-btn ui-btn-secondary" disabled={Boolean(batchActive || isActive)}
                 onClick={onOpenRerenderWizard}><RefreshCw size={14} />Перерендер</button>}
@@ -1125,20 +1128,16 @@ export const ClipsGrid: React.FC<Props> = ({
                   </button>
                 </div>
               )}
-              {showLogs && (
+              {showLogs && canShowLog && (
                 <div
                   ref={logBoxRef}
                   className="mt-1 max-h-28 overflow-y-auto rounded-lg bg-bg0 border border-line px-2.5 py-1.5 font-mono text-[12.5px] leading-relaxed text-text2 space-y-0.5"
                 >
-                  {logs.length === 0 ? (
-                    <div className="text-text3">Пока нет записей журнала…</div>
-                  ) : (
-                    logs.map((line, idx) => (
+                  {logs.map((line, idx) => (
                       <div key={idx} className="whitespace-pre-wrap break-all">
                         {line}
                       </div>
-                    ))
-                  )}
+                    ))}
                 </div>
               )}
 

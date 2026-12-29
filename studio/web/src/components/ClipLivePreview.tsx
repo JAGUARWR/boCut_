@@ -1262,7 +1262,7 @@ export const ClipLivePreview: React.FC<Props> = ({
 
         {tools&&titles.map((v,i)=>visible(v)&&<div key={i} {...bind("title"+i)} className="cut-title" style={{...place(v.x,v.y),fontSize:v.size/10.8+"cqw",fontFamily:v.font,color:v.color,background:v.background+Math.round(v.opacity*255).toString(16).padStart(2,"0")}}>{v.text}{handle("title"+i)}</div>)}
         {tools&&config.hf_enabled&&events.map((v,i)=>visible(v)&&<div key={i} {...bind("ai"+i)} className="cut-event"
-          style={{...place(v.x??(v.position?.endsWith("right")?74:26),v.y??(v.position?.startsWith("mid")?45:21)),scale:v.scale||1,borderColor:v.accent||"#4DA8FF"}}>
+          style={{...place(v.x??(v.position?.endsWith("right")?74:26),v.y??(v.position?.startsWith("mid")?45:21)),scale:v.scale||1,borderColor:v.accent||"#F5F5F7"}}>
           <strong>{v.value||v.emoji||v.author}</strong>{v.title} {v.text} {v.items?.join(" · ")} {v.left_text} {v.right_text}{handle("ai"+i)}</div>)}
         {tools&&(tools.guides||lines.length>0)&&<div className="cut-guides"/>}
         {lines[0]===50&&<div className="cut-guide-x"/>}{lines[1]===50&&<div className="cut-guide-y"/>}
@@ -1351,3 +1351,4 @@ export const ClipLivePreview: React.FC<Props> = ({
     </div>
   );
 };
+
