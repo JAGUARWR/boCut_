@@ -66,8 +66,8 @@ def build_motion_prompt(
         "Позиции только из безопасных зон: top_left, top_right, mid_left, mid_right "
         "(не перекрывай субтитры внизу и UI соцсетей; fact_badge и question-хук — сверху). "
         "Акценты не должны пересекаться по времени. Не ставь top_* акценты в первые 3.5 секунды, "
-        "если там анимированный хук. Строки короткие: title <= 40 символов, value <= 18, "
-        "item <= 70, text <= 110, author <= 28, emoji — один эмодзи. Язык текста — язык клипа."
+        "если там анимированный хук. Плашки лаконичны: title 2-4 слова и <= 32 символов, "
+        "value <= 18, item <= 36, text <= 48. Никогда не копируй длинные фразы из речи. Язык текста — язык клипа."
     )
     context = " ".join(str(clip_text or "").split())[:MAX_CLIP_CHARS]
     words_ctx = _format_words_context(words)
@@ -111,6 +111,8 @@ def local_overlay_events(clip_text: str, words: Any, duration: float, hook_durat
     tokens = normalize_words(words, duration)
     if not words:
         parts = clean_text(clip_text, MAX_CLIP_CHARS).split()
+        if not parts:
+            return []
         tokens = [{"word": w, "start": i * duration / len(parts)} for i, w in enumerate(parts)]
     candidates = []
     first = 0

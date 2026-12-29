@@ -91,6 +91,60 @@ SAFE_ZONE_RECTS: dict[str, dict[str, int]] = {
     "mid_right": {"x": 586, "y": 760, "w": 430, "h": 280},
 }
 
+
+def safe_zone_rects(frame_geometry: dict[str, Any] | None = None) -> dict[str, dict[str, int]]:
+    """Return overlay zones that avoid an optional centered banner/split seam.
+
+    Geometry is expressed as percentages of the 1080x1920 canvas.  A banner is
+    treated as a blocked horizontal band and events are moved to the upper or
+    lower free third.  The default keeps the legacy layout byte-for-byte.
+    """
+    geometry = frame_geometry if isinstance(frame_geometry, dict) else {}
+    banner_enabled = bool(geometry.get("banner_enabled", geometry.get("banner", False)))
+    face_enabled = bool(geometry.get("face_enabled", geometry.get("split", False)))
+    if not banner_enabled and not face_enabled:
+        return {key: dict(value) for key, value in SAFE_ZONE_RECTS.items()}
+    try:
+        banner_y = float(geometry.get("banner_y_pct", 42.0))
+        banner_h = max(4.0, float(geometry.get("banner_height_pct", 8.0)))
+    except (TypeError, ValueError):
+        banner_y, banner_h = 42.0, 8.0
+    blocked_bands = [(banner_y - banner_h / 2, banner_y + banner_h / 2)]
+    if face_enabled:
+        try:
+            face_y = float(geometry.get("face_y_pct", 18.0))
+            face_h = max(8.0, float(geometry.get("face_height_pct", 30.0)))
+        except (TypeError, ValueError):
+            face_y, face_h = 18.0, 30.0
+        blocked_bands.append((face_y - face_h / 2, face_y + face_h / 2))
+    upper_edge = min((a for a, _b in blocked_bands), default=0.0)
+    lower_edge = max((b for _a, b in blocked_bands), default=100.0)
+    top_edge = max(0.0, min(100.0, upper_edge)) * HF_HEIGHT / 100
+    bottom_edge = max(0.0, min(100.0, lower_edge)) * HF_HEIGHT / 100
+    upper_h = max(180, int(top_edge - 150))
+    lower_y = min(HF_HEIGHT - 360, int(bottom_edge + 90))
+    lower_h = max(180, HF_HEIGHT - lower_y - 260)
+    top_y = 150
+    if face_enabled:
+        try:
+            face_y = float(geometry.get("face_y_pct", 18.0))
+        except (TypeError, ValueError):
+            face_y = 18.0
+        # A top webcam occupies the upper third. Use the clear lower region for
+        # both semantic rows so overlays never cover the speaker's face.
+        if face_y < 50.0:
+            top_y = lower_y
+            lower_y = min(HF_HEIGHT - 360, top_y + 300)
+            upper_h = max(180, min(300, HF_HEIGHT - top_y - 420))
+            lower_h = max(180, HF_HEIGHT - lower_y - 260)
+    zones = {
+        "top_left": {"x": 64, "y": top_y, "w": 430, "h": upper_h},
+        "top_right": {"x": 586, "y": top_y, "w": 430, "h": upper_h},
+        "mid_left": {"x": 64, "y": lower_y, "w": 430, "h": lower_h},
+        "mid_right": {"x": 586, "y": lower_y, "w": 430, "h": lower_h},
+    }
+    return zones
+
 _TAG_RE = re.compile(r"<[^>]*>")
 _WS_RE = re.compile(r"\s+")
 
@@ -210,6 +264,7 @@ def normalize_overlay_events(
     max_events: int = 4,
     hook_duration: float = 0.0,
     min_gap: float = 0.12,
+    frame_geometry: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Нормализует AI-плашки: типы, тайминги, лимиты, XSS-очистка и безопасные зоны.
 
@@ -375,6 +430,8 @@ def normalize_overlay_events(
     result: list[dict[str, Any]] = []
     cursor = 0.0
     hook_end = max(0.0, min(float(hook_duration or 0.0), duration))
+    banner_enabled = bool(frame_geometry and frame_geometry.get("banner_enabled", frame_geometry.get("banner", False)))
+    banner_y = float(frame_geometry.get("banner_y_pct", 42.0)) if banner_enabled else -1.0
     gap = max(0.0, float(min_gap))
     for ev in cleaned:
         if len(result) >= max(1, int(max_events)):
@@ -382,6 +439,12 @@ def normalize_overlay_events(
         if ev.get("manual"):
             result.append(ev)
             continue
+        if banner_enabled:
+            # AI positions are semantic. Keep the requested side while moving
+            # events out of the banner band and away from the seam.
+            pos = str(ev.get("position") or "top_left")
+            if 34.0 <= banner_y <= 52.0 and pos.startswith("mid_"):
+                ev["position"] = pos.replace("mid_", "top_")
         start = max(float(ev["start_sec"]), cursor)
         if hook_end > 0.0 and str(ev["position"]).startswith("top") and start < hook_end:
             if duration - hook_end >= .65:
@@ -509,6 +572,7 @@ def build_manifest(
     overlay_events: Any = None,
     typography: dict | None = None,
     title: str = "",
+    frame_geometry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Собирает manifest композиции HyperFrames (уже валидированный и без HTML)."""
     try:
@@ -545,6 +609,7 @@ def build_manifest(
         dur,
         max_events=20 if isinstance(overlay_events, list) and any(isinstance(e, dict) and e.get("manual") for e in overlay_events) else 4,
         hook_duration=(hook["duration_sec"] if hook else 0.0),
+        frame_geometry=frame_geometry,
     )
     layers = {
         "kinetic_subtitles": bool(phrases),
@@ -569,7 +634,8 @@ def build_manifest(
         "hook": hook,
         "progress_bar": bool(progress_bar),
         "overlay_events": events,
-        "safe_zones": SAFE_ZONE_RECTS,
+        "frame_geometry": frame_geometry or {},
+        "safe_zones": safe_zone_rects(frame_geometry),
     }
 
 
@@ -595,9 +661,9 @@ _TIMELINE_JS = r"""<script>
   var tl = gsap.timeline({ paused: true });
   var dur = Math.max(0.2, Number(M.duration) || 0.2);
   var STYLES = {
-    pop: {activeColor:'#FFE24A', dimColor:'#FFFFFF', activeScale:1.18, settleScale:1.06, activeY:-5, settleY:-2, endOpacity:0.68},
+    pop: {activeColor:'#FFFFFF', dimColor:'#FFFFFF', activeScale:1.18, settleScale:1.06, activeY:-5, settleY:-2, endOpacity:0.68},
     neon: {activeColor:'#F5F5F7', dimColor:'#F5F5F7', activeScale:1.12, settleScale:1.04, activeY:-5, settleY:-2, endOpacity:0.66},
-    plate: {activeColor:'#09090B', dimColor:'#F5F5F7', activeScale:1.12, settleScale:1.06, activeY:-8, settleY:-4, endOpacity:0.72, dimBg:'rgba(8,12,18,0.88)', activeBg:'#F5F5F7', dimBorder:'rgba(255,255,255,0.14)', activeBorder:'rgba(123,192,255,0.7)'}
+    plate: {activeColor:'#09090B', dimColor:'#F5F5F7', activeScale:1.12, settleScale:1.06, activeY:-8, settleY:-4, endOpacity:0.72, dimBg:'rgba(17,17,20,0.88)', activeBg:'#F5F5F7', dimBorder:'rgba(255,255,255,0.14)', activeBorder:'rgba(255,255,255,0.7)'}
   };
   var st = STYLES[M.style] || STYLES.pop;
   var type = M.typography || {};
@@ -1088,10 +1154,10 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 #hf-subs{position:absolute;left:60px;right:60px;bottom:330px;height:340px;pointer-events:none;}
 .hf-phrase{position:absolute;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px 16px;text-align:center;line-height:1.08;transform-origin:50% 80%;opacity:0;}
 .hf-word{display:inline-block;transform-origin:50% 60%;will-change:transform,opacity;}
-.hf-style-pop .hf-word{font-family:"Arial Black","Segoe UI",sans-serif;font-weight:900;font-size:78px;letter-spacing:.5px;text-transform:uppercase;color:#FFFFFF;text-shadow:0 4px 0 rgba(0,0,0,.55),3px 3px 0 #111827,-2px -2px 0 #111827,2px -2px 0 #111827,-2px 2px 0 #111827;opacity:.68;}
+.hf-style-pop .hf-word{font-family:"Arial Black","Segoe UI",sans-serif;font-weight:900;font-size:78px;letter-spacing:.5px;text-transform:uppercase;color:#FFFFFF;text-shadow:0 4px 0 rgba(0,0,0,.55),3px 3px 0 #18181C,-2px -2px 0 #18181C,2px -2px 0 #18181C,-2px 2px 0 #18181C;opacity:.68;}
 .hf-style-neon .hf-word{font-family:"Segoe UI",Arial,sans-serif;font-weight:800;font-size:74px;letter-spacing:1px;text-transform:uppercase;color:#F5F5F7;text-shadow:0 0 8px rgba(255,255,255,.85),0 0 20px rgba(255,255,255,.5);opacity:.66;}
-.hf-style-plate .hf-word{font-family:"Segoe UI","Montserrat",Arial,sans-serif;font-weight:800;font-size:60px;color:#F5F5F7;background:rgba(8,12,18,.88);border:2px solid rgba(255,255,255,.14);border-radius:22px;padding:10px 24px 14px;box-shadow:0 8px 22px rgba(0,0,0,.30);opacity:.72;}
-#hf-hook{position:absolute;left:64px;right:64px;top:300px;display:flex;align-items:center;justify-content:flex-start;gap:18px;padding:24px 32px;border-radius:26px;background:rgba(8,12,18,.92);border:2px solid rgba(255,255,255,.16);box-shadow:0 18px 44px rgba(0,0,0,.38);transform-origin:50% 50%;opacity:0;will-change:transform,opacity;color:#F5F5F7;}
+.hf-style-plate .hf-word{font-family:"Segoe UI","Montserrat",Arial,sans-serif;font-weight:800;font-size:60px;color:#F5F5F7;background:rgba(17,17,20,.88);border:2px solid rgba(255,255,255,.14);border-radius:22px;padding:10px 24px 14px;box-shadow:0 8px 22px rgba(0,0,0,.30);opacity:.72;}
+#hf-hook{position:absolute;left:64px;right:64px;top:300px;display:flex;align-items:center;justify-content:flex-start;gap:18px;padding:24px 32px;border-radius:26px;background:rgba(17,17,20,.92);border:2px solid rgba(255,255,255,.16);box-shadow:0 18px 44px rgba(0,0,0,.38);transform-origin:50% 50%;opacity:0;will-change:transform,opacity;color:#F5F5F7;}
 .hf-hook-accent{width:12px;align-self:stretch;border-radius:999px;background:#FFFFFF;flex:0 0 auto;}
 .hf-hook-neon .hf-hook-accent{background:#F5F5F7;}
 .hf-hook-punch-body{min-width:0;flex:1 1 auto;}
@@ -1113,21 +1179,21 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 .hf-pos-top_right{right:64px;top:300px;}
 .hf-pos-mid_left{left:64px;top:760px;}
 .hf-pos-mid_right{right:64px;top:760px;}
-.hf-stat-card,.hf-counter-card{position:relative;padding:22px 26px 22px 30px;border-radius:24px;background:rgba(8,12,18,.90);border:2px solid rgba(255,255,255,.15);box-shadow:0 16px 38px rgba(0,0,0,.36);color:#F5F5F7;overflow:hidden;}
+.hf-stat-card,.hf-counter-card{position:relative;padding:22px 26px 22px 30px;border-radius:24px;background:rgba(17,17,20,.90);border:2px solid rgba(255,255,255,.15);box-shadow:0 16px 38px rgba(0,0,0,.36);color:#F5F5F7;overflow:hidden;}
 .hf-stat-bar,.hf-counter-bar{position:absolute;left:0;top:0;bottom:0;width:10px;background:#FFFFFF;}
 .hf-stat-value{font-family:"Montserrat","Segoe UI",Arial,sans-serif;font-weight:900;font-size:78px;line-height:1;color:#F5F5F7;letter-spacing:-1px;transform-origin:0% 50%;overflow-wrap:anywhere;}
 .hf-stat-title,.hf-counter-title{margin-top:10px;font-size:29px;font-weight:800;line-height:1.15;color:#F5F5F7;overflow-wrap:anywhere;}
-.hf-stat-text,.hf-counter-text{margin-top:6px;font-size:22px;line-height:1.25;color:#B1C0D4;overflow-wrap:anywhere;}
+.hf-stat-text,.hf-counter-text{margin-top:6px;font-size:22px;line-height:1.25;color:#A1A1AA;overflow-wrap:anywhere;}
 .hf-counter-value{font-family:"Montserrat","Segoe UI",Arial,sans-serif;font-weight:900;font-size:70px;line-height:1.02;color:#F5F5F7;letter-spacing:-1px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
-.hf-callout{display:flex;gap:16px;padding:22px 24px;border-radius:22px;background:rgba(8,12,18,.90);border:2px solid rgba(255,255,255,.15);box-shadow:0 16px 38px rgba(0,0,0,.36);color:#F5F5F7;}
+.hf-callout{display:flex;gap:16px;padding:22px 24px;border-radius:22px;background:rgba(17,17,20,.90);border:2px solid rgba(255,255,255,.15);box-shadow:0 16px 38px rgba(0,0,0,.36);color:#F5F5F7;}
 .hf-callout-bar{width:9px;border-radius:999px;background:#FFFFFF;flex:0 0 auto;}
 .hf-callout-title{font-size:28px;font-weight:800;line-height:1.15;color:#F5F5F7;overflow-wrap:anywhere;}
 .hf-callout-text{margin-top:6px;font-size:27px;font-weight:700;line-height:1.24;color:#F5F5F7;overflow-wrap:anywhere;}
 .hf-emoji-pop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;}
 .hf-emoji{font-size:108px;line-height:1;text-shadow:0 8px 14px rgba(0,0,0,.32);}
 .hf-emoji-title{font-size:30px;font-weight:800;line-height:1.15;color:#F5F5F7;text-shadow:0 2px 0 rgba(0,0,0,.55);}
-.hf-emoji-text{font-size:22px;font-weight:700;line-height:1.25;color:#D7E3F4;text-shadow:0 2px 0 rgba(0,0,0,.55);}
-.hf-list-card,.hf-compare-card{position:relative;padding:20px 22px 20px 26px;border-radius:22px;background:rgba(8,12,18,.90);border:2px solid rgba(255,255,255,.15);box-shadow:0 16px 38px rgba(0,0,0,.36);color:#F5F5F7;}
+.hf-emoji-text{font-size:22px;font-weight:700;line-height:1.25;color:#F5F5F7;text-shadow:0 2px 0 rgba(0,0,0,.55);}
+.hf-list-card,.hf-compare-card{position:relative;padding:20px 22px 20px 26px;border-radius:22px;background:rgba(17,17,20,.90);border:2px solid rgba(255,255,255,.15);box-shadow:0 16px 38px rgba(0,0,0,.36);color:#F5F5F7;}
 .hf-list-bar,.hf-compare-bar{position:absolute;left:0;top:0;bottom:0;width:9px;background:#FFFFFF;}
 .hf-list-title,.hf-compare-title{font-size:25px;font-weight:800;line-height:1.15;color:#F5F5F7;margin-bottom:12px;overflow-wrap:anywhere;}
 .hf-list-items{display:flex;flex-direction:column;gap:10px;}
@@ -1136,48 +1202,60 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
 .hf-list-text{font-size:25px;font-weight:700;color:#F5F5F7;overflow-wrap:anywhere;}
 .hf-compare-grid{display:grid;grid-template-columns:minmax(0,1fr) 26px minmax(0,1fr);align-items:stretch;gap:8px;}
 .hf-compare-col{padding:12px 12px 12px 14px;border-radius:14px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10);min-width:0;will-change:transform,opacity;}
-.hf-compare-label{font-size:18px;font-weight:700;line-height:1.15;color:#8FA1B8;text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px;overflow-wrap:anywhere;}
+.hf-compare-label{font-size:18px;font-weight:700;line-height:1.15;color:#A1A1AA;text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px;overflow-wrap:anywhere;}
 .hf-compare-text{font-size:22px;font-weight:700;line-height:1.22;color:#F5F5F7;overflow-wrap:anywhere;}
 .hf-compare-arrow{display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800;color:#F5F5F7;}
-.hf-compare-caption{margin-top:10px;font-size:20px;line-height:1.25;color:#B1C0D4;overflow-wrap:anywhere;}
+.hf-compare-caption{margin-top:10px;font-size:20px;line-height:1.25;color:#A1A1AA;overflow-wrap:anywhere;}
 .hf-chat{display:flex;align-items:flex-end;gap:12px;}
 .hf-chat-avatar{flex:0 0 auto;width:64px;height:64px;border-radius:20px;background:#FFFFFF;color:#09090B;font-family:"Arial Black",Arial,sans-serif;font-size:30px;font-weight:900;line-height:64px;text-align:center;box-shadow:0 8px 18px rgba(0,0,0,.28);}
-.hf-chat-bubble{position:relative;min-width:0;flex:1 1 auto;padding:16px 20px 18px;border-radius:22px 22px 22px 6px;background:rgba(8,12,18,.92);border:2px solid rgba(255,255,255,.16);box-shadow:0 16px 38px rgba(0,0,0,.36);transform-origin:0% 100%;}
+.hf-chat-bubble{position:relative;min-width:0;flex:1 1 auto;padding:16px 20px 18px;border-radius:22px 22px 22px 6px;background:rgba(17,17,20,.92);border:2px solid rgba(255,255,255,.16);box-shadow:0 16px 38px rgba(0,0,0,.36);transform-origin:0% 100%;}
 .hf-chat-author{font-size:21px;font-weight:800;line-height:1.2;color:#F5F5F7;margin-bottom:4px;overflow-wrap:anywhere;}
 .hf-chat-text{font-size:27px;font-weight:700;line-height:1.24;color:#F5F5F7;overflow-wrap:anywhere;}
-.hf-fact-badge{display:flex;align-items:center;gap:14px;padding:14px 20px 14px 16px;border-radius:18px;background:rgba(8,12,18,.92);border:2px solid rgba(255,255,255,.42);box-shadow:0 14px 34px rgba(0,0,0,.34);color:#F5F5F7;}
+.hf-fact-badge{display:flex;align-items:center;gap:14px;padding:14px 20px 14px 16px;border-radius:18px;background:rgba(17,17,20,.92);border:2px solid rgba(255,255,255,.42);box-shadow:0 14px 34px rgba(0,0,0,.34);color:#F5F5F7;}
 .hf-fact-mark{flex:0 0 auto;width:44px;height:44px;border-radius:14px;background:#FFFFFF;color:#09090B;font-family:"Arial Black",Arial,sans-serif;font-size:24px;font-weight:900;line-height:44px;text-align:center;}
 .hf-fact-body{min-width:0;flex:1 1 auto;}
 .hf-fact-title{font-size:26px;font-weight:800;line-height:1.16;color:#F5F5F7;overflow-wrap:anywhere;}
-.hf-fact-text{margin-top:3px;font-size:20px;font-weight:600;line-height:1.24;color:#B1C0D4;overflow-wrap:anywhere;}
+.hf-fact-text{margin-top:3px;font-size:20px;font-weight:600;line-height:1.24;color:#A1A1AA;overflow-wrap:anywhere;}
 #hf-subs{top:78%;left:50%;right:auto;width:960px;height:0;translate:-50% 0}
 .hf-phrase{right:auto;transform-origin:center;gap:26px 40px;line-height:1.13}
 #hf-subs .hf-word{position:relative;flex:none;white-space:nowrap;letter-spacing:-.02em;text-shadow:0 6px 10px rgba(0,0,0,.65)}
-#hf-subs .hf-style-neon .hf-word{text-shadow:0 0 16px currentColor,0 6px 8px #081122}
+#hf-subs .hf-style-neon .hf-word{text-shadow:0 0 16px currentColor,0 6px 8px #111114}
 #hf-subs .hf-style-plate .hf-word{border-radius:24px;padding:8px 18px 14px;border-width:4px}
 .hf-mark,.hf-meter{position:absolute;height:7px;bottom:-9px;left:0;right:0;border-radius:6px;transform:scaleX(0)}
 .hf-meter{left:18px;right:18px;bottom:0;background:var(--ink);transform-origin:left center}
-.hf-event,#hf-hook{--ink:#69E9D1;font-family:"Segoe UI",Arial,sans-serif}
+.hf-event,#hf-hook{--ink:#FFFFFF;font-family:"Segoe UI",Arial,sans-serif}
 .hf-event{width:472px}
-.hf-event>div:not(.hf-chat,.hf-manual-content),.hf-chat-bubble,#hf-hook{background:rgba(9,17,32,.96);border:2px solid rgba(198,223,255,.32);box-shadow:0 12px 30px #03081666}
-.hf-event-stat_card,.hf-event-compare_card,.hf-event-chat_bubble,#hf-hook.hf-hook-style-question{--ink:#8BC6FF}
-.hf-event-callout,.hf-event-emoji_pop,#hf-hook.hf-hook-style-punch{--ink:#FFDB72}
+.hf-event>div:not(.hf-chat,.hf-manual-content),.hf-chat-bubble,#hf-hook{background:rgba(17,17,20,.96);border:2px solid rgba(255,255,255,.20);box-shadow:0 12px 30px rgba(0,0,0,.40)}
+.hf-event-stat_card,.hf-event-compare_card,.hf-event-chat_bubble,#hf-hook.hf-hook-style-question{--ink:#FFFFFF}
+.hf-event-callout,.hf-event-emoji_pop,#hf-hook.hf-hook-style-punch{--ink:#F5F5F7}
 .hf-counter-value,.hf-stat-value{white-space:nowrap;letter-spacing:-2px;font-variant-numeric:tabular-nums}
 .hf-counter-value,.hf-stat-value,.hf-chat-author,.hf-callout-title,.hf-compare-arrow,.hf-hook-key,.hf-hook-quote-mark,.hf-hook-kicker{color:var(--ink)}
 .hf-stat-bar,.hf-counter-bar,.hf-list-bar,.hf-compare-bar,.hf-callout-bar,.hf-chat-avatar,.hf-fact-mark,.hf-hook-underline,.hf-hook-accent,.hf-hook-qmark{background:var(--ink)}
 .hf-fact-badge,.hf-chat-bubble{padding:24px}
 .hf-event .hf-emoji-pop{width:fit-content;margin:auto;border-radius:36px;padding:20px 30px}
-.hf-list-num{color:#081426;background:var(--ink);padding:3px 9px;border-radius:10px}
+.hf-list-num{color:#09090B;background:var(--ink);padding:3px 9px;border-radius:10px}
 .hf-list-text,.hf-callout>div{min-width:0}
 .hf-callout-text,.hf-fact-title,.hf-chat-text,.hf-counter-title,.hf-stat-title{font-size:35px}
 .hf-compare-text,.hf-list-text,.hf-fact-text{font-size:29px}
 .hf-event-callout .hf-callout{padding:24px 28px 30px}
 .hf-emoji-title{font-size:38px}
-.hf-compare-col:last-child{border-color:var(--ink);background:#193352}
+.hf-compare-col:last-child{border-color:var(--ink);background:#222228}
 .hf-compare-col:last-child .hf-compare-label{color:var(--ink)}
 .hf-hook-style-quote .hf-hook-text{font-style:italic}
 .hf-hook-key{max-width:100%;overflow-wrap:anywhere}
 """
+    zones = manifest.get("safe_zones") if isinstance(manifest.get("safe_zones"), dict) else SAFE_ZONE_RECTS
+    for key, rect in zones.items():
+        if not isinstance(rect, dict):
+            continue
+        x = int(rect.get("x", 64))
+        y = int(rect.get("y", 300))
+        w = int(rect.get("w", 430))
+        if key.endswith("left"):
+            css += f".hf-pos-{key}{{left:{x}px;top:{y}px;width:{w}px}}"
+        else:
+            right = max(0, width - x - w)
+            css += f".hf-pos-{key}{{right:{right}px;top:{y}px;width:{w}px}}"
     for i, ev in enumerate(events):
         if ev.get("manual"):
             selector = f".hf-event-{i}"
@@ -1216,7 +1294,7 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;background:transparent!i
         caps = "uppercase" if t.get("sub_caps", t.get("uppercase", True)) else "none"
         css += f'#hf-subs{{left:{x}%;top:{y}%;width:960px;height:0;translate:-50% 0}}'
         css += f'#hf-subs .hf-word{{font-family:"{face}",sans-serif;font-size:{size}px;text-transform:{caps}}}'
-    outline = color(t.get("sub_outline_color"), "#080c16")
+    outline = color(t.get("sub_outline_color"), "#111114")
     stroke = bounded(t.get("sub_outline_width"), 5, 0, 14) if t.get("sub_outline_enabled", True) else 0
     css += f"#hf-subs .hf-word{{-webkit-text-stroke:{stroke*2}px {outline};paint-order:stroke fill}}"
     script = _timeline_script(manifest)

@@ -51,7 +51,7 @@ class MotionTests(unittest.TestCase):
         with patch.object(script.ai, "_chat") as chat:
             local = script.generate_overlay_events("", seq, 10, hook_duration=3, cfg={})
             chat.assert_not_called()
-        self.assertEqual([e["type"] for e in local], ["counter_card", "callout", "fact_badge"])
+        self.assertEqual([e["type"] for e in local], ["counter_card"])
         self.assertEqual(local[0]["value"], "500 000 ₽")
         self.assertEqual(local[0]["start_sec"], .5)
         self.assertEqual(local[0]["position"], "mid_left")
@@ -79,6 +79,30 @@ class MotionTests(unittest.TestCase):
                   dict(type="fact_badge", title="Скрыто", hidden=True)]
         result = templates.normalize_overlay_events(events, 3, hook_duration=3)
         self.assertEqual([e["position"] for e in result], ["mid_right"])
+
+    def test_numeric_fallback_never_copies_speech(self):
+        seq = [word("Античиты", 0), word("это", .4), word("важно!", .8)]
+        result = script.local_overlay_events("Античиты это важно!", seq, 4)
+        self.assertEqual(result, [])
+
+    def test_banner_and_face_safe_zones_are_manifest_data(self):
+        manifest = templates.build_manifest(
+            duration=8,
+            words=[word("Тест", 0)],
+            frame_geometry={
+                "banner_enabled": True,
+                "banner_y_pct": 42,
+                "banner_height_pct": 8,
+                "face_enabled": True,
+                "face_y_pct": 17.5,
+                "face_height_pct": 35,
+            },
+            overlay_events=[{"type": "stat_card", "start_sec": 4, "duration_sec": 2, "value": "99%", "position": "mid_left"}],
+        )
+        self.assertEqual(manifest["frame_geometry"]["banner_y_pct"], 42)
+        zones = manifest["safe_zones"]
+        self.assertGreater(zones["mid_left"]["y"], 900)
+        self.assertEqual(manifest["overlay_events"][0]["position"], "top_left")
 
     @patch("core.hyperframes_manager.is_ready", return_value=True)
     @patch("core.ai.load_config", return_value={})
