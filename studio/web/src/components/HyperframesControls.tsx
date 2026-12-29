@@ -125,6 +125,12 @@ export const HyperframesControls: React.FC<Props> = ({
         className="rounded-xl bg-bg0 border border-line p-2.5 space-y-2"
         data-testid="hyperframes-controls"
       >
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-bg1 border border-line p-1" role="radiogroup" aria-label="Режим оформления">
+          <button type="button" role="radio" aria-checked={enabled} onClick={() => onChange({ hf_enabled: true })}
+            className={`rounded-md px-1.5 py-1 text-[11px] font-medium ${enabled ? "bg-cta text-cta-ink" : "text-text2 hover:text-text"}`}>Моушн-графика</button>
+          <button type="button" role="radio" aria-checked={!enabled} onClick={() => onChange({ hf_enabled: false })}
+            className={`rounded-md px-1.5 py-1 text-[11px] font-medium ${!enabled ? "bg-cta text-cta-ink" : "text-text2 hover:text-text"}`}>Классические</button>
+        </div>
         <div className="flex items-center justify-between gap-2">
           <label className="inline-flex items-center gap-2 cursor-pointer min-w-0">
             <input
@@ -339,6 +345,26 @@ export const HyperframesControls: React.FC<Props> = ({
  }`}
       data-testid="hyperframes-controls"
     >
+      <div className="grid grid-cols-2 gap-1 rounded-lg bg-bg1 border border-line p-1" role="radiogroup" aria-label="Режим оформления">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={enabled}
+          onClick={() => onChange({ hf_enabled: true })}
+          className={`rounded-md px-2 py-1.5 text-[12px] font-medium transition-colors ${enabled ? "bg-cta text-cta-ink" : "text-text2 hover:text-text hover:bg-raised"}`}
+        >
+          Моушн-графика
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!enabled}
+          onClick={() => onChange({ hf_enabled: false })}
+          className={`rounded-md px-2 py-1.5 text-[12px] font-medium transition-colors ${!enabled ? "bg-cta text-cta-ink" : "text-text2 hover:text-text hover:bg-raised"}`}
+        >
+          Классические субтитры
+        </button>
+      </div>
       <div className="flex items-start justify-between gap-2">
         <label className="inline-flex items-start gap-2.5 cursor-pointer min-w-0">
           <input
